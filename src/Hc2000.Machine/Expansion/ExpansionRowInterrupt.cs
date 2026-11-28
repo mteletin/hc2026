@@ -13,6 +13,9 @@ public enum ExpansionRowInterruptSource : byte
     UnitMailboxWait = 2,
     DmaComplete = 3,
     FramePresented = 4,
+    /// <summary>The mouse saw motion, the wheel or a button change while its interrupt was on (hc2000-mouse):
+    /// class 0xC0, id 0, at most one until the guest TAKEs the mouse's latch.</summary>
+    PointerChanged = 6,
 }
 
 public sealed partial class ExpansionRowInterrupt
@@ -51,8 +54,7 @@ public sealed partial class ExpansionRowInterrupt
     /// crashes on a flood, and every drop is a source the main would have drained had it kept up.</summary>
     public void Raise(ExpansionRowInterruptSource source, ushort id)
     {
-        if (source is < ExpansionRowInterruptSource.UnitDone or > ExpansionRowInterruptSource.FramePresented ||
-            id > 16)
+        if (!Enum.IsDefined(source) || id > 16)
             throw new ArgumentException("The row interrupt source or id is outside the register.", nameof(source));
         if (queue.Count == Capacity) queue.Dequeue();
         queue.Enqueue(checked((ushort)(((byte)source << 5) | id)));
@@ -61,9 +63,9 @@ public sealed partial class ExpansionRowInterrupt
 
     /// <summary>7F9D read: return the next pending source and ack it (remove it from the queue);
     /// zero when drained. The read's bits are the source byte alone: bits 0-4 the id (1-16 for the unit
-    /// and dma classes, 0 for frame-presented), bits 5-6 the source class, bit 7 reserved zero; the
-    /// 16-bit port returns that byte in the low half and zero in the high. Reading until zero drains
-    /// the register.</summary>
+    /// and dma classes, 0 for frame-presented and pointer-changed), bits 5-7 the source class (0x20 unit-done,
+    /// 0x40 unit-mailbox-wait, 0x60 dma-complete, 0x80 frame-presented, 0xC0 pointer-changed); the 16-bit port
+    /// returns that byte in the low half and zero in the high. Reading until zero drains the register.</summary>
     public ushort Next()
     {
         if (queue.Count == 0) return 0;

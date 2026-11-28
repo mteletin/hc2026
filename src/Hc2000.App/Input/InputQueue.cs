@@ -18,6 +18,24 @@ public sealed record KeyTransition : InputCommand
     }
 }
 public sealed record ReleaseAll : InputCommand;
+
+/// <summary>One report from the PC's mouse while the screen holds it (hc2000-mouse): motion in machine counts (x to the
+/// right, y downward), wheel notches (positive away from the user) and the buttons held now. Applied at the next
+/// instruction boundary, in order with the keys.</summary>
+public sealed record PointerReport : InputCommand
+{
+    public int Dx { get; }
+    public int Dy { get; }
+    public int Wheel { get; }
+    public Hc2000.Machine.Expansion.MouseButtons Buttons { get; }
+    public PointerReport(int dx, int dy, int wheel, Hc2000.Machine.Expansion.MouseButtons buttons)
+    {
+        if (dx is < short.MinValue or > short.MaxValue || dy is < short.MinValue or > short.MaxValue ||
+            wheel is < sbyte.MinValue or > sbyte.MaxValue || ((byte)buttons & ~7) != 0)
+            throw new ArgumentOutOfRangeException(nameof(dx), "A pointer report is bounded to the mouse's latch.");
+        Dx = dx; Dy = dy; Wheel = wheel; Buttons = buttons;
+    }
+}
 public enum InputControlKind { Pause, Resume, Step, Reset, Load, Shutdown, SetSpeed, SetMainCpuSpeed }
 public sealed record RuntimeControl(InputControlKind Kind, string? Path = null, int SpeedPercent = 100,
     // hc2000-accelerated-clock-domains: the MainCpuSpeed ordinal (0 faithful .. 4 MHz280, 5 MHz140) for a live
@@ -107,7 +125,7 @@ public sealed class InputQueue
     private long EnqueueCore(InputCommand command, HcsLimits? admission)
     {
         ArgumentNullException.ThrowIfNull(command);
-        if (command is not (KeyTransition or PasteText or ReleaseAll or RuntimeControl or Media.MediaCommand or Snapshots.HcsCommand or Network.CpNetCommand or Network.CpNetServerCommand))
+        if (command is not (KeyTransition or PointerReport or PasteText or ReleaseAll or RuntimeControl or Media.MediaCommand or Snapshots.HcsCommand or Network.CpNetCommand or Network.CpNetServerCommand))
             throw new ArgumentException("Unknown input command.", nameof(command));
         if (command is RuntimeControl control && (!Enum.IsDefined(control.Kind)
             || control.Kind == InputControlKind.SetSpeed && control.SpeedPercent is not (0 or 100 or 200 or 400)

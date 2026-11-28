@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "guestSourceCommit": "7ea1c1980fd04183666ea6a0a5addf3a8ccfec6f",
-  "privateSourceSha256": "e7b6ffd8a5a95d232ae16740f6252e71cabe5eea0e1df5d852853ec25ba248bd",
+  "guestSourceCommit": "ab83ca10b5b97e5beee73baa7e1549ffc266b060",
+  "privateSourceSha256": "65cdb1224437d283302b1f7bda0769b0fe52930a8c480b1f072ba1ad40e61b08",
   "groups": {
     "utilities": [
       {
@@ -12,12 +12,12 @@
       {
         "path": "HC2000-UTIL-8M.DSK",
         "bytes": 8388608,
-        "sha256": "01688e2ca28214d6b7ad45263be253a6f3c44b8eb91d560443297faa68faefba"
+        "sha256": "6ce54450d25b65c5bc9f0d244c2ab11f5f75b8518f5173441b9feaa1b739e896"
       },
       {
         "path": "HC2000-UTIL.DSK",
         "bytes": 778496,
-        "sha256": "adc69c1c31a9b2e43aa49bfe141c7914177578486a01a60c39b0c2ef0b60cf02"
+        "sha256": "75b4b22c4e572a003fffed7962f4eee7a94991b206de56ddbc0253af766dac3f"
       },
       {
         "path": "m-v1-source-fit.txt",
@@ -111,8 +111,8 @@
       },
       {
         "path": "utilities-content/SSH.COM",
-        "bytes": 17607,
-        "sha256": "79e299a14619b106f6dd79f36550cae6ce2e41983c1bcf2f479f156f848c0605"
+        "bytes": 17640,
+        "sha256": "cb4da41d12b40ab22512c93d277b20748a46071ca2a3c5984ce7816eda042600"
       },
       {
         "path": "utilities-content/STAT.COM",
@@ -157,7 +157,7 @@
       {
         "path": "utilities-manifest.json",
         "bytes": 20489,
-        "sha256": "820fe594659577e07178f21307aed7d891fa66b41df923a8612111315576232b"
+        "sha256": "a95e2f3a406e371146d3fb995f56395a94f7e4fd2325f30b5e72d918d609508c"
       }
     ],
     "cpnet": [
@@ -176,7 +176,7 @@
       {
         "path": "workstation-manifest.json",
         "bytes": 926,
-        "sha256": "488688621aebf1315250c4ef61334d2a85ab460a917f7b1f5b2277ff0c95bcf3"
+        "sha256": "14de0022fb197f15d1032179a4ea92a0636eb55e9c6e47005952a83f090f6c25"
       }
     ]
   }

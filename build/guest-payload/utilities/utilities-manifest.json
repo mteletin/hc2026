@@ -1,6 +1,6 @@
 {
   "provenance": "hc2000-cpm-utilities-provenance-v1",
-  "sourceCommit": "7ea1c1980fd04183666ea6a0a5addf3a8ccfec6f",
+  "sourceCommit": "ab83ca10b5b97e5beee73baa7e1549ffc266b060",
   "bootProfile": "hc2000-v2-paged-m-v1",
   "floppyDpb": {
     "Name": "cpm-hc80",
@@ -242,8 +242,8 @@
     },
     {
       "path": "src-library/extended/bios-upgrade/x6/ssh.asm",
-      "size": 134823,
-      "sha256": "ecdfb633e72bae58a1c992a85e61e25a58869735d1a07fe0e15e59f8a7eea754"
+      "size": 137955,
+      "sha256": "6b5830090562131e3c7c2d13d22c048b03b21ea0f232fb797492b040b50d2686"
     },
     {
       "path": "src-library/extended/bios-upgrade/x6/x6.client.inc",
@@ -357,13 +357,13 @@
     },
     {
       "path": "src-library/shared/machineid/1/machineid.inc",
-      "size": 3593,
-      "sha256": "3d479d975b02acacbeb3d9a4643e92c4dae5cc852b3fe88e06d815f4b7e6899a"
+      "size": 3720,
+      "sha256": "7a45e400c719df35642bfa20807eeb6763fe0d86a1bdb5d5ee6e04f95fb671cd"
     },
     {
       "path": "src-library/shared/targets/hc2000-v2/targets.inc",
-      "size": 2690,
-      "sha256": "16d155db5eebee98b384a30efa408e9f86fef193d5dfcac0703f5d9cf051051c"
+      "size": 2740,
+      "sha256": "7f82655437831c3d4210ec7b0c091098c4b490a20f095e9121e124b197e1c6fb"
     },
     {
       "path": "src-library/shared/time/1/time.inc",
@@ -516,10 +516,10 @@
     {
       "name": "SSH.COM",
       "source": "src-library/extended/bios-upgrade/x6/ssh.asm",
-      "size": 17607,
-      "sha256": "79e299a14619b106f6dd79f36550cae6ce2e41983c1bcf2f479f156f848c0605",
+      "size": 17640,
+      "sha256": "cb4da41d12b40ab22512c93d277b20748a46071ca2a3c5984ce7816eda042600",
       "recordSize": 17664,
-      "recordSha256": "e6d9dffdcb65cc30d7ee9ca0f137b9c20b0466db3d42d2f9b78157b9708bd32b"
+      "recordSha256": "d2d6b91f7cc3c0dfaac41c877e2fe468c435e22dc336e53c645e0f9866141925"
     },
     {
       "name": "STAT.COM",
@@ -595,12 +595,12 @@
     {
       "name": "HC2000-UTIL-8M.DSK",
       "size": 8388608,
-      "sha256": "01688e2ca28214d6b7ad45263be253a6f3c44b8eb91d560443297faa68faefba"
+      "sha256": "6ce54450d25b65c5bc9f0d244c2ab11f5f75b8518f5173441b9feaa1b739e896"
     },
     {
       "name": "HC2000-UTIL.DSK",
       "size": 778496,
-      "sha256": "adc69c1c31a9b2e43aa49bfe141c7914177578486a01a60c39b0c2ef0b60cf02"
+      "sha256": "75b4b22c4e572a003fffed7962f4eee7a94991b206de56ddbc0253af766dac3f"
     }
   ]
 }

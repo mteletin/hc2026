@@ -1,0 +1,80 @@
+# Turbo Pascal: TPC and TPE
+
+The full workstation writes, compiles and runs Pascal with the house's Turbo Pascal: TPC, the
+compiler you run from the prompt, and TPE, the editor. The language is Turbo Pascal 1.0's, the 1983
+compiler with the house's extensions.
+
+| file | what it is |
+|---|---|
+| C:/bin/TPC.COM | the compiler |
+| C:/bin/TPE.COM | the editor |
+| C:/prog/TURBO.COM | the 1983 program, menu and editor as they were |
+| C:/src/HELLO.PAS | a first program to try |
+
+Both are found from any drive and folder.
+
+## TPC: compiling from the prompt
+`TPC NAME` compiles NAME.PAS in the current folder to NAME.COM (`TPC D:NAME` for another drive). It
+asks nothing. A good compile ends with the sizes of the code and the data. An error is one line of
+words, then the file and the line, for example `Error 5: ')' expected` and `F:BIG.PAS(303)`; no
+program is left behind.
+
+On a machine with paged RAM the source may be up to 64 KiB (without paged RAM, about 19 KB; split
+larger programs with `{$I FILE.PAS}`).
+
+## Example
+```
+program hello;
+var i:integer;
+begin
+  for i:=1 to 3 do writeln('HELLO FROM TURBO PASCAL ',i);
+end.
+```
+```
+TPC HELLO
+HELLO
+```
+
+## TPE: the editor
+`TPE NAME` opens NAME.PAS (an empty text when there is none). A menu bar, a framed window with the
+file's name and scroll bars, and a status line with the keys; Pascal's words, strings and comments
+in their own colours.
+
+| key | does |
+|---|---|
+| the arrows, ^E ^X ^S ^D | up, down, left, right |
+| ^A, ^F | the line's start, its end |
+| ^R, ^C | a page up, a page down |
+| DELETE, ^G | delete before, delete under the cursor |
+| ^Y | delete the line |
+| ^W, ^O, ^Q | save, open, quit |
+| ^N, ^L | find, find again |
+| ^K, ^U | compile, run |
+| ^P | the compiler's messages |
+| EDIT | the menus |
+
+Compile saves the text and runs TPC on it; an error puts the cursor on its line. Run compiles and
+runs the program at the prompt; a key brings the editor back.
+
+## Programs larger than 64 KiB
+Put `{$P+}` in a comment of its own before the program's first line. TPC then writes NAME.COM and
+NAME.PGS: each top-level procedure, with the ones inside it, goes into 16 KiB pages of paged RAM,
+while the main block, the variables, the stack and the heap stay in ordinary memory. Calls,
+parameters, recursion and forward work as ever. Run NAME as always; keep the two files together.
+
+- A procedure with everything inside it must fit one page: 16 KiB of code.
+- The main block, the variables, the stack and the heap share about 24 KiB.
+- On a machine without paged RAM such a program says so and ends.
+
+## Building them on the machine
+The compiler and the editor are built from their sources with [HCASM](asm/HCASM): on builds that
+carry the source library they are in D:/lib/turbo (TPC.ASM, TPE.ASM, TURBO.ASM and the house's
+extensions).
+```
+D:
+CD /lib/turbo
+HCASM TPE
+HCASM TPC
+```
+The 1983 compiler is Borland's: its source is on the house's own build only, never in a public
+release.

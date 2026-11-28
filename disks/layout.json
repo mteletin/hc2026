@@ -1,7 +1,7 @@
 {"schema":1,
 "drives":[
 {"drive": "C", "folders": ["/", "/bin", "/etc", "/src", "/prog", "/sbin", "/prog/c", "/prog/pas", "/prog/fm", "/prog/aud", "/prog/games", "/docs", "/prog/z80", "/prog/cpm1", "/prog/hc98", ""], "path": ["/bin", "/sbin", "/prog", "/"]},
-{"drive": "D", "folders": ["/", "/lib", "/lib/shared", "/lib/bios", "/lib/tools", "/hdd", "/lib/turbo", "", "", "", "", "", "", "", "", ""], "path": ["/"]},
+{"drive": "D", "folders": ["/", "/lib", "/lib/shared", "/lib/bios", "/lib/tools", "/hdd", "/lib/turbo", "/docs", "/docs/hw", "/docs/dev", "/docs/asm", "/docs/pas", "/docs/game", "", "", ""], "path": ["/"]},
 {"drive": "E", "folders": ["/", "/dis", "/dis/apps", "/dis/arc", "/dis/comms", "/dis/cpm3", "/dis/dev", "/dis/disk", "/dis/file", "/dis/machine", "/dis/system", "/dis/text", "", "", "", ""], "path": ["/"]}
 ],
 "library":[
@@ -39,7 +39,18 @@
 {"from": "software/fm/FM5.COM", "name": "FM.COM", "at": "C:/bin"},
 {"from": "software/hcasm/HCASM.COM", "name": "HCASM.COM", "at": "C:/bin"},
 {"from": "software/tpc/TPC.COM", "name": "TPC.COM", "at": "C:/bin"},
-{"from": "software/tpe/TPE.COM", "name": "TPE.COM", "at": "C:/bin"}
+{"from": "software/tpe/TPE.COM", "name": "TPE.COM", "at": "C:/bin"},
+{"from": "software/read/READ.COM", "name": "READ.COM", "at": "C:/bin"},
+{"from": "software/mouse/MOUSE.COM", "name": "MOUSE.COM", "at": "C:/bin"},
+{"from": "software/mouse/MOUSE.ASM", "name": "MOUSE.ASM", "at": "C:/src"},
+{"from": "software/read/READ.PAS", "name": "READ.PAS", "at": "C:/prog/pas"},
+{"from": "software/read/READA.PAS", "name": "READA.PAS", "at": "C:/prog/pas"},
+{"from": "software/docs/INDEX.HCD", "name": "INDEX.HCD", "at": "D:/docs"},
+{"from": "software/docs/READ.HCD", "name": "READ.HCD", "at": "D:/docs"},
+{"from": "software/docs/hw/HARDWARE.HCD", "name": "HARDWARE.HCD", "at": "D:/docs/hw"},
+{"from": "software/docs/dev/X2.HCD", "name": "X2.HCD", "at": "D:/docs/dev"},
+{"from": "software/docs/asm/HCASM.HCD", "name": "HCASM.HCD", "at": "D:/docs/asm"},
+{"from": "software/docs/pas/TURBO.HCD", "name": "TURBO.HCD", "at": "D:/docs/pas"}
 ],
 "placements":[
 {"sha256": "fb8e4d11948e9b8c068f72a6527e9fb0b5264597fc94873fe85408a999d2767a", "name": "D.COM", "at": ["C:/bin"]},

@@ -1,0 +1,68 @@
+# HCASM, the assembler on the machine
+
+HCASM is a Z80 assembler that runs on the HC2000 itself, original or extended, under CP/M 2.2. It
+reads the same dialect as the emulator's host assembler and writes the same bytes, so the machine's
+own sources build on the machine. It is C:/bin/HCASM.COM on the full workstation.
+
+## Using it
+```
+HCASM NAME        assembles NAME.ASM to NAME.COM
+HCASM NAME V1     for the original HC2000
+HCASM NAME V2     for the extended HC2000
+```
+The source and the program are in the same drive and folder. A good run ends with `HCASM: n bytes`.
+An error is shown as `NAME.ASM(line): message` and leaves no program behind.
+
+HCASM makes .COM programs: absolute code, written from the first address the source assembles to
+(ORG 0100h for a CP/M program).
+
+## The language
+Zilog's mnemonics (LD A,(HL), JP NZ,label, IN A,(C) ...). A label starts in the first column, with
+or without a colon: a name there that is no operation is a label.
+
+- **Numbers:** decimal; hexadecimal as 0x1F, 1FH, $1F or #1F; binary as 0b101, 101B or %101; 'c' is
+a character's code.
+- **Also:** $ is the address of the line; HIGH(x) and LOW(x) are the two bytes of x.
+- **Expressions** are signed 32-bit integers with C's operators and precedence: || && | ^ & == != <
+<= > >= << >> + - * / % and the unary + - ~ !, with parentheses.
+
+| directive | does |
+|---|---|
+| ORG address | where the code that follows goes |
+| name EQU value, name = value | a constant |
+| DB, DEFB, BYTE, DM, DEFM | bytes and "strings" |
+| DW, DEFW, WORD | words, low byte first |
+| DS count[,fill], DEFS, BLOCK | count bytes of fill (0 by default) |
+| INCLUDE "FILE.INC" | another source, read in place; six deep at most |
+| IF expression / ELSE / ENDIF | assembles a part or not; sixteen deep |
+| name MACRO a,b ... ENDM | a macro; name x,y uses it |
+| PHASE address / DEPHASE | code assembled for another address than the one it is stored at; eight deep |
+| ASSERT expression | stops with an error when the expression is 0 |
+
+INCBIN, REPT, OUTPUT and SAVEBIN, which the host assembler knows, are refused here. A line may be
+2,304 characters long.
+
+## Example: the first program
+```
+; HELLO.ASM: prints a line through the BDOS
+    ORG 0x0100
+    LD DE,Text
+    LD C,9              ; BDOS 9: print up to the $
+    CALL 5
+    RET
+Text:
+    DB "HELLO FROM HCASM",13,10,"$"
+```
+```
+HCASM HELLO
+HELLO
+```
+
+## The source library
+On builds that carry the machine's source library, D:/lib holds the sources of the system and its
+tools, under 8.3 names (D:/lib/NAMES.TXT says which file each one is). An INCLUDE in the library is
+found through the library's own map, and V1 or V2 picks the machine a library source is built for
+(V2 unless V1 is said). HCASM's own source is there too, in D:/lib/tools.
+
+See also [the X2 VGA card](dev/X2) for a program that talks to a card, and [Turbo
+Pascal](pas/TURBO), whose compiler is itself built with HCASM.

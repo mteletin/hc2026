@@ -260,6 +260,9 @@ public sealed class Machine : IDisposable
         => !scheduler.Advancing && scheduler.LogicalNow == mapper.ExactTimeAt(mapper.CpuTStates);
 
     public KeyboardMatrix Keyboard { get { VerifyOwner(); return ula.Keyboard; } }
+    /// <summary>The mouse on the expansion row (hc2000-mouse), or null on a machine without the row. The host reports
+    /// to it on the emulation owner, at an instruction boundary, as it does keys.</summary>
+    public ExpansionMouse? Mouse { get { VerifyOwner(); return expansion?.Mouse; } }
     private void VerifyOwner()
     {
         if (owner != Environment.CurrentManagedThreadId)

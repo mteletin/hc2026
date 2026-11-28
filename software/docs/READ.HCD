@@ -1,0 +1,54 @@
+# Reading and writing documents
+
+READ shows a document page by page, laid out for the screen it runs on: 40, 80 or 160 columns on the
+VGA card, 64 on the machine's own screen. Text is wrapped to the width; code and tables are shown as
+they are written.
+
+## Opening a document
+```
+READ              the index, D:/docs/INDEX.HCD
+READ X2           a document by its name: the folder of the
+                  document you are in, then D:/docs and its folders
+READ DEV/X2       a document in a folder of D:/docs
+READ B:NOTES.HCD  any file, by drive and name
+```
+
+## Keys
+| key | does |
+|---|---|
+| Space, ^C | the next page |
+| B, ^R | the page before |
+| ^X, ^E | a line down, a line up |
+| < and > | the first page, the last page |
+| T | the contents: ^E and ^X choose a heading, Enter goes there, Esc stays |
+| Tab | picks the next link on the page |
+| Enter | opens the link picked |
+| Esc | back to the document before, where you were |
+| / | asks for a text and goes to the next line that holds it |
+| Q | leaves READ |
+
+The top row shows the document's title and the page; the bottom row shows the keys, or what READ has
+to say.
+
+## Writing a document
+A document is a plain text file with the type .HCD. A few marks at the start of a line make its
+parts:
+
+| line starts with | makes |
+|---|---|
+| # , ## , ### | a heading (three levels); T lists them |
+| - or * and a space | a list item |
+| 1. (any number) | a numbered item |
+| > and a space | a note |
+| three backquotes | a code block, up to the next such line |
+| a vertical bar | a table row, shown as written |
+| --- | a line across the page |
+| a blank line | the end of a paragraph |
+
+Other lines are text: the lines of a paragraph are joined and wrapped to the screen.
+
+Inside text, two stars around words make them **stand out**, backquotes mark `code`, and a link is
+written as the text in square brackets followed by the document's name in round brackets: [the
+index](INDEX) opens INDEX.HCD. A backslash before a mark shows the mark itself.
+
+A document may lay out to 2,400 lines of the screen, and a page shows up to 24 links.

@@ -37,6 +37,8 @@ internal sealed class MachineSession
     // The X6 network card's one door out (hc2000-ssh-terminal): off until the owner switches it on for this machine.
     public OutboundGateway OutboundGateway { get; } = new();
     public bool HasX6Net { get; set; }
+    /// <summary>The machine has the mouse (hc2000-mouse): every machine with the expansion row.</summary>
+    public bool HasMouse { get; set; }
     public bool GatewayLogKept { get; set; }
     /// <summary>The drive share of this machine's open SSH session, when it names one (hc2000-remote-drive-mount).</summary>
     public Network.DriveShareState? DriveShare { get; set; }

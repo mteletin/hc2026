@@ -582,7 +582,10 @@ public static class BasicMachineComposition
                 status = new(CpNetServerState.Failed, false, Error: "Server action failed.");
             }
             networkServer.Publish(command, status);
-        }, minimumHoldTicks: 2 * FrameTiming.FrameTicks);
+        }, minimumHoldTicks: 2 * FrameTiming.FrameTicks,
+            // hc2000-mouse: the PC's mouse reaches the machine's row at this boundary, the current machine after
+            // any reset or load.
+            pointer: (report, _) => runtimeContext?.Machine.Mouse?.Report(report.Dx, report.Dy, report.Wheel, report.Buttons));
         prepared.ColdAdmission?.MarkEnqueued(prepared);
         HcsLimits? admission = null;
         try
@@ -910,6 +913,9 @@ public static class BasicMachineComposition
             // card raises the frame-presented source when a Present command completes.
             rowInterrupt = new ExpansionRowInterrupt();
             expansionRoot.RowInterrupt = rowInterrupt;
+            // The mouse lives on the row (hc2000-mouse): every machine with the row has it, its interrupt off
+            // until a program turns it on.
+            expansionRoot.Mouse = new ExpansionMouse(rowInterrupt);
             x0 = new ExpansionX0(memory, scheduler);
             expansionRoot.Dma = x0.Dma;
             x0.Dma.OnLentPageSettled = (cardId, page) => expansionArena.EndLentPage(cardId, page);
@@ -941,6 +947,7 @@ public static class BasicMachineComposition
                 observeX6?.Invoke(x6!);
             }
             mappings = ExpansionIoProfile.Compose(profile, memory, mappings, expansionRoot);
+            mappings = [.. mappings, .. expansionRoot.Mouse.Mappings()];
             if (profile.CpNet)
             {
                 var cpnet = new CpNetX0Card(x0!);

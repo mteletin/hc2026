@@ -27,10 +27,12 @@ internal sealed record ExpansionRootState(ushort Selected, ushort Latched, byte[
     bool Collecting, bool Overflow, byte[]? Response, int ResponseCursor, ushort PendingId,
     byte PendingOperation, ExpansionResult LastResult,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExpansionRowInterruptState? RowInterrupt = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExpansionPageLoan[]? Loans = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExpansionPageLoan[]? Loans = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExpansionMouseState? Mouse = null);
 // Additive (Version 1): the row's status/ack register (enable bit + bounded pending queue) and the
 // arena's live page loans. Legacy documents carry neither; both default to null and read as
-// "no row interrupt / no loans".
+// "no row interrupt / no loans". The mouse (hc2000-mouse) is additive the same way, and written only when it is
+// not at its power-on state, so a machine whose mouse was never used saves the file it saved before.
 internal sealed record ExpansionRowInterruptState(bool Enabled, ushort[] Queue);
 
 public sealed partial class ExpansionMailbox
@@ -133,7 +135,8 @@ public sealed partial class ExpansionController
     internal ExpansionRootState CaptureState() => new(selected, latched, staging.AsSpan(0, stagingCount).ToArray(),
         collecting, overflow, response?.ToArray(), responseCursor, pendingId, pendingOperation, lastResult,
         RowInterrupt is { } row ? row.CaptureState() : null,
-        arena.CaptureLoans() is { Length: > 0 } loans ? loans : null);
+        arena.CaptureLoans() is { Length: > 0 } loans ? loans : null,
+        Mouse?.CaptureState());
 
     internal ExpansionUnitState[] CaptureUnits() => units.Select(u => u.CaptureState(arena.GetGrant(u.Id),
         arena.OwnsExchange(u.Id) ? (byte)u.Id : (byte)0, arena.PreviousExchangeBank(u.Id))).ToArray();
@@ -192,6 +195,8 @@ public sealed partial class ExpansionController
         pendingId = r.PendingId; pendingOperation = r.PendingOperation; lastResult = r.LastResult;
         if (r.RowInterrupt is { } rowState) RowInterrupt?.AdoptState(rowState);
         if (r.Loans is { } loans) arena.AdoptLoans(loans);
+        if (r.Mouse is not null && Mouse is null) throw new ArgumentException("Mouse state for a machine without a mouse.");
+        Mouse?.AdoptState(r.Mouse);
     }
 }
 

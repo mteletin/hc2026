@@ -1,0 +1,29 @@
+# The HC2000 documentation
+
+These documents describe the extended HC2000 as this machine is built: its hardware, its cards, the
+assembler and the Pascal compiler that run on it. You are reading them with READ.
+
+**Keys.** Space or ^C: the next page. B or ^R: the page before. ^X and ^E: a line down or up. T: the
+contents. Tab picks a link and Enter opens it; Esc goes back. / finds a text. Q leaves.
+
+## Hardware
+- [The extended HC2000](hw/HARDWARE): the processor, memory and paged RAM, drives, screens, the
+cards and the side Z80s, and how a program finds out what it runs on.
+
+## Devices
+- [The X2 VGA card](dev/X2): its modes, its ports, the drawing commands and its text console.
+- More cards follow: X0 (the expansion bus and DMA), X3 (sound), X5 (the memory manager and the driver Z80s), X6
+(network).
+
+## The assembler
+- [HCASM](asm/HCASM): the Z80 assembler that runs on the machine.
+
+## The compilers
+- [Turbo Pascal: TPC and TPE](pas/TURBO): the compiler, the editor and programs larger than 64 KiB.
+
+## Games
+Coming later: the 3D engine, the game link that puts every game online, writing your first game, and
+a guide for building a game with an AI agent.
+
+## About these documents
+- [Reading and writing documents](READ): READ's keys, and the format for writing your own.

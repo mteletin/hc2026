@@ -105,6 +105,11 @@
             </runtime:AspectRatioViewport.Surface>
           </runtime:AspectRatioViewport>
           <local:CellBoundaryOverlay Name="CellBoundaries" IsVisible="False" IsHitTestVisible="False"/>
+          <!-- hc2000-mouse: shown while the machine holds the PC's pointer. -->
+          <Border Name="MouseCaptureHint" IsVisible="False" IsHitTestVisible="False" HorizontalAlignment="Center" VerticalAlignment="Top"
+                  Margin="0,8,0,0" Padding="10,4" CornerRadius="4" Background="#CC000000">
+            <TextBlock Text="The mouse is in the machine · F12 gives it back" Foreground="White" FontSize="12"/>
+          </Border>
         </Grid>
       </Grid>
 
@@ -237,6 +242,14 @@
                   <ComboBox Name="InputModeBox" AutomationProperties.Name="Keyboard mapping">
                     <ComboBoxItem Content="Symbolic (host text)"/>
                     <ComboBoxItem Content="Positional (physical keys)"/>
+                  </ComboBox>
+                  <TextBlock Classes="caption" Text="Mouse: click the screen to use it in the machine, F12 gives it back"
+                             TextWrapping="Wrap"/>
+                  <ComboBox Name="MouseSensitivityBox" AutomationProperties.Name="Mouse sensitivity">
+                    <ComboBoxItem Content="Sensitivity 0.5×"/>
+                    <ComboBoxItem Content="Sensitivity 1×"/>
+                    <ComboBoxItem Content="Sensitivity 2×"/>
+                    <ComboBoxItem Content="Sensitivity 4×"/>
                   </ComboBox>
                   <TextBox Name="PasteTextBox" AutomationProperties.Name="Text to paste into the machine" PlaceholderText="Text to paste into the selected machine" AcceptsReturn="True" Height="70"/>
                   <Button Name="PasteButton" Classes="toolbarAction" Content="Queue paste" Click="PasteInput"/>

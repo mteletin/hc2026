@@ -406,6 +406,7 @@ public partial class MainWindow : Window
 
     private void SelectTabView(MachineTabContext tab)
     {
+        mouseCapture?.Release();
         if (!workspace.Select(tab.TabId)) return;
         draftInFront = false;
         filesInFront = false;
@@ -722,6 +723,7 @@ public partial class MainWindow : Window
             KeepX6GatewayLog(session);
             session.OutboundGateway.SetEnabled(session.StartingConfiguration?.NetworkGateway == true || launchOptions?.NetworkGateway == true);
             session.HasX6Net = prepared.X6Net;
+            session.HasMouse = prepared.Roms.Profile.Extended;
             var runtime = Runtime.BasicMachineComposition.CreateWorker(prepared, session.InputQueue, bridge, snapshots,
                 audioEnabled: true, writeback: ledger, soundDump: soundDumpResolution.Path, hostGate: session.CpNetHostGate,
                 network: network, inboundHostGate: session.CpNetInboundHostGate, networkServer: networkServer,
@@ -1127,6 +1129,7 @@ public partial class MainWindow : Window
         WireSpeedAdvice();
         WireX2Benchmark();
         WireLendingFrame();
+        WireMouse();
         var presentationModeBox = this.FindControl<ComboBox>("PresentationModeSelector");
         if (presentationModeBox is not null)
         {
@@ -1666,6 +1669,8 @@ public partial class MainWindow : Window
 
     private void MachineKeyDown(object? sender, KeyEventArgs e)
     {
+        // hc2000-mouse: F12 gives the pointer back before anything else sees the key.
+        if (ReleaseMouseKey(e)) return;
         // App-wide tab navigation precedes editor filtering as well as guest dispatch.
         // Exact Ctrl-only chords leave plain Page keys and extra modifiers untouched.
         if (e.KeyModifiers == KeyModifiers.Control && e.Key is Key.PageUp or Key.PageDown)

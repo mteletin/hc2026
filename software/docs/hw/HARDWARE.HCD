@@ -1,0 +1,108 @@
+# The extended HC2000
+
+The HC2000 was made by I.C.E. Felix in Romania: a ZX Spectrum compatible with a 3.5 inch floppy
+drive that runs CP/M 2.2. The extended HC2000 is that machine with the expansion this emulator adds:
+paged RAM, hard disks, a VGA card, sound, a network card and sixteen extra Z80 processors. This
+document is the map; the cards each have their own.
+
+## What SYSINFO says
+SYSINFO, at the prompt, reports the machine it runs on. On the full workstation:
+```
+MACHINE   HC2000, EXTENDED, REVISION 1
+RAM       64K + 1048576K PAGED
+DRIVES    A: B: FLOPPY, C: D: E: F: HDD, M: RAM 8192K
+STORAGE   HDD, PAGED RAM, M: DRIVE, TAPE CONTROL
+CARDS     X0, X2 VGA, X3 SOUND, X5 MMU, X6 NETWORK
+SIDE Z80  16 COMPUTE UNITS
+TPA       0100-C9FF (50K)
+```
+
+## The processor
+The main Z80 runs at the HC2000's own clock, 3.5 MHz, when the machine is set to faithful. The
+emulator also offers 7, 14, 28, 140 and 280 MHz (the Main CPU clock in the machine's settings); the
+full workstation starts at 140 MHz. Only the processor goes faster: the screen, the disks and the 50
+frames a second keep their own timing.
+
+## Memory
+- **64 KiB** as on the HC2000: the ROMs and RAM, paged as the original pages them. Under CP/M a
+program has the TPA, from 0100h; on the full workstation it ends at C9FFh (50 KiB), because the BDOS
+lives in paged RAM.
+- **Paged RAM: 1 GiB**, in pages of 16 KiB, seen one page at a time in a window at 8000h-BFFFh.
+
+| port | does |
+|---|---|
+| 7EFDh, write | the page's number, low byte |
+| 7DFDh, write | the page's number, high byte |
+| 7CFDh, write 1 / 0 | opens the window on that page / closes it |
+| 7CFDh, read | 40h when paged RAM is there and the window is closed |
+
+Close the window before using the memory it covers for anything else, and keep the program's own
+stack and data outside 8000h-BFFFh while a page is open (or copy through page zero, as the file
+manager FM does).
+
+## Drives
+- **A: and B:**, the floppy drives, through the Intel 8272 controller, as on the HC2000.
+- **C: to F:**, hard disks of 8 MiB each, with 1,024 directory entries.
+- **M:**, a RAM drive of 8 MiB in paged RAM.
+
+Each drive's user areas carry folder names from its FOLDERS.CFG: /bin, /prog, /docs and so on. CD
+changes folder; a command is looked for in C:'s path when it is not in the current folder.
+
+## Screens
+- The **HC2000's own screen**: the Spectrum's 256 x 192, with CP/M's console of 64 columns by 24
+rows in a 4 x 8 font.
+- The **X2 VGA card**: 320 x 240 or 640 x 480 in 256 colours, or 1280 x 1024 in 16, with a text
+console of 40 x 30, 80 x 30 or 160 x 64. The full workstation's console is on the VGA card. MODE
+switches: MODE 320, MODE 640, MODE 1280. See [the X2 VGA card](dev/X2).
+
+Both consoles speak the same control codes (hc-term): ESC A row column moves the cursor, ESC I and
+ESC P set the ink and the paper (0 black, 1 blue, 2 red, 3 magenta, 4 green, 5 cyan, 6 yellow, 7
+white), ESC B clears to the end of the line, and CAN (18h) clears the screen.
+
+## The expansion cards
+| card | what it is |
+|---|---|
+| X0 | the expansion bus: the side Z80s' mailboxes, DMA, the services the cards are reached through |
+| X2 | the VGA card |
+| X3 | sound |
+| X5 | the memory manager (MMU) and the driver Z80s that own cards |
+| X6 | the network: TCP connections and SSH through the emulator |
+
+X4, a maths card, exists in the emulator's catalogue; the full workstation does not fit it.
+
+## The side Z80s
+Sixteen compute units, each a Z80 with 64 KiB of its own memory, run jobs the main Z80 gives them
+through the X0 bus, and lend their pages to the cards for DMA. Two more Z80s, the driver units, own
+cards such as the network.
+
+## Which machine am I on?
+A program reads the machine's identity from 16 read-only ports: byte n is at port 609Dh + n x 256
+(IN A,(C) with BC = 609Dh, 619Dh, ... 6F9Dh).
+
+| byte | holds |
+|---|---|
+| 0-3 | HC2K, the signature |
+| 4 | the record's layout version, 1 |
+| 5 | the model: 1, the HC2000 |
+| 6 | the revision: 1, the extended HC2000 |
+| 7-10 | capability bits 0-31, low byte first (below) |
+| 11 | how many hard disks, from C: |
+| 12 | paged RAM beyond the 64 KiB, as a power of two in bytes (30 for 1 GiB); 0 for none |
+| 13-14 | the M: drive's size in KiB, low byte first |
+| 15 | a check: the sum of bytes 0-14, modulo 256 |
+
+| bit | the machine has | bit | the machine has |
+|---|---|---|---|
+| 0 | hard disks | 8 | X3 sound |
+| 1 | paged RAM | 9 | X4 maths |
+| 2 | the M: drive | 10 | X5 driver Z80s |
+| 3 | tape control | 11 | side Z80s |
+| 4 | CP/NET | 12 | the fixed sixteen compute units |
+| 5 | X0 | 13 | RAM banks |
+| 6 | X1 text overlay | 14 | the block disk port |
+| 7 | X2 VGA | 15 | X6 network |
+
+Trust the record only when the signature and the check match.
+
+On a machine without the expansion these ports do not answer HC2K, and the program knows it is on an
+original HC2000.

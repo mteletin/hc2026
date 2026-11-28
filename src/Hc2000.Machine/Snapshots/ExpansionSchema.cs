@@ -257,6 +257,8 @@ internal static class ExpansionSchema
         // Row interrupt + loans (additive, Version 1): the register is bounded and drainable; each
         // loan names a card and a page the lending unit's grant owns, and a page is lent at most once.
         if (r.RowInterrupt is { } row && (row.Queue is null || row.Queue.Length > 256)) throw Invalid();
+        // The mouse (hc2000-mouse, additive): a bounded latch and cursor, buttons and the Kempston wheel in range.
+        if (r.Mouse is { } mouse && (mouse.Latch is null || !mouse.Valid)) throw Invalid();
         if (r.Loans is { } loans)
         {
             var loanPages = new HashSet<ushort>();

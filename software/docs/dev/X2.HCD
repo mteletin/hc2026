@@ -1,0 +1,114 @@
+# The X2 VGA card
+
+X2 is the extended HC2000's graphics card: a screen of its own beside the HC2000's, with three
+modes, a drawing engine that takes commands, and a text console that speaks the same codes as CP/M's
+console. On the full workstation the CP/M console is on the X2.
+
+## The modes
+| mode | pixels | colours | text console | cell |
+|---|---|---|---|---|
+| 0 | 320 x 240 | 256 | 40 x 30 | 8 x 8 |
+| 1 | 640 x 480 | 256 | 80 x 30 | 8 x 16 |
+| 2 | 1280 x 1024 | 16 | 160 x 64 | 8 x 16 |
+
+The console draws the HC2000's own 4 x 8 font, each dot made larger to fill the cell. At the prompt,
+MODE 320, MODE 640 and MODE 1280 switch the mode, clear the screen and put CP/M's console on the
+card.
+
+From a program, BDOS call 115 does the same: E = 0, 1 or 2 switches to that mode; E = FFh returns
+the mode in A (FFh when there is no card). The console is on the card when the IOBYTE's console bits
+(address 3, bits 0-1) are 3.
+
+## The ports
+| port | read | write |
+|---|---|---|
+| 759Dh | the status (below) | 1 opens a command frame, 2 sends it |
+| 769Dh | the last frame's result | a frame's next byte; with no frame open, a character for the console |
+| 779Dh | the next byte of a receipt | B1h, B2h or B3h: which receipt to read |
+
+Use IN A,(C) and OUT (C),A with BC set to the whole port number.
+
+**The status (759Dh):** bit 0 the engine is busy, bit 1 a frame is open, bit 2 the last frame was
+not accepted, bit 3 the last command is done, bit 4 always 1.
+
+**The results (769Dh):** 0 accepted, 1 busy, 2 invalid, 3 time limit, 4 unsupported, 5 too late.
+
+## Text: the console
+The quickest way to the screen: with no frame open, every byte written to 769Dh goes to the console,
+which draws it at once. It understands hc-term: ESC A row column (row and column plus 20h; the card
+takes them as whole bytes, so all 160 columns and 64 rows are reached), ESC I n and ESC P n for ink
+and paper, ESC B and ESC Y to clear, CR, LF (which scrolls at the bottom), CAN to clear the screen.
+Frame 32 sends several characters at once and frame 33 sets the console's attribute.
+
+## Drawing: command frames
+1. Read 759Dh until bit 0 (busy) is clear.
+2. Write 1 to 759Dh: a frame opens.
+3. Write the frame's bytes to 769Dh: 1 (the version), the command, the payload's length, 0, then a
+tag of four bytes of your own, then the payload. A frame holds 32 bytes at most.
+4. Write 2 to 759Dh: the card takes the frame. Read 769Dh for the result.
+
+| command | payload | does |
+|---|---|---|
+| 1 Clear | colour | the whole screen in one colour |
+| 2 FillRectangle | x, y, w, h, colour | a rectangle |
+| 3 CopyRectangle | x, y, w, h, from x, from y | copies a rectangle |
+| 4 SetPalette | index, red, green, blue | one colour of the palette |
+| 5 Present | (none) | shows what was drawn, at the end of the frame |
+| 6 DrawGlyph | x, y, ink, paper, the glyph (4 bytes) [, sx, sy] | a 4 x 8 glyph, its dots sx by sy (1-4) |
+| 7 ScrollUp | x, y, w, h, by, colour | moves a rectangle up |
+| 16 SetMode | mode | switches the mode (refused while busy) |
+| 32 Text | the characters | to the console |
+| 33 Attribute | attribute | the console's ink and paper |
+
+Numbers x, y, w, h and "by" are two bytes, low byte first; colours and the rest are one byte.
+Commands 8 to 12 load a whole 320 x 240 picture by DMA from a side Z80's memory (see the X0 document
+when it comes).
+
+The drawing commands draw into a hidden picture; **Present** shows it. The console draws on the
+shown picture directly, so text needs no Present.
+
+**Time.** Each drawing command keeps the engine busy for 1 tick plus one tick for every pixel it
+touches, on the 17,734,475 Hz master clock: an 8 x 16 glyph about 7 microseconds, a scroll of the
+whole MODE 2 screen about 74 milliseconds. Present stays busy until the frame ends. At 140 MHz do
+not read 759Dh in a tight loop while the card is busy: pause between looks, or wait for the next
+interrupt with HALT. Each port access is costly to the emulator at that speed.
+
+## Receipts
+Write the receipt's number to 779Dh, then read its bytes from 779Dh.
+
+| receipt | bytes |
+|---|---|
+| B2h, the mode | B2h, 1, the mode, bits per pixel, width (2), height (2), console columns (2), rows (2), cell width, cell height |
+| B3h, the console | B3h, 1, cursor row, cursor column, columns (2), rows (2), attribute, cursor shown, inverse, alternate shapes |
+| B1h, the picture load | B1h, 1, the load's phase, its result, progress (4), total (4), tag (4), DMA state, DMA refusal |
+
+## Example: the mode, in colour
+```
+; X2MODE.ASM: says which mode the X2 card is in, in yellow, through its console
+Selector EQU 0x779D
+Data     EQU 0x769D
+    ORG 0x0100
+    LD BC,Selector
+    LD A,0xB2
+    OUT (C),A           ; the mode receipt
+    IN A,(C)            ; B2h
+    IN A,(C)            ; version 1
+    IN A,(C)            ; the mode, 0-2
+    ADD A,'0'
+    LD (Digit),A
+    LD HL,Text
+    LD BC,Data
+Next:
+    LD A,(HL)
+    OR A
+    RET Z
+    OUT (C),A           ; one character to the console
+    INC HL
+    JR Next
+Text:
+    DB 27,"I6","THE X2 IS IN MODE "
+Digit:
+    DB "0"
+    DB 27,"I7",13,10,0
+```
+Assemble it with `HCASM X2MODE` and run `X2MODE`. The [HCASM](asm/HCASM) document tells more.

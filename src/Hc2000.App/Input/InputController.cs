@@ -6,7 +6,7 @@ namespace Hc2000.App.Input;
 public sealed class InputController(InputQueue queue, Action<RuntimeControl, long>? control = null,
     Action<Media.MediaCommand, long>? media = null, Action<Snapshots.HcsCommand, long>? snapshot = null,
     Action<Network.CpNetCommand, long>? network = null, Action<Network.CpNetServerCommand, long>? networkServer = null,
-    long minimumHoldTicks = 0)
+    long minimumHoldTicks = 0, Action<PointerReport, long>? pointer = null)
 {
     private readonly Dictionary<string, KeyChord> held = new(StringComparer.Ordinal);
     private readonly List<string> pressedThisBoundary = new();
@@ -97,6 +97,10 @@ public sealed class InputController(InputQueue queue, Action<RuntimeControl, lon
                             deferredReleases.Remove(key.Source);
                         }
                     }
+                    break;
+                case PointerReport report:
+                    // A machine without the mouse has nothing to tell; the report is consumed like a key it lacks.
+                    pointer?.Invoke(report, masterTick);
                     break;
                 case PasteText paste:
                     pastes.Enqueue(paste);

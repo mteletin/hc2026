@@ -42,6 +42,8 @@ public sealed partial class ExpansionFrontierDriver
     internal ExpansionX2Card? X2 { get; set; }
     internal ExpansionX3Card? X3 { get; set; }
     internal ExpansionX4Card? X4 { get; set; }
+    /// <summary>The row's mouse (hc2000-mouse), when the composition fitted one.</summary>
+    internal ExpansionMouse? Mouse => controller.Mouse;
 
     /// <summary>The expansion arena (host composition only): managed arena accesses use the
     /// holder's current rights, so a page the holder no longer owns faults.</summary>

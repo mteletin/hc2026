@@ -19,6 +19,9 @@ public sealed partial class ExpansionController : IOriginPortDevice, IPortOrigin
     // The row's single interrupt source (design contract 2): the composition sets it unconditionally;
     // verbs 6/7 on 0x79fd enable/disable its line and the 7F9D read drains its status/ack queue.
     public ExpansionRowInterrupt? RowInterrupt { get; set; }
+    /// <summary>The mouse on the row (hc2000-mouse), composed with the row interrupt; its ports are plain main-only
+    /// rows the composition adds, and its state rides in the root's snapshot.</summary>
+    public ExpansionMouse? Mouse { get; set; }
 
     /// <summary>Called with the unit's id before an operation that reads or changes a unit's execution (the frontier
     /// driver rolls back a burst that ran past the request's time).</summary>

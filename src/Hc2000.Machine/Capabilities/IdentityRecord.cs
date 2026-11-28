@@ -40,7 +40,11 @@ public sealed class IdentityRecord : IPortDevice
         (12, "expansion-fixed-16", "side-z80", "16"),
         (13, "ram-banks", "memory", "banks"),
         (14, "blockport", "block-disk", "true"),
-        (15, "x6", "x6-net", "true")
+        (15, "x6", "x6-net", "true"),
+        // hc2000-mouse: the mouse on the expansion row, fitted wherever the row is (the side Z80s' row). Bits 16-19
+        // are the 3D engine's hardware (hc2000-3d-engine: frame-shown, MAIL SEND SET, the units' math port, the level
+        // store), agreed between the two lines of work; the mouse takes the next one.
+        (20, "mouse", "side-z80", "16")
     ];
 
     private readonly byte[] bytes;

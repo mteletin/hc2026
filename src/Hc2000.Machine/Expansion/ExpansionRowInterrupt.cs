@@ -6,13 +6,15 @@ namespace Hc2000.Machine.Expansion;
 /// enable bit only gates the row's contribution to the machine INT line, and acceptance stays gated by
 /// the Z80's own IFF1/EI, so a source raised while EI is off waits in the queue like the frame-interrupt
 /// line it joins (the frame-presented entry is the VGA presentation fence, not the 50/60 Hz frame
-/// interrupt).</summary>
+/// interrupt). Frame-presented comes when the X2 card takes a Present; frame-shown comes when that frame
+/// reaches the screen, at the next video boundary (hc2000-3d-engine, doc spec-hardware).</summary>
 public enum ExpansionRowInterruptSource : byte
 {
     UnitDone = 1,
     UnitMailboxWait = 2,
     DmaComplete = 3,
     FramePresented = 4,
+    FrameShown = 5,
     /// <summary>The mouse saw motion, the wheel or a button change while its interrupt was on (hc2000-mouse):
     /// class 0xC0, id 0, at most one until the guest TAKEs the mouse's latch.</summary>
     PointerChanged = 6,
@@ -63,9 +65,10 @@ public sealed partial class ExpansionRowInterrupt
 
     /// <summary>7F9D read: return the next pending source and ack it (remove it from the queue);
     /// zero when drained. The read's bits are the source byte alone: bits 0-4 the id (1-16 for the unit
-    /// and dma classes, 0 for frame-presented and pointer-changed), bits 5-7 the source class (0x20 unit-done,
-    /// 0x40 unit-mailbox-wait, 0x60 dma-complete, 0x80 frame-presented, 0xC0 pointer-changed); the 16-bit port
-    /// returns that byte in the low half and zero in the high. Reading until zero drains the register.</summary>
+    /// and dma classes, 0 for frame-presented, frame-shown and pointer-changed), bits 5-7 the source class (0x20
+    /// unit-done, 0x40 unit-mailbox-wait, 0x60 dma-complete, 0x80 frame-presented, 0xA0 frame-shown, 0xC0
+    /// pointer-changed); the 16-bit port returns that byte in the low half and zero in the high. Reading until zero
+    /// drains the register.</summary>
     public ushort Next()
     {
         if (queue.Count == 0) return 0;

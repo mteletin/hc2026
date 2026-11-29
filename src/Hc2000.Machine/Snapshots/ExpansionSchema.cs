@@ -115,6 +115,15 @@ internal static class ExpansionSchema
         if (Encoding.UTF8.GetByteCount(cpu.GetRawText()) > CpuBytes) throw Invalid();
     }
 
+    /// <summary>A unit's windows onto the level store (hc2000-3d-engine): each slot 0xFFFF (its own page) or a store
+    /// page, and not all four its own (that is written as absent).</summary>
+    private static bool ValidWindows(ExpansionWindowState w)
+    {
+        ushort[] slots = [w.Slot0, w.Slot1, w.Slot2, w.Slot3];
+        return slots.All(page => page == ExpansionComputeUnit.OwnPage || page < ExpansionArena.StorePages) &&
+            slots.Any(page => page != ExpansionComputeUnit.OwnPage);
+    }
+
     /// <summary>Per-unit clock identity (design contract 4): the committed tick is the exact
     /// ceil-boundary from the epoch anchor at the unit's own ratio, and the persisted remainder is
     /// the committed phase. For the faithful unit this is the original 5/1 integer identity, so
@@ -187,6 +196,13 @@ internal static class ExpansionSchema
                     u.Lifecycle != ExpansionLifecycle.ServiceIdle || u.Cpu.Halted ||
                     u.Cpu.Registers.PC >= 0xc000 || u.Cpu.Registers.SP > 0xbfff || grant.Pages.Page3 != mainBank) ||
                 u.CpuAnchor < 0 || u.MasterAnchor < 0 || u.ClockTarget is { } target && !Enum.IsDefined(target) ||
+                // the math port's registers: a known status, and all-zero written as absent
+                u.Math is { } math && (math.Status is not (0 or 1 or 3 or 7) || math is { Low: 0, High: 0, Status: 0 }) ||
+                // the windows onto the level store: compute units only, each slot its own page or a store page, and
+                // all-own written as absent
+                u.Windows is { } windows && (u.Kind != "compute" || !ValidWindows(windows)) ||
+                // the cycle counter: its point inside the unit's own count, and a reset point with no latch written as absent
+                u.Cycles is { } cycles && (cycles.Base < 0 || cycles.Base > u.Cpu.TStates || cycles is { Base: 0, Latch: 0 }) ||
                 u.Remainder < 0 ||
                 u.CpuAnchor > u.Cpu.TStates || u.LastMasterTick > now ||
                 !ValidateUnitClock(u)) throw Invalid();

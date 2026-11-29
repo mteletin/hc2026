@@ -1,0 +1,121 @@
+# X0: the side Z80s and the expansion bus
+
+X0 is the extended HC2000's expansion row: sixteen compute units, each a Z80 with 64 KiB of its own,
+and the bus that joins them, the cards and the main Z80. The main Z80 hands a unit a program and
+its data, starts it, and exchanges messages with it through a mailbox while both run. The same bus
+carries the cards' requests (X2, X3, X4, X6) and their DMA from memory pages.
+
+## The units
+| unit | is |
+|---|---|
+| 0 | the root: the main Z80's own controller |
+| 1-16 | the compute units |
+| 17-24 | the driver Z80s, when X5 has them |
+
+The full workstation has the sixteen compute units and two driver Z80s, 17 and 18; see the
+[X5](dev/X5) document for the drivers. A unit's 64 KiB are four 16 KiB pages of the paged RAM:
+compute unit u starts with pages 512 + 4 x (u - 1) to that page + 3.
+
+A unit goes through these states: 0 reset and stopped, 1 running, 2 paused, 3 halted, 4 faulted,
+5 idle between jobs, 6 waiting for mail.
+
+## The root's ports
+The main Z80 talks to the root through these ports.
+- 7BFDh and 7AFDh: the unit a request is for, low byte and high byte.
+- 79FDh, control: 1 starts collecting a request, 2 submits it, 3 drops it, 4 reads the receipt
+again from its start, 5 frees the receipt, 6 turns the row's interrupt on, 7 turns it off.
+- 78FDh, data: a write is the request's next byte, a read the receipt's next byte.
+- 77FDh, status: bit 0 collecting, bit 1 a receipt waits, bit 2 an operation is pending, bit 3
+the unit has faulted, bits 4-7 the last result.
+- 76FDh reads 1 when the expansion row is there.
+
+Read every receipt and free it (5 at 79FDh) before the next request, refusals too.
+
+## Requests and receipts
+A request is a 40-byte header and a payload:
+
+| bytes | hold |
+|---|---|
+| 0 | 1, the version |
+| 1 | the operation |
+| 2-3 | 0 |
+| 4-7 | the payload's length |
+| 8-15 | a request id, not 0 |
+| 16-39 | the unit's three epochs |
+
+The epochs are the unit's resource, execution and map counts, eight bytes each. A request with
+stale epochs is refused, so a program cannot act on a unit that changed under it. QUERY with all
+three at 0 is always admitted, and its receipt carries the current ones: that is how a program learns
+them. LOAD and FILL raise the execution epoch by one.
+
+A receipt has the same 40-byte header: byte 1 is the result, byte 2 the unit's state, bytes 8-15
+the request's id, bytes 16-39 the unit's epochs after the operation; then its payload.
+
+| result | means |
+|---|---|
+| 0 | accepted |
+| 1 | busy |
+| 2 | stale epochs |
+| 3 | a wrong frame |
+| 4 | not in this state |
+| 5 | not allowed from here |
+| 6 | an unknown operation |
+| 7 | out of resources |
+| 8 | no such unit |
+
+## The operations
+- 1 QUERY: the unit's identity and epochs.
+- 2 RESET: stops the unit and resets it.
+- 3 FILL (one byte): fills a reset unit's memory with that byte.
+- 4 LOAD (offset, 0, count, the bytes): writes a program or data into the unit's memory, below
+C000h or from F000h on.
+- 5 COPY (offset, 0, count): the unit's memory, from a stopped or paused unit.
+- 6 PAUSE and 8 RESUME.
+- 7 START: runs a reset unit from address 0.
+- 9 OBSERVE: a paused unit's registers and its whole memory.
+- 10 REPURPOSE (four page numbers): gives the unit four other pages.
+- 11 MAIL SEND (a 73-byte frame): into the unit's inbox; it wakes a unit waiting for mail.
+- 12 MAIL READ: the unit's outbox, a 73-byte frame.
+- 13 MAIL ACK (the frame's id): frees the outbox for the next answer.
+- 14 MAP, 15 HANDOFF and 16 MAP OBSERVE: X5's, see its document.
+- 17 LEND and 18 UNLEND (card, page): the unit lends one of its pages to a card for DMA, or takes it
+back; while it is lent, the unit cannot write it.
+- 19 SET UNIT CLOCK (a speed, 0-5): the unit's clock, like the machine's speed settings.
+
+Offsets and pages are two bytes, counts four, all low byte first.
+
+## The mailbox
+A mail frame is 73 bytes: the payload's length, an id of eight bytes that is not 0, then 64 bytes
+of payload, zeros after the payload's end. Inside the unit, two ports reach its mailbox:
+- 74FDh, a read: bit 0 mail is in the inbox, bit 1 the outbox is free, bit 2 a frame is being
+written, bits 3-5 the last error, bit 6 waiting for mail, bit 7 idle.
+- 74FDh, a write: 1 begins an answer, 2 posts it to the outbox, 3 drops it, 4 reads the inbox again
+from its start, 5 empties the inbox, 6 waits for mail, 7 goes idle until the next job.
+- 75FDh: a read is the inbox's next byte, a write the answer's next byte.
+
+A unit that writes 6 sleeps until the main Z80 sends mail, and then runs on: a job can serve many
+requests without being loaded again.
+
+## The row's interrupt
+The root raises one interrupt line for everything on the row, once 6 is written to 79FDh. In the
+handler, read 7F9Dh until it gives 0: each read is one waiting event, its class in bits 5-7 and its
+source in bits 0-4.
+
+| class | the event |
+|---|---|
+| 1 | a unit finished |
+| 2 | a unit waits for mail |
+| 3 | a DMA transfer finished |
+| 4 | the X2 card presented a frame |
+| 6 | the [mouse](dev/MOUSE) changed |
+
+## Where the sources are
+X0 is part of the emulator. D:/lib/tools/XJOB.ASM is a complete CP/M program that loads a job into unit 1, mails it, starts it, waits for the answer,
+reads and acknowledges it; the X6 programs (D:/lib/bios/X6INIT.ASM, D:/lib/bios/X6CLIENT.INC) use the
+same root requests for a driver Z80. The emulator's installer also carries examples, with their
+sources: side-worker (SWCYCLE, one job and its checks), side-compute and lending-frame.
+
+## Building it on the machine
+X0 has no driver: programs reach the units through the root's ports. The jobs and programs for the
+side Z80s are not built on the machine yet; XJOB is made when the emulator is built (see [building
+on the machine](cpm/BUILD)).

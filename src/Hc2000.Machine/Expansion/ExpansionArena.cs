@@ -396,6 +396,9 @@ public sealed class ExpansionMemoryLease
     }
     public byte Read(ushort address) => arena.Read(grant, address);
     public void Write(ushort address, byte value) => arena.Write(grant, address, value);
+    /// <summary>A byte of the level store, which every unit may read (its window ports).</summary>
+    internal byte ReadStore(ushort storePage, ushort intra) => arena.ReadStore(storePage, intra);
+    internal bool HasStore => arena.HasStore;
 
     /// <summary>The arena array and the physical offset of each of the lease's four pages, checked once (owner thread,
     /// current lease, pages still owned) for a compute-unit burst, which runs only while no page is lent and no exchange

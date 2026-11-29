@@ -205,7 +205,6 @@ public partial class MainWindow : Window
         LatestPresentedGeneration = -1;
         var replaced = this.FindControl<Runtime.VideoSurface>("Screen")!.ClearPresentation();
         session.Worker?.Recycle(replaced);
-        SyncX2Screen();
         // Per-machine snapshot scope: this machine's persisted last snapshot selection, from the
         // tab's own configuration (drafts never carry StartingConfiguration). The list is
         // refreshed for the bound machine only; selection dispatches through the bound bridge.
@@ -1123,7 +1122,6 @@ public partial class MainWindow : Window
             RefreshKeyboardReference();
         };
         inputModeBox.DropDownClosed += (_, _) => this.FindControl<Runtime.VideoSurface>("Screen")!.Focus();
-        WireX2Screen();
         WireX6Gateway();
         WireTurbo();
         WireSpeedAdvice();
@@ -1173,7 +1171,6 @@ public partial class MainWindow : Window
                         var replaced = this.FindControl<Runtime.VideoSurface>("Screen")!.Present(traced);
                         session.Worker?.Recycle(replaced);
                     }
-                    PresentX2Screen(session, traced);
                     // Guest-state probe (diagnosis-only): a request every 150 ticks, read back on
                     // the next tick; the boundary copy lands between them.
                     if (tick % 150 == 0) session.Worker?.RequestDebugSnapshot();
@@ -1301,7 +1298,6 @@ public partial class MainWindow : Window
         {
             closing = true;
             presentation.Stop();
-            x2Screen?.Close();
             var shutdowns = new List<Task>();
             foreach (var session in AllSessions())
             {
@@ -1790,12 +1786,6 @@ public partial class MainWindow : Window
         {
             e.Handled = true;
             PasteClipboard();
-            return true;
-        }
-        if (e.Key == Key.G)
-        {
-            e.Handled = true;
-            ToggleX2Screen();
             return true;
         }
         if (e.Key == Key.B)

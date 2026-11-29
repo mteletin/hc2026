@@ -80,6 +80,7 @@ internal sealed class ExpansionX2Port : IPortDevice
         {
             if (!collecting)
             {
+                engine.ShowSurface();
                 engine.Console.Write(value);
                 return;
             }
@@ -102,6 +103,11 @@ internal sealed class ExpansionX2Port : IPortDevice
             if (value == 0xb3)
             {
                 LatchConsoleReceipt();
+                return;
+            }
+            if (value == 0xb4)
+            {
+                LatchWideConsoleReceipt();
                 return;
             }
             result = X2PortResult.Unsupported;
@@ -169,7 +175,7 @@ internal sealed class ExpansionX2Port : IPortDevice
         var buf = new byte[20];
         buf[0] = 0xb2;
         buf[1] = 1;
-        buf[2] = (byte)engine.Mode;
+        buf[2] = (byte)engine.ReportedMode;
         buf[3] = (byte)engine.Bpp;
         BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(4), (ushort)engine.Width);
         BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(6), (ushort)engine.Height);
@@ -186,14 +192,40 @@ internal sealed class ExpansionX2Port : IPortDevice
         var buf = new byte[20];
         buf[0] = 0xb3;
         buf[1] = 1;
-        buf[2] = (byte)engine.Console.CursorRow;
-        buf[3] = (byte)engine.Console.CursorCol;
+        // Version 1's cursor is a byte each: past 255 (FONT 2 in MODE 2's 320 columns) it reads 255; receipt 0xB4 has
+        // the whole of it.
+        buf[2] = (byte)Math.Min(engine.Console.CursorRow, 255);
+        buf[3] = (byte)Math.Min(engine.Console.CursorCol, 255);
         BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(4), (ushort)engine.Console.Columns);
         BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(6), (ushort)engine.Console.Rows);
         buf[8] = engine.Console.Attribute;
         buf[9] = (byte)(engine.Console.CursorVisible ? 1 : 0);
         buf[10] = (byte)(engine.Console.Inverse ? 1 : 0);
         buf[11] = (byte)(engine.Console.Semigraphics ? 1 : 0);
+        queryReceipt = buf;
+        queryCursor = 0;
+    }
+
+    /// <summary>The console receipt, version 2 (hc2000-x2-font), at selector 0xB4: 0xB4, 2, the cursor's row and column
+    /// as 16-bit words, the columns and the rows as words, the attribute, cursor on, inverse, alternate set, then the
+    /// font (0 8x8, 1 8x16, 2 4x8) and the cell's width and height.</summary>
+    private void LatchWideConsoleReceipt()
+    {
+        var buf = new byte[20];
+        var console = engine.Console;
+        buf[0] = 0xb4;
+        buf[1] = 2;
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(2), (ushort)console.CursorRow);
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(4), (ushort)console.CursorCol);
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(6), (ushort)console.Columns);
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(8), (ushort)console.Rows);
+        buf[10] = console.Attribute;
+        buf[11] = (byte)(console.CursorVisible ? 1 : 0);
+        buf[12] = (byte)(console.Inverse ? 1 : 0);
+        buf[13] = (byte)(console.Semigraphics ? 1 : 0);
+        buf[14] = (byte)console.Font;
+        buf[15] = (byte)console.FontWidth;
+        buf[16] = (byte)console.FontHeight;
         queryReceipt = buf;
         queryCursor = 0;
     }
@@ -229,7 +261,7 @@ internal sealed class ExpansionX2Port : IPortDevice
             state.Overflow && state.Staging.Length != MaximumFrame ||
             state.Collecting && engineState == X2CommandState.Pending ||
             !Enum.IsDefined(state.BulkResult) ||
-            state.QueryReceipt is not null && (state.QueryReceipt.Length != 20 || state.QueryCursor < 0 || state.QueryCursor > 20 || state.QueryReceipt[0] is not (0xb1 or 0xb2 or 0xb3) || state.QueryReceipt[1] != 1) ||
+            state.QueryReceipt is not null && (state.QueryReceipt.Length != 20 || state.QueryCursor < 0 || state.QueryCursor > 20 || !(state.QueryReceipt[0] is 0xb1 or 0xb2 or 0xb3 && state.QueryReceipt[1] == 1 || state.QueryReceipt[0] == 0xb4 && state.QueryReceipt[1] == 2)) ||
             state.QueryReceipt is null && state.QueryCursor != 0)
             throw new ArgumentException("Invalid X2 staging state.");
     }
@@ -281,11 +313,14 @@ internal sealed class ExpansionX2Port : IPortDevice
             return X0ServiceOutcome.Completed([(byte)bulkOutcome]);
         }
 
+        if (opcode == 13)
+            return X0ServiceOutcome.Completed([(byte)AdmitSpans(tag, payload)]);
+
         if (opcode == 16)
         {
             if (payload.Length != 1) return X0ServiceOutcome.Completed([(byte)X2PortResult.Invalid]);
             var mode = payload[0];
-            if (mode > 2) return X0ServiceOutcome.Completed([(byte)X2PortResult.Invalid]);
+            if (mode is not (0 or 1 or 2 or ExpansionX2Engine.UlaMode)) return X0ServiceOutcome.Completed([(byte)X2PortResult.Invalid]);
             if (!engine.IsQuiescent) return X0ServiceOutcome.Completed([(byte)X2PortResult.Busy]);
             engine.SetMode(mode);
             return X0ServiceOutcome.Completed([(byte)X2PortResult.Accepted]);
@@ -293,18 +328,78 @@ internal sealed class ExpansionX2Port : IPortDevice
 
         if (opcode == 32)
         {
+            engine.ShowSurface();
             engine.Console.Write(payload);
+            return X0ServiceOutcome.Completed([(byte)X2PortResult.Accepted]);
+        }
+
+        // The console's font (hc2000-x2-font): 0 8x8, 1 8x16, 2 4x8, 0xFF each mode's own cell; the console is laid out
+        // again in the font's cell and cleared.
+        if (opcode == 34)
+        {
+            if (payload.Length != 1 || payload[0] is not (0 or 1 or 2 or 0xff))
+                return X0ServiceOutcome.Completed([(byte)X2PortResult.Invalid]);
+            engine.ShowSurface();
+            engine.Console.SetFont(payload[0] == 0xff ? ExpansionX2Console.FontAuto : payload[0]);
             return X0ServiceOutcome.Completed([(byte)X2PortResult.Accepted]);
         }
 
         if (opcode == 33)
         {
             if (payload.Length != 1) return X0ServiceOutcome.Completed([(byte)X2PortResult.Invalid]);
+            engine.ShowSurface();
             engine.Console.Attribute = payload[0];
             return X0ServiceOutcome.Completed([(byte)X2PortResult.Accepted]);
         }
 
         return X0ServiceOutcome.Completed([(byte)X2PortResult.Invalid]);
+    }
+
+    /// <summary>The span engine's pages (hc2000-3d-engine step 9): the arena whose lent pages and level store it reads.</summary>
+    internal ExpansionArena? Arena { get; set; }
+
+    /// <summary>Opcode 13 DrawSpans (identity bit 21 <c>x2-spans</c>; doc spec-hardware): u8 n (1-11), u8 0, then n u16
+    /// pages, each lent to this card and holding a span program from its first byte (<see cref="X2SpanProgram"/>). The
+    /// card checks every program, then runs them in order into its back plane (mode 0), reading textures, lightmaps
+    /// and the colormap from the level store; one refused program refuses the command and nothing is drawn. Taken or
+    /// refused, the pages go back to their units (only Busy keeps them lent). The card is busy for a pixel each tick,
+    /// four ticks an exact point and 64 a program.</summary>
+    private X2PortResult AdmitSpans(uint tag, ReadOnlySpan<byte> payload)
+    {
+        if (Arena is not { } arena) return X2PortResult.Unsupported;
+        if (payload.Length < 4 || payload[0] is 0 or > 11 || payload[1] != 0 || payload.Length != 2 + 2 * payload[0])
+            return X2PortResult.Invalid;
+        var pages = new ushort[payload[0]];
+        for (var i = 0; i < pages.Length; i++)
+        {
+            pages[i] = BinaryPrimitives.ReadUInt16LittleEndian(payload[(2 + 2 * i)..]);
+            if (!arena.PageLentTo(pages[i], cardId)) return X2PortResult.Invalid;
+        }
+        var result = engine.DrawSpans(frame =>
+        {
+            foreach (var page in pages)
+                if (!X2SpanProgram.Check(arena.LentPageBytes(page), X2SpanProgram.StorePages)) return -1;
+            var work = 0;
+            foreach (var page in pages)
+            {
+                X2SpanProgram.Run(arena.LentPageBytes(page), frame, arena.StoreBytes, out var pixels, out var exact);
+                work += 64 + pixels + 4 * exact;
+            }
+            foreach (var page in pages) arena.EndLentPage(cardId, page);   // read: the pages go back to their units
+            return work;
+        }, tag);
+        // A refused command (a program refused, the card not in mode 0) gives its pages back too; only Busy keeps them
+        // lent, for the same command sent again.
+        if (result is not (X2CommandResult.Accepted or X2CommandResult.Busy))
+            foreach (var page in pages)
+                if (arena.PageLentTo(page, cardId)) arena.EndLentPage(cardId, page);
+        return result switch
+        {
+            X2CommandResult.Accepted => X2PortResult.Accepted,
+            X2CommandResult.Busy => X2PortResult.Busy,
+            X2CommandResult.TimeLimit => X2PortResult.TimeLimit,
+            _ => X2PortResult.Invalid,
+        };
     }
 
     private X2PortResult AdmitBulk(byte opcode, uint tag, ReadOnlySpan<byte> payload, long masterTick)
@@ -356,6 +451,7 @@ internal sealed class ExpansionX2Port : IPortDevice
                 queryCursor = 0;
                 chainTag = tag;
                 bulkResult = X2PortResult.Accepted;
+                engine.ShowSurface();
                 return X2PortResult.Accepted;
             }
 

@@ -21,7 +21,10 @@ public static class WorkstationLayout
 
     public sealed record Drive(string Letter, IReadOnlyList<string> Folders, IReadOnlyList<string> Path);
     public sealed record Placement(string Sha256, string Name, IReadOnlyList<string> At);
-    public sealed record LibraryRoute(string From, string At);
+    /// <summary>A library route: the repository folder, where it goes on the workstation, and whether its files are the
+    /// house's own (provenance "house": public builds carry them) or third parties' (the disassemblies, Borland's
+    /// Turbo: house builds only).</summary>
+    public sealed record LibraryRoute(string From, string At, bool House);
     /// <summary>A house-built file that is not from a held disk (the remade FM programs), with its repository path.</summary>
     public sealed record Extra(string From, string Name, string At);
     public sealed record Layout(IReadOnlyList<Drive> Drives, IReadOnlyList<LibraryRoute> Library, IReadOnlyList<Extra> Extras,
@@ -35,7 +38,13 @@ public static class WorkstationLayout
             d.GetProperty("folders").EnumerateArray().Select(f => f.GetString()!).ToArray(),
             d.GetProperty("path").EnumerateArray().Select(f => f.GetString()!).ToArray())).ToArray();
         var library = document.RootElement.GetProperty("library").EnumerateArray()
-            .Select(r => new LibraryRoute(r.GetProperty("from").GetString()!, r.GetProperty("at").GetString()!)).ToArray();
+            .Select(r => new LibraryRoute(r.GetProperty("from").GetString()!, r.GetProperty("at").GetString()!,
+                r.GetProperty("provenance").GetString() switch
+                {
+                    "house" => true,
+                    "third-party" => false,
+                    var other => throw new InvalidDataException($"{FileName}: library route provenance '{other}' is neither house nor third-party."),
+                })).ToArray();
         var extras = document.RootElement.TryGetProperty("extras", out var listed)
             ? listed.EnumerateArray().Select(e => new Extra(e.GetProperty("from").GetString()!, e.GetProperty("name").GetString()!,
                 e.GetProperty("at").GetString()!)).ToArray()
@@ -76,7 +85,7 @@ public static class WorkstationLayout
     /// the first of its holders (disks/inventory.json) that the repository has, and src-library on its routes. A placement
     /// none of whose source disks is present is left out and counted: the public export carries only the distributed
     /// disks, so its drives hold exactly what it may share. A present source whose content changed fails.</summary>
-    public static int Apply(string root, IReadOnlyDictionary<string, CpmFs> volumes, bool includePrivateLibrary = true)
+    public static int Apply(string root, IReadOnlyDictionary<string, CpmFs> volumes, bool includeThirdPartyLibrary = true)
     {
         var layout = Load(root);
         var inventory = DiskInventory.Load(root).Entries.ToDictionary(e => e.Sha256, StringComparer.Ordinal);
@@ -102,7 +111,7 @@ public static class WorkstationLayout
             var (letter, user) = Locate(drives, extra.At);
             Put(volumes[letter], extra.Name, File.ReadAllBytes(path), user, extra.At);
         }
-        if (includePrivateLibrary) PutLibrary(root, layout, drives, volumes);
+        PutLibrary(root, layout, drives, volumes, includeThirdPartyLibrary);
         return absent;
     }
 
@@ -157,11 +166,19 @@ public static class WorkstationLayout
         return result;
     }
 
-    private static void PutLibrary(string root, Layout layout, IReadOnlyDictionary<string, Drive> drives, IReadOnlyDictionary<string, CpmFs> volumes)
+    /// <summary>Whether a library file is the house's own: the longest route that holds it says so.</summary>
+    public static bool IsHouse(Layout layout, string source) =>
+        layout.Library.Where(r => source.StartsWith(r.From, StringComparison.Ordinal)).MaxBy(r => r.From.Length)?.House ?? false;
+
+    // A public build carries the house's routes only; the names stay those the whole library gives, so a house file has
+    // the same 8.3 name in both builds, and NAMES.TXT lists only what is on the drive.
+    private static void PutLibrary(string root, Layout layout, IReadOnlyDictionary<string, Drive> drives, IReadOnlyDictionary<string, CpmFs> volumes,
+        bool includeThirdParty)
     {
         var maps = new SortedDictionary<string, StringBuilder>(StringComparer.Ordinal);
         foreach (var (at, name, source) in Library(root, layout))
         {
+            if (!includeThirdParty && !IsHouse(layout, source)) continue;
             var (letter, user) = Locate(drives, at);
             Put(volumes[letter], name, File.ReadAllBytes(Path.Combine(root, source)), user, at);
             var top = at[..2] + "/" + at[3..].Split('/')[0];

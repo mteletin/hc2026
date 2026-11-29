@@ -19,8 +19,16 @@ internal sealed class ExpansionX2Console
     public int Mode { get; private set; }
     public int Columns { get; private set; }
     public int Rows { get; private set; }
-    public int FontWidth => 8;
-    public int FontHeight => Mode == 0 ? 8 : 16;
+
+    /// <summary>No font chosen (hc2000-x2-font): the cell each mode had before FONT, 8x8 in MODE 0 and 8x16 in 1 and 2.</summary>
+    public const int FontAuto = -1;
+    /// <summary>The console's font as FONT set it: 0 the 8x8 BASIC ROM font, 1 the same drawn 8x16, 2 the HC2000's own
+    /// 4x8 CP/M font; <see cref="FontAuto"/> until a program chooses. It stays across MODE changes.</summary>
+    public int FontChoice { get; private set; } = FontAuto;
+    /// <summary>The font in use, 0-2.</summary>
+    public int Font => FontChoice >= 0 ? FontChoice : Mode == 0 ? 0 : 1;
+    public int FontWidth => Font == 2 ? 4 : 8;
+    public int FontHeight => Font == 1 ? 16 : 8;
 
     public int CursorRow { get; internal set; }
     public int CursorCol { get; internal set; }
@@ -36,9 +44,11 @@ internal sealed class ExpansionX2Console
     public int WindowBottom { get; internal set; }
 
     private TextCell[] cells;
-    private int escapeState; // 0 = normal, 1 = ESC received, 2 = expecting single arg (I, P, Q, R), 3 = expecting cursor row/col
+    private int escapeState; // 0 = normal, 1 = ESC received, 2 = expecting single arg (I, P, Q, R), 3 = expecting cursor row/col,
+                             // 4 = the wide cursor code's four digits
     private byte pendingEscCode;
     private int pendingRow = -1;
+    private int wideDigits, wideValue;
 
     public event Action? OnBell;
 
@@ -49,6 +59,70 @@ internal sealed class ExpansionX2Console
         cells = new TextCell[Columns * Rows];
         for (var i = 0; i < cells.Length; i++)
             cells[i] = new TextCell((byte)' ', Attribute, false, false);
+    }
+
+    /// <summary>FONT (hc2000-x2-font): the console takes the font's cell in its current mode and is cleared in its current
+    /// colours, the cursor home. <paramref name="font"/> 0-2, or <see cref="FontAuto"/>.</summary>
+    internal void SetFont(int font)
+    {
+        if (font is not (FontAuto or 0 or 1 or 2)) throw new ArgumentOutOfRangeException(nameof(font));
+        FontChoice = font;
+        SetGeometry(Mode);
+        cells = new TextCell[Columns * Rows];
+        for (var i = 0; i < cells.Length; i++)
+            cells[i] = new TextCell((byte)' ', Attribute, false, false);
+        escapeState = 0;
+        pendingRow = -1;
+        engine.ConsoleClearRect(0, 0, Columns * FontWidth, Rows * FontHeight, GetBackgroundColour(Attribute, Inverse));
+    }
+
+    /// <summary>A snapshot's font choice, adopted before the mode lays the console out.</summary>
+    /// <summary>The console as a snapshot keeps it (hc2000-x2-snapshot-modes): the cursor, the colours, the window, the
+    /// escape sequence under way and every cell, so a restored console goes on where it was.</summary>
+    internal X2ConsoleState CaptureState()
+    {
+        var characters = new byte[cells.Length];
+        var attributes = new byte[cells.Length];
+        var flags = new byte[cells.Length];
+        for (var i = 0; i < cells.Length; i++)
+        {
+            characters[i] = cells[i].Character;
+            attributes[i] = cells[i].Attribute;
+            flags[i] = (byte)((cells[i].Inverse ? 1 : 0) | (cells[i].Semigraphics ? 2 : 0));
+        }
+        return new(CursorRow, CursorCol, Attribute, CursorVisible, Inverse, Semigraphics, BorderColour,
+            WindowLeft, WindowTop, WindowRight, WindowBottom, escapeState, pendingEscCode, pendingRow, wideDigits, wideValue,
+            characters, attributes, flags);
+    }
+
+    /// <summary>Whether <paramref name="state"/> fits this console as its mode and font lay it out now.</summary>
+    internal bool Fits(X2ConsoleState state) =>
+        state.Characters is { } c && state.Attributes is { } a && state.Flags is { } f &&
+        c.Length == Columns * Rows && a.Length == c.Length && f.Length == c.Length && f.All(flag => flag <= 3) &&
+        state.WindowLeft >= 0 && state.WindowLeft <= state.WindowRight && state.WindowRight < Columns &&
+        state.WindowTop >= 0 && state.WindowTop <= state.WindowBottom && state.WindowBottom < Rows &&
+        state.CursorRow >= 0 && state.CursorRow < Rows && state.CursorCol >= 0 && state.CursorCol < Columns &&
+        state.EscapeState is >= 0 and <= 4 && state.PendingRow >= -1 && state.PendingRow < 4096 &&
+        state.WideDigits is >= 0 and <= 4 && state.WideValue is >= 0 and < 4096 && state.BorderColour <= 7;
+
+    /// <summary>Adopts a console state laid out for this console's mode and font (checked with <see cref="Fits"/>).</summary>
+    internal void AdoptState(X2ConsoleState state)
+    {
+        if (!Fits(state)) throw new ArgumentException("Invalid X2 console state.", nameof(state));
+        for (var i = 0; i < cells.Length; i++)
+            cells[i] = new TextCell(state.Characters[i], state.Attributes[i], (state.Flags[i] & 1) != 0, (state.Flags[i] & 2) != 0);
+        CursorRow = state.CursorRow; CursorCol = state.CursorCol;
+        Attribute = state.Attribute; CursorVisible = state.CursorVisible; Inverse = state.Inverse;
+        Semigraphics = state.Semigraphics; BorderColour = state.BorderColour;
+        WindowLeft = state.WindowLeft; WindowTop = state.WindowTop; WindowRight = state.WindowRight; WindowBottom = state.WindowBottom;
+        escapeState = state.EscapeState; pendingEscCode = state.PendingEscCode; pendingRow = state.PendingRow;
+        wideDigits = state.WideDigits; wideValue = state.WideValue;
+    }
+
+    internal void AdoptFontChoice(int font)
+    {
+        if (font is not (FontAuto or 0 or 1 or 2)) throw new ArgumentOutOfRangeException(nameof(font));
+        FontChoice = font;
     }
 
     internal void SetMode(int mode)
@@ -67,21 +141,11 @@ internal sealed class ExpansionX2Console
     private void SetGeometry(int mode)
     {
         Mode = mode;
-        switch (mode)
-        {
-            case 1:
-                Columns = 80;
-                Rows = 30;
-                break;
-            case 2:
-                Columns = 160;
-                Rows = 64;
-                break;
-            default:
-                Columns = 40;
-                Rows = 30;
-                break;
-        }
+        // The surface's size in the mode, divided into the font's cells (hc2000-x2-font): MODE 0 320x240 gives 40x30,
+        // 40x15 or 80x30; MODE 1 640x480 80x60, 80x30 or 160x60; MODE 2 1280x1024 160x128, 160x64 or 320x128.
+        var (width, height) = mode switch { 1 => (640, 480), 2 => (1280, 1024), _ => (320, 240) };
+        Columns = width / FontWidth;
+        Rows = height / FontHeight;
         WindowLeft = 0;
         WindowTop = 0;
         WindowRight = Columns - 1;
@@ -104,6 +168,27 @@ internal sealed class ExpansionX2Console
 
     public void Write(byte value)
     {
+        // The wide cursor code (hc2000-x2-font): ESC W, then the row and the column as two digits each, high digit
+        // first, each digit a byte 0x20 + 0..63, so every byte is printable: row = (r1 - 32) * 64 + (r2 - 32), up to
+        // 4095. It reaches every cell of a console wider than ESC A's one byte can (320 columns in MODE 2 with FONT 2).
+        if (escapeState == 4)
+        {
+            wideValue = wideValue * 64 + Math.Clamp(value - 0x20, 0, 63);
+            wideDigits++;
+            if (wideDigits == 2)
+            {
+                pendingRow = wideValue;
+                wideValue = 0;
+            }
+            else if (wideDigits == 4)
+            {
+                CursorRow = WindowTop + Math.Clamp(pendingRow, 0, WindowBottom - WindowTop);
+                CursorCol = WindowLeft + Math.Clamp(wideValue, 0, WindowRight - WindowLeft);
+                pendingRow = -1;
+                escapeState = 0;
+            }
+            return;
+        }
         // ESC A's row and column are taken whole (8 bits), so the 160-column mode is reachable: column c is sent as
         // c + 32 up to 191 (hc2000-fm5). Everything else is masked to 7 bits, as the HC2000 console does.
         if (escapeState == 3)
@@ -184,6 +269,12 @@ internal sealed class ExpansionX2Console
         {
             case (byte)'A': // Direct cursor address (row, then col)
                 escapeState = 3;
+                pendingRow = -1;
+                return;
+            case (byte)'W': // The wide cursor code: row and column as two 6-bit digits each
+                escapeState = 4;
+                wideDigits = 0;
+                wideValue = 0;
                 pendingRow = -1;
                 return;
             case (byte)'B': // Clear to end of line
@@ -405,7 +496,11 @@ internal sealed class ExpansionX2Console
 
     private static readonly byte[] DottedBlock = [0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55];
 
-    private static ReadOnlySpan<byte> GetGlyphBitmap(byte character, bool semi)
+    private ReadOnlySpan<byte> GetGlyphBitmap(byte character, bool semi) =>
+        Font == 2 ? Narrow[Math.Clamp(semi && character is >= 0x20 and <= 0x39 ? 0x80 + character - 0x20 : character, 0, 0xFF)]
+            : GetWideGlyphBitmap(character, semi);
+
+    private static ReadOnlySpan<byte> GetWideGlyphBitmap(byte character, bool semi)
     {
         if (semi && character is >= 0x20 and <= 0x39)
         {
@@ -421,4 +516,38 @@ internal sealed class ExpansionX2Console
         }
         return [0, 0, 0, 0, 0, 0, 0, 0];
     }
+
+    // FONT 2's glyphs (hc2000-x2-font), the leftmost pixel in bit 7 as the drawing wants them: the characters 20-7E
+    // are the HC2000's own 4x8 CP/M font from its ROM (CrispFontCatalog.Cpm4x8RomFont keeps them in the low nibble);
+    // 7F the dotted block; 0x80 + n the alternate set's shape 0x20 + n, each pair of the 8-wide shape's columns
+    // folded into one, so the lines keep their joins.
+    private static readonly byte[][] Narrow = BuildNarrow();
+
+    private static byte[][] BuildNarrow()
+    {
+        var glyphs = new byte[256][];
+        for (var i = 0; i < glyphs.Length; i++) glyphs[i] = new byte[8];
+        var rom = CrispFontCatalog.Cpm4x8RomFont;
+        for (var c = 0x20; c <= 0x7E; c++)
+            for (var row = 0; row < 8; row++)
+                glyphs[c][row] = (byte)((rom[(c - 0x20) * 8 + row] & 0x0F) << 4);
+        for (var row = 0; row < 8; row++) glyphs[0x7F][row] = (byte)((row & 1) == 0 ? 0xA0 : 0x50);
+        for (var shape = 0; shape < SemigraphicBitmaps.Length; shape++)
+            for (var row = 0; row < 8; row++)
+            {
+                var wide = SemigraphicBitmaps[shape][row];
+                var narrow = 0;
+                for (var bit = 0; bit < 4; bit++)
+                    if ((wide & (0xC0 >> (2 * bit))) != 0) narrow |= 0x80 >> bit;
+                glyphs[0x80 + shape][row] = (byte)narrow;
+            }
+        return glyphs;
+    }
 }
+
+/// <summary>The X2 console's snapshot state (hc2000-x2-snapshot-modes): its cursor, colours, window, the escape sequence
+/// under way, and its cells as three arrays (character, attribute, flags: bit 0 inverse, bit 1 the alternate set).</summary>
+internal sealed record X2ConsoleState(int CursorRow, int CursorCol, byte Attribute, bool CursorVisible, bool Inverse,
+    bool Semigraphics, byte BorderColour, int WindowLeft, int WindowTop, int WindowRight, int WindowBottom,
+    int EscapeState, byte PendingEscCode, int PendingRow, int WideDigits, int WideValue,
+    byte[] Characters, byte[] Attributes, byte[] Flags);

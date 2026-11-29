@@ -17,7 +17,7 @@ var sw,sh,pw,ncol,nrow,cw  :integer;  {screen, panel width, name columns and row
     fn                     :array[0..1]of array[0..15]of tipf;
     hascfg                 :array[0..1]of boolean;  {the panel's drive has FOLDERS.CFG}
     ent                    :array[0..15]of byte;  {one directory entry: kind, user, name 11, flags}
-    buf                    :array[0..4095]of byte;
+    buf                    :array[0..2047]of byte;
     dirb                   :array[0..127]of byte;
     pdv                    :array[1..16]of integer;
     npd,hd,hu,cd,i,k       :integer;
@@ -44,7 +44,8 @@ procedure hidek;begin esc2(117);end;
 procedure showk;begin esc2(116);end;
 procedure clikoff;begin esc2(115);end;
 procedure clikon;begin esc2(114);end;
-procedure at(x,y:integer);begin gotoxy(x,y);end;
+procedure at(x,y:integer);begin if x>223 then begin x:=x-1;y:=y-1;
+write(chr(27),'W',chr(32+y shr 6),chr(32+y and 63),chr(32+x shr 6),chr(32+x and 63));end else gotoxy(x,y);end;
 
 {n spaces}
 procedure spaces(n:integer);var g:integer;begin for g:=1 to n do write(' ');end;
@@ -83,7 +84,7 @@ gate:=mem[$80];
 end;
 
 procedure pmove(n,cnt:integer;sto:boolean);
-{cnt records (32 at most) of the copy store from record n on, from buf to
+{cnt records (16 at most) of the copy store from record n on, from buf to
  the store or from it to buf (FM2's routine). The store is paged RAM from
  page 16384: 128 records a page, seen at $8000 while its page is mapped.
  Each half record travels through 64 bytes of page zero at $5C, because the
@@ -183,7 +184,7 @@ end else begin
   inline($f3/$3e/$ee/$d3/$c5/$3a/$0c/$db/$32/$80/$00/$3e/$ee/$d3/$c7/$fb);
   attr0:=mem[$80];
 end;
-if sw>160 then sw:=160;if sh>64 then sh:=64;
+if sw>320 then sw:=320;if sh>128 then sh:=128;
 if sw<40 then sw:=40;if sh<20 then sh:=20;
 pw:=sw div 2;
 ncol:=(pw-2) div 13;if ncol<1 then ncol:=1;

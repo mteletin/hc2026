@@ -1,0 +1,111 @@
+# The X3 sound card
+
+X3 plays sampled sound on four channels, in stereo, while the Z80 does other work: a program puts
+its samples in paged RAM pages, tells the card where they are, how fast to play them, how loud and
+whether to loop, and the card fetches them by DMA and plays them. It is the kind of sound chip the
+Amiga had, not a copy of it. The full workstation has X3; on another machine it is switched on in
+the App's Startup hardware panel, which needs the X5 profile.
+
+## What it plays
+- Four channels, 0 to 3: channels 0 and 3 sound on the left, 1 and 2 on the right.
+- Samples of signed 8-bit bytes, 1 to 131,070 bytes long, starting in any paged RAM page at any
+offset below 4000h, and running on through the pages after it.
+- A loop, when asked: on reaching the loop's end (its start plus its length) the channel goes back to
+the loop's start, and so on until STOP; a loop of length 0 plays the sample once.
+- The period: how many ticks of the 17,734,475 Hz master clock each byte lasts, 124 to 65535. A
+period of 402 plays 44,116 bytes a second; 124 is the fastest, about 143,000.
+- The volume, 0 to 64.
+
+Each channel has a buffer of 16 KiB that the card refills by DMA as it plays. A channel whose buffer
+runs dry stops and says so.
+
+## The ports
+- 789Dh, a write: 1 begins a request (this Z80 becomes the card's user until 3), 2 submits it, 3
+ends the exchange and frees the card, 4 reads the reply again from its start.
+- 789Dh, a read: 10h when the card answers this Z80 (FFh when it is missing or another one uses
+it), plus bit 0 a channel is playing, bit 1 a request is being written, bit 2 the last request was
+refused, bit 3 a reply is ready.
+- 799Dh: a write is the request's next byte, at most 32; a read the reply's next byte.
+
+## Requests
+A request is an 8-byte header, then its payload: 1 (the version), the operation, the payload's
+length, 0, then a tag of four bytes of your own. All numbers are low byte first.
+
+| operation | payload |
+|---|---|
+| 1 START | 24 bytes, below |
+| 2 STOP | channel, 0, 0, 0 |
+| 3 SET | channel, 0, period (2), volume, 0, 0, 0 |
+| 4 QUERY | channel, 0, 0, 0 |
+
+START's payload:
+
+| bytes | hold |
+|---|---|
+| 0 | the channel, 0-3 |
+| 1 | 0 |
+| 2-3 | the page the sample starts in |
+| 4-5 | the offset in that page, below 4000h |
+| 6-9 | the sample's length in bytes |
+| 10-13 | the loop's start in the sample |
+| 14-17 | the loop's length, 0 for none |
+| 18-19 | the period |
+| 20 | the volume |
+| 21-23 | 0 |
+
+SET changes a playing channel's period and volume; STOP stops it; QUERY only reports.
+
+## Replies
+A reply starts 1, the operation, the result, the payload's length, then the request's tag. A
+refusal has no payload. An accepted request has 40 bytes about the channel:
+
+| bytes | hold |
+|---|---|
+| 0 | the channel |
+| 1 | its state, below |
+| 2 | bit 0 loops, 1 a SET waits, 2 refilling |
+| 3 | the volume |
+| 4-5 | the period |
+| 6-7 | the bytes in its buffer |
+| 8-11 | where in the sample it plays next |
+| 16-23 | a count that changes with each START |
+| 24-31 | the master tick of this report |
+| 32-39 | the tick of its next byte, 0 if none |
+
+| state | means | result | means |
+|---|---|---|---|
+| 0 | stopped | 0 | accepted |
+| 1 | filling | 1 | busy |
+| 2 | playing | 2 | invalid |
+| 3 | ended | 3 | unsupported |
+| 4 | ran dry | 4 | the page is not allowed |
+| 5 | a fault | 5 | out of resources |
+| | | 6 | not in this state |
+| | | 7 | a time limit |
+
+An accepted START says the card took the request, not that the sound has played: ask QUERY for how
+it goes. STOP every channel before its pages are used for something else.
+
+## Which pages
+A CP/M program puts its samples in the X3 sample pages, 896 to 959: 64 pages of 16 KiB, 1 MiB in
+all, which nothing else on the workstation uses. To fill one, choose it with 7EFDh (the page's low
+byte) and 7DFDh (its high byte), open the window at 8000h with a 1 at 7CFDh, copy the sample in,
+and close the window with a 0 at 7CFDh (the [hardware](hw/HARDWARE) document tells more); then
+START with that page, the offset and the length. A sample longer than 1 MiB is streamed through the
+same pages.
+
+The other pages are not for samples: 0-511 are the M: drive, 512-863 the side Z80s, the tape and
+the driver Z80s, 864-882 CP/NET, the X2's screens and the system's own, and 1024 up the 3D engine's
+store. The card refuses a page another card claimed, or a side Z80's own page (result 4), unless
+that side Z80 lends it to the card (LEND, see [X0](dev/X0)).
+
+One program at a time uses the card: before writing pages a channel may still play from, STOP it.
+
+## Where the sources are
+X3 is part of the emulator; no program on the machine's drives uses it yet. The emulator's installer
+carries an example with its sources, examples/x3-service: x3.service.asm sends one request and
+reads its reply, and player.asm plays a small four-channel tune. The player puts its samples in page
+10, inside the M: drive, so it is for a freshly started machine, not for the workstation.
+
+## Building it on the machine
+X3 has no driver to build or reload: programs use it through its ports.

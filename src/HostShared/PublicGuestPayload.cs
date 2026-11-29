@@ -16,7 +16,9 @@ internal static class PublicGuestPayload
         if (group is not ("utilities" or "cpnet" or "workstation"))
             throw new InvalidDataException("Unknown compiled guest payload group.");
         var repository = Path.GetFullPath(Path.Combine(root, "../.."));
-        if (File.Exists(Path.Combine(repository, "Hc2000.slnx")) && Directory.Exists(Path.Combine(repository, "src-library")))
+        // The house tree, which holds the third parties' sources too (src-library/system); a public tree carries only the
+        // house's own sources, so it has no digest of the whole library to compare with.
+        if (File.Exists(Path.Combine(repository, "Hc2000.slnx")) && Directory.Exists(Path.Combine(repository, "src-library", "system")))
         {
             var actual = SourceDigest(repository);
             if (!string.Equals(actual, manifest.RootElement.GetProperty("privateSourceSha256").GetString(), StringComparison.OrdinalIgnoreCase))

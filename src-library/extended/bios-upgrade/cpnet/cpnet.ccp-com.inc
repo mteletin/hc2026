@@ -1,0 +1,223 @@
+; ===========================================================================
+; cpnet.ccp-com.inc -- load and start a .COM program
+;
+; What it is:  CcpLaunch, the CCP's program loader: it opens name.COM on the
+;              named or current drive (local or network alike: it only uses
+;              the BDOS), reads it record by record to 0x0100 up to the CCP's
+;              own base, refuses a file that would not fit or is empty,
+;              publishes the command tail and the two default FCBs the way
+;              CP/M programs expect, and jumps to 0x0100.
+; Builds:      included by cpnet.ccp.asm (CCP.SPR, built by
+;              tools/CpNetSprBuilder).
+; Runs on:     extended HC2000 on CP/M 2.2 with CP/NET installed, inside the
+;              CCP; an include with no ORG of its own.
+; Interface:   CcpLaunch: HL = the rest of the line after the command word,
+;              CcpCommandFcb = the parsed word. Never returns: it starts the
+;              program or goes to CcpError. BDOS: 15 open file, 26 set DMA
+;              address, 20 read sequential, 16 close file. Writes page zero:
+;              0x005C FCB 1 (36 bytes), 0x006C FCB 2 (16 bytes), 0x0080 tail
+;              length, 0x0081 tail text and a CR.
+; Provenance:  house code (hc2000-emu). Moved here from
+;              bios/src/hc2000/upgrade/cpnet.ccp-com.inc by
+;              hc2000-asmlib-extensions; the move and these comments are
+;              proven not to change a single assembled byte.
+; ===========================================================================
+;
+; Load a command into 0100..CcpBase, preserving the resident CCP until entry.
+; The CCP is then available as transient workspace and a return warm-boots.
+CcpLaunch:
+    LD (CcpCommandTail),HL
+; No wildcard may be in the name. The type must be blank (then COM is
+; filled in) or exactly COM.
+    LD HL,CcpCommandFcb+1
+    LD B,8
+CcpLaunchName:
+    LD A,(HL)
+    CP '?'
+    JP Z,CcpError
+    INC HL
+    DJNZ CcpLaunchName
+    LD A,(HL)
+    CP ' '
+    JR NZ,CcpLaunchType
+    INC HL
+    LD A,(HL)
+    CP ' '
+    JP NZ,CcpError
+    INC HL
+    LD A,(HL)
+    CP ' '
+    JP NZ,CcpError
+    LD HL,CcpCommandFcb+9
+    LD (HL),'C'
+    INC HL
+    LD (HL),'O'
+    INC HL
+    LD (HL),'M'
+    JR CcpLaunchOpen
+CcpLaunchType:
+    CP 'C'
+    JP NZ,CcpError
+    INC HL
+    LD A,(HL)
+    CP 'O'
+    JP NZ,CcpError
+    INC HL
+    LD A,(HL)
+    CP 'M'
+    JP NZ,CcpError
+; BDOS 15 (open file); a missing file prints "?".
+CcpLaunchOpen:
+    LD DE,CcpCommandFcb
+    LD C,15
+    CALL 5
+    CP 0xFF
+    JP Z,CcpError
+; Load from 0x0100. CcpLoadRecords notes that at least one record arrived.
+    LD HL,0x0100
+    LD (CcpLoadPointer),HL
+    XOR A
+    LD (CcpLoadRecords),A
+; CcpLoadNext: while the next 128 bytes still end at or below CcpBase,
+; read the record straight there (BDOS 26, then BDOS 20).
+CcpLoadNext:
+    LD HL,(CcpLoadPointer)
+    LD DE,128
+    ADD HL,DE
+    JR C,CcpLoadOverflow
+    LD DE,CcpBase
+    OR A
+    SBC HL,DE
+    JR C,CcpLoadRecord
+    JR Z,CcpLoadRecord
+; CcpLoadOverflow: the program area is full. Read one more record into
+; 0x0080 as a probe: end of file means the program fitted exactly;
+; anything else (more data, or an error) means refuse.
+CcpLoadOverflow:
+    LD DE,0x0080
+    LD C,26
+    CALL 5
+    LD DE,CcpCommandFcb
+    LD C,20
+    CALL 5
+    CP 1
+    JR Z,CcpLoadEnd
+    JR CcpLoadFail
+; BDOS 20 result: A = 0 record read, 1 = end of file, other = error.
+CcpLoadRecord:
+    LD DE,(CcpLoadPointer)
+    LD C,26
+    CALL 5
+    LD DE,CcpCommandFcb
+    LD C,20
+    CALL 5
+    OR A
+    JR Z,CcpLoadAdvance
+    CP 1
+    JR Z,CcpLoadEnd
+    JR CcpLoadFail
+CcpLoadAdvance:
+    LD A,1
+    LD (CcpLoadRecords),A
+    LD HL,(CcpLoadPointer)
+    LD DE,128
+    ADD HL,DE
+    LD (CcpLoadPointer),HL
+    JR CcpLoadNext
+; CcpLoadEnd: refuse an empty file; close it (BDOS 16; if the close fails,
+; it is not closed again), restore the default DMA 0x0080, publish the
+; arguments.
+CcpLoadEnd:
+    LD A,(CcpLoadRecords)
+    OR A
+    JR Z,CcpLoadFail
+    LD DE,CcpCommandFcb
+    LD C,16
+    CALL 5
+    CP 0xFF
+    JR Z,CcpLoadResetError
+    LD DE,0x0080
+    LD C,26
+    CALL 5
+    CALL CcpPrepareArguments
+; Start the program with SP = the address in 0x0006 (the BDOS entry, here
+; the requester's base right above the CCP) and 0x0000 pushed, so a final
+; RET warm-boots. The stack grows down into the CCP's own pages, which the
+; program may overwrite: the warm boot reloads the CCP.
+    LD HL,(6)
+    LD SP,HL
+    LD HL,0
+    PUSH HL
+    JP 0x0100
+; CcpLoadFail: close the file, restore the default DMA, report "?".
+CcpLoadFail:
+    LD DE,CcpCommandFcb
+    LD C,16
+    CALL 5
+CcpLoadResetError:
+    LD DE,0x0080
+    LD C,26
+    CALL 5
+    JP CcpError
+
+; Publish the standard command tail and first two default FCBs after the
+; loader's overflow probe, which is allowed to use the default DMA buffer.
+; Tail: the text after the command word (with its leading blank), upper
+; cased, at 0x0081; its length at 0x0080; then a CR after the last
+; character (not counted).
+CcpPrepareArguments:
+    LD HL,(CcpCommandTail)
+    LD DE,0x0081
+    LD B,0
+CcpTailCopy:
+    LD A,(HL)
+    OR A
+    JR Z,CcpTailEnd
+    CALL CcpUpper
+    LD (DE),A
+    INC DE
+    INC HL
+    INC B
+    JR CcpTailCopy
+CcpTailEnd:
+    LD A,13
+    LD (DE),A
+    LD A,B
+    LD (0x0080),A
+; FCB 1 at 0x005C (36 bytes): the first word of the tail, copied even when
+; it is not a valid name. FCB 2 at 0x006C (16 bytes): the next word.
+    LD HL,(CcpCommandTail)
+    CALL CcpSkipSpaces
+    LD DE,CcpArgumentFcb
+    CALL CcpParseFcb
+; Note: the JR NZ below tests the flags CcpParseFcb returned, not A. Its
+; refusal for an empty name (a bare "d:") comes back with Z set, so the
+; following word still goes into FCB 2; a refusal with NZ parses the empty
+; string instead, leaving FCB 2 blank.
+    PUSH AF
+    PUSH HL
+    LD HL,CcpArgumentFcb
+    LD DE,0x005C
+    LD BC,36
+    LDIR
+    POP HL
+    POP AF
+    JR NZ,CcpSecondEmpty
+    CALL CcpSkipSpaces
+    JR CcpSecondParse
+CcpSecondEmpty:
+    LD HL,CcpEmpty
+CcpSecondParse:
+    LD DE,CcpArgumentFcb
+    CALL CcpParseFcb
+    LD HL,CcpArgumentFcb
+    LD DE,0x006C
+    LD BC,16
+    LDIR
+    RET
+; Loader state; CcpArgumentFcb is also the DIR and TYPE FCB.
+CcpCommandTail: DW 0
+CcpLoadPointer: DW 0
+CcpLoadRecords: DB 0
+CcpEmpty: DB 0
+CcpArgumentFcb: DEFS 36,0

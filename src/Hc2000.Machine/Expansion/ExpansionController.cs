@@ -72,8 +72,16 @@ public sealed partial class ExpansionController : IOriginPortDevice, IPortOrigin
             new(0x79fd, 0xffff, this, PortAccess.Write), new(0x78fd, 0xffff, this, PortAccess.ReadWrite),
             new(0x77fd, 0xffff, this, PortAccess.Read), new(0x76fd, 0xffff, this, PortAccess.Read),
             new(0x75fd, 0xffff, this, PortAccess.ReadWrite), new(0x74fd, 0xffff, this, PortAccess.ReadWrite),
-            new(0x7f9d, 0xffff, this, PortAccess.Read)
+            new(0x7f9d, 0xffff, this, PortAccess.Read),
+            // the units' math port: low byte xxx10011, B the operand's high byte (ExpansionComputeUnit.Math)
+            new(ExpansionComputeUnit.MathPortMatch, ExpansionComputeUnit.MathPortMask, this, PortAccess.ReadWrite),
+            // the units' window ports onto the level store: low byte 0xx10111, B:A the store page (ExpansionComputeUnit.Store)
+            new(ExpansionComputeUnit.WindowPortMatch, ExpansionComputeUnit.WindowPortMask, this, PortAccess.ReadWrite),
+            // the units' cycle counters: low byte 0xx11011 (ExpansionComputeUnit.Cycles)
+            new(ExpansionComputeUnit.CyclePortMatch, ExpansionComputeUnit.CyclePortMask, this, PortAccess.ReadWrite)
         });
+        // The level store every compute unit may show in a slot (ExpansionArena.Store): claimed with the controller.
+        if (!arena.TryClaimStore()) throw new InvalidOperationException("The level store's pages cannot be reserved.");
     }
     public CpuPortOrigin MainOrigin => new(0, 1, CpuPortRole.Main);
     /// <summary>Sets every stable unit's clock to <paramref name="target"/>: the machine's own clock at composition
@@ -110,14 +118,14 @@ public sealed partial class ExpansionController : IOriginPortDevice, IPortOrigin
         VerifyOwner();
         if (access is not (PortAccess.Read or PortAccess.Write)) return false;
         var card = CardForPort(port, access);
-        if (origin == MainOrigin) return port is not (0x74fd or 0x75fd) &&
+        if (origin == MainOrigin) return port is not (0x74fd or 0x75fd) && !ExpansionComputeUnit.IsUnitPort(port) &&
             (card is null || card.Value.Authority == ExpansionPortAuthority.MainOnly || deviceOwners[card.Value.Card.Descriptor.Id] == 0);
         var validUnit = origin.Role is CpuPortRole.Compute or CpuPortRole.Driver &&
             origin.UnitId > 0 && origin.UnitId <= units.Length &&
             (origin.Role == CpuPortRole.Compute ? origin.UnitId <= ExpansionArena.ComputeCount : origin.UnitId >= ExpansionArena.DriverFirst) &&
             units[origin.UnitId - 1].ExecutionEpoch == origin.Epoch;
         if (!validUnit) return false;
-        if (port is 0x74fd or 0x75fd) return true;
+        if (port is 0x74fd or 0x75fd || ExpansionComputeUnit.IsUnitPort(port)) return true;
         return origin.Role == CpuPortRole.Driver && origin.UnitId >= ExpansionArena.DriverFirst &&
             origin.OwnershipEpoch == ownerEpoch && origin.Incarnation == portIncarnation &&
             card is { } owned && owned.Authority == ExpansionPortAuthority.Exclusive &&
@@ -207,7 +215,8 @@ public sealed partial class ExpansionController : IOriginPortDevice, IPortOrigin
         if (!allZero && (U64(16) != (latched == 0 ? 1ul : grant.ResourceEpoch) ||
             U64(24) != (unit?.ExecutionEpoch ?? 1) || U64(32) != (latched == 0 ? 1ul : grant.MapEpoch)))
         { Emit(ExpansionResult.StaleEpoch); return; }
-        if (latched == 0 && op is not (1 or 14 or 16)) { Emit(ExpansionResult.DeniedOrigin); return; }
+        if (latched == 0 && op is not (1 or 14 or 16 or 20 or 21 or 22 or 23)) { Emit(ExpansionResult.DeniedOrigin); return; }
+        if (latched != 0 && op is 20 or 21 or 22 or 23) { Emit(ExpansionResult.DeniedOrigin); return; }
         var data = staging.AsSpan(HeaderBytes, stagingCount - HeaderBytes);
         if (!ValidPayload(op, data)) { Emit(ExpansionResult.InvalidFrame); return; }
         // A unit running a burst may be ahead of this request: every operation that reads or changes its execution
@@ -217,6 +226,9 @@ public sealed partial class ExpansionController : IOriginPortDevice, IPortOrigin
         if (unit is not null && op is not (1 or 11 or 13)) BeforeUnitOperation?.Invoke(latched);
         if (op == 1) { Emit(ExpansionResult.Accepted, Query()); return; }
         if (op is 14 or 16) { MapOp(op, data); return; }
+        if (op == 20) { MailSet(data, tick); return; }
+        if (op is 21 or 22) { StoreOp(op, data, tick); return; }
+        if (op == 23) { StoreGather(data, tick); return; }
         if (op == 15) { Handoff(data); return; }
         if (unit is null) throw new InvalidOperationException("Missing admitted compute.");
         if (tick < (op is 11 or 13 ? unit.OrderedLastMasterTick : unit.LastMasterTick)) { Emit(ExpansionResult.InvalidState); return; }
@@ -434,10 +446,131 @@ public sealed partial class ExpansionController : IOriginPortDevice, IPortOrigin
         Emit(ExpansionResult.Accepted, receipt);
     }
 
+    /// <summary>MAIL SEND SET (op 20, hc2000-3d-engine doc spec-hardware): one root request mails the same frame to a
+    /// set of compute units, so a program hands a frame's jobs to all its side Z80s with one request instead of one
+    /// each. Each unit gets the frame with its ordinal among the selected units (0 for the lowest) written at the
+    /// named offset, when one is named, so each knows its share. All or nothing: every selected unit must carry the
+    /// execution epoch the request names (StaleEpoch), have reached the request's time (InvalidState) and have an
+    /// empty inbox (Busy), and the frame, with each ordinal, must be a valid mail frame (InvalidFrame), before any is
+    /// delivered; then each is delivered and woken, lowest unit first, as a MAIL SEND to it would be.</summary>
+    private void MailSet(ReadOnlySpan<byte> data, long tick)
+    {
+        var mask = BinaryPrimitives.ReadUInt16LittleEndian(data);
+        var at = data[2];
+        var frame = data.Slice(4, ExpansionMailbox.FrameBytes);
+        if (at != 0 && at >= 9 + frame[0]) { Emit(ExpansionResult.InvalidFrame); return; }
+        var selected = new List<ExpansionComputeUnit>();
+        for (var bit = 0; bit < 16; bit++)
+            if ((mask & (1 << bit)) != 0)
+            {
+                if (bit >= units.Length || bit + 1 > ExpansionArena.ComputeCount) { Emit(ExpansionResult.NotFound); return; }
+                selected.Add(units[bit]);
+            }
+        var copies = new byte[selected.Count][];
+        for (var i = 0; i < selected.Count; i++)
+        {
+            var unit = selected[i];
+            UnitTouched?.Invoke(unit.Id);
+            var epoch = BinaryPrimitives.ReadUInt64LittleEndian(data.Slice(4 + ExpansionMailbox.FrameBytes + 8 * i, 8));
+            if (epoch != unit.ExecutionEpoch) { Emit(ExpansionResult.StaleEpoch); return; }
+            if (tick < unit.OrderedLastMasterTick) { Emit(ExpansionResult.InvalidState); return; }
+            if (unit.Mailbox.HasInbox) { Emit(ExpansionResult.Busy); return; }
+            copies[i] = frame.ToArray();
+            if (at != 0) copies[i][at] = (byte)i;
+            if (!ExpansionMailbox.IsValidFrame(copies[i])) { Emit(ExpansionResult.InvalidFrame); return; }
+        }
+        for (var i = 0; i < selected.Count; i++)
+        {
+            if (selected[i].Mailbox.SendInbox(copies[i]) != ExpansionResult.Accepted)
+                throw new InvalidOperationException("A checked mail was refused.");
+            selected[i].Wake(tick);
+        }
+        Emit(ExpansionResult.Accepted);
+    }
+
+    /// <summary>STORE WRITE (21) and STORE READ (22), to the root: the level store every compute unit may show in a slot
+    /// (ExpansionArena.Store, identity bit 19). Payload u16 store page, u16 offset in it, u32 count, then (WRITE) the
+    /// bytes, which run on across page ends. A write is taken only while no compute unit runs (each reset-stopped, paused,
+    /// faulted, service-idle or waiting on its mailbox, none of them past this request's time), so a unit never reads a
+    /// store half old and half new: Busy otherwise, and nothing is written. A read is taken any time (only the root
+    /// writes the store).</summary>
+    private void StoreOp(byte op, ReadOnlySpan<byte> data, long tick)
+    {
+        var at = BinaryPrimitives.ReadUInt16LittleEndian(data) * ExpansionArena.PageBytes + BinaryPrimitives.ReadUInt16LittleEndian(data[2..]);
+        var count = (int)BinaryPrimitives.ReadUInt32LittleEndian(data[4..]);
+        if (!arena.HasStore) { Emit(ExpansionResult.Unsupported); return; }
+        if (op == 22) { Emit(ExpansionResult.Accepted, arena.CopyStore(at, count)); return; }
+        for (var id = 1; id <= Math.Min(units.Length, ExpansionArena.ComputeCount); id++)
+        {
+            var unit = units[id - 1];
+            if (unit.Runnable || tick < unit.LastMasterTick) { Emit(ExpansionResult.Busy); return; }
+        }
+        arena.WriteStore(at, data[8..]);
+        Emit(ExpansionResult.Accepted);
+    }
+
+    /// <summary>STORE GATHER (23), to the root (hc2000-3d-engine step 10; identity bit 22 <c>unit-gather</c>; doc
+    /// spec-sharing): a table the selected compute units shared out round-robin, copied from their own memory into the
+    /// level store. Payload u16 unit mask (bit n = unit n + 1), u16 the table's address in each unit, u16 an element's
+    /// bytes, u16 the elements, u16 store page, u16 offset. The i-th selected unit (lowest first) gives elements i, i +
+    /// n, i + 2n, ... (n units selected): each from its own memory (its own pages, as READ IMAGE reads them) at the
+    /// table's address + element x size, to the store at the place given + element x size. Taken only while no compute
+    /// unit runs, as STORE WRITE is: Busy otherwise, and nothing is copied.</summary>
+    private void StoreGather(ReadOnlySpan<byte> data, long tick)
+    {
+        if (!arena.HasStore) { Emit(ExpansionResult.Unsupported); return; }
+        int mask = BinaryPrimitives.ReadUInt16LittleEndian(data), address = BinaryPrimitives.ReadUInt16LittleEndian(data[2..]);
+        int size = BinaryPrimitives.ReadUInt16LittleEndian(data[4..]), elements = BinaryPrimitives.ReadUInt16LittleEndian(data[6..]);
+        var at = BinaryPrimitives.ReadUInt16LittleEndian(data[8..]) * ExpansionArena.PageBytes + BinaryPrimitives.ReadUInt16LittleEndian(data[10..]);
+        var computeUnits = Math.Min(units.Length, ExpansionArena.ComputeCount);
+        var selected = new List<ExpansionComputeUnit>();
+        for (var id = 1; id <= 16; id++)
+        {
+            if ((mask & 1 << (id - 1)) == 0) continue;
+            if (id > computeUnits) { Emit(ExpansionResult.NotFound); return; }
+            selected.Add(units[id - 1]);
+        }
+        for (var id = 1; id <= computeUnits; id++)
+        {
+            var unit = units[id - 1];
+            if (unit.Runnable || tick < unit.LastMasterTick) { Emit(ExpansionResult.Busy); return; }
+        }
+        for (var i = 0; i < selected.Count; i++)
+            for (var element = i; element < elements; element += selected.Count)
+                arena.WriteStore(at + element * size, selected[i].Copy((ushort)(address + element * size), size));
+        Emit(ExpansionResult.Accepted);
+    }
+
     private static bool ValidPayload(byte op, ReadOnlySpan<byte> data)
     {
         switch (op)
         {
+            case 21: case 22:
+            {
+                // STORE WRITE / STORE READ: u16 page, u16 offset (< 0x4000), u32 count (1..65536), the range inside the
+                // store; WRITE then the bytes.
+                if (data.Length < 8) return false;
+                var storePage = BinaryPrimitives.ReadUInt16LittleEndian(data);
+                var storeOffset = BinaryPrimitives.ReadUInt16LittleEndian(data[2..]);
+                var storeCount = BinaryPrimitives.ReadUInt32LittleEndian(data[4..]);
+                return storeOffset < ExpansionArena.PageBytes && storeCount is > 0 and <= 65536 &&
+                    (long)storePage * ExpansionArena.PageBytes + storeOffset + storeCount <=
+                        (long)ExpansionArena.StorePages * ExpansionArena.PageBytes &&
+                    data.Length == (op == 21 ? 8 + (int)storeCount : 8);
+            }
+            case 23:
+            {
+                // STORE GATHER: u16 unit mask, u16 address, u16 element bytes (1..4096), u16 elements (1..), u16 store
+                // page, u16 offset (< 0x4000); the table inside a unit's 64 KiB and its copy inside the store.
+                if (data.Length != 12) return false;
+                int gMask = BinaryPrimitives.ReadUInt16LittleEndian(data), gAddress = BinaryPrimitives.ReadUInt16LittleEndian(data[2..]);
+                int gSize = BinaryPrimitives.ReadUInt16LittleEndian(data[4..]), gElements = BinaryPrimitives.ReadUInt16LittleEndian(data[6..]);
+                int gPage = BinaryPrimitives.ReadUInt16LittleEndian(data[8..]), gOffset = BinaryPrimitives.ReadUInt16LittleEndian(data[10..]);
+                var gBytes = (long)gSize * gElements;
+                return gMask != 0 && gSize is >= 1 and <= 4096 && gElements > 0 && gAddress + gBytes <= 65536 &&
+                    gOffset < ExpansionArena.PageBytes &&
+                    (long)gPage * ExpansionArena.PageBytes + gOffset + gBytes <= (long)ExpansionArena.StorePages * ExpansionArena.PageBytes;
+            }
             case 1: case 2: case 6: case 7: case 8: case 9: case 12: case 16: return data.IsEmpty;
             case 3: return data.Length == 1;
             case 4: case 5:
@@ -460,6 +593,17 @@ public sealed partial class ExpansionController : IOriginPortDevice, IPortOrigin
             case 15: return data.Length == 6;
             case 17: case 18: return data.Length == 4; // LEND/UNLEND: u16 cardId + u16 page.
             case 19: return data.Length == 1 && Enum.IsDefined((MainCpuSpeed)data[0]); // SET UNIT CLOCK: a MainCpuSpeed (0-5).
+            case 20:
+            {
+                // MAIL SEND SET: u16 unit mask (bit n = compute unit n + 1), the ordinal byte's offset in the frame
+                // (0: none, else 9..72), a reserved zero, the 73-byte frame, then each selected unit's execution
+                // epoch (u64), lowest unit first.
+                if (data.Length < 4 + ExpansionMailbox.FrameBytes) return false;
+                var mask = BinaryPrimitives.ReadUInt16LittleEndian(data);
+                var at = data[2];
+                return mask != 0 && data[3] == 0 && (at == 0 || at is >= 9 and < ExpansionMailbox.FrameBytes) &&
+                    data.Length == 4 + ExpansionMailbox.FrameBytes + 8 * System.Numerics.BitOperations.PopCount(mask);
+            }
             default: return true; // Unknown operation gets Unsupported, not a guessed payload interpretation.
         }
     }

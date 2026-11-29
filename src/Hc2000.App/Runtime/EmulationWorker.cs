@@ -54,6 +54,7 @@ public sealed class EmulationWorker : IDisposable
     private volatile LiveMachine? activeMachine;
     private PublishedVideoFrame? latest;
     private PublishedVideoFrame? latestExpansion;
+    private volatile bool expansionShowsUla = true;
     // The retained copy carries the owner generation and capture sequence it was taken at, so a
     // reader can tell a copy taken after its request from the one retained before it. CPU T-states
     // are not that token: they freeze while paused and restart at zero after a reset.
@@ -75,6 +76,9 @@ public sealed class EmulationWorker : IDisposable
     public VideoFrame? TakeLatestExpansionFrame() => TakeLatestStampedExpansionFrame()?.Frame;
     internal PublishedVideoFrame? TakeLatestStampedFrame() => Interlocked.Exchange(ref latest, null);
     internal PublishedVideoFrame? TakeLatestStampedExpansionFrame() => Interlocked.Exchange(ref latestExpansion, null);
+    /// <summary>The machine's X2 card shows the ULA's picture (its ULA mode, hc2000-x2-ula-mode), as of the latest frame; true
+    /// for a machine without the card too, whose one screen is the ULA.</summary>
+    internal bool ExpansionShowsUla => expansionShowsUla;
 
     /// <summary>Hands a frame the UI took back for reuse once no part of the UI needs it. Thread-safe:
     /// queues the frame for recycling on the emulation thread, or drains directly if the worker has completed.</summary>
@@ -248,6 +252,7 @@ public sealed class EmulationWorker : IDisposable
                 Interlocked.Exchange(ref latest, new PublishedVideoFrame(generation, result!.Video));
                 Interlocked.Exchange(ref latestExpansion, result.ExpansionVideo is { } expansionVideo
                     ? new PublishedVideoFrame(generation, expansionVideo) : null);
+                expansionShowsUla = result.ExpansionVideo is null;
                 // Honest rate reporting (hc2000-accelerated-clock-domains): one observation per
                 // rendered frame, on the owner, from the committed CPU counter and the same
                 // monotonic clock the pacer paces from. Observation only: it never skips or

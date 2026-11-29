@@ -1,0 +1,620 @@
+{
+  "schemaVersion": 1,
+  "category": "extended",
+  "entries": [
+    {
+      "name": "blockport/disk.blockport",
+      "path": "src-library/extended/bios-upgrade/blockport/disk.blockport.asm",
+      "provenance": "house",
+      "publish": "house",
+      "originalBytes": 2048,
+      "originalSha256": "b21b23c43520894360262491861c72c78f2ae21d2145bbe7711f9745c7b34bc0",
+      "description": "supplied floppy BIOS rebuilt on the virtual block port",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "cpnet/cpnet.ccp",
+      "path": "src-library/extended/bios-upgrade/cpnet/cpnet.ccp.asm",
+      "provenance": "house",
+      "publish": "house",
+      "originalBytes": 1654,
+      "originalSha256": "6063bd206ec1247c09c45ff6fb9c0e4235d1e6d08f3d78fd09d455f5ead9c8f4",
+      "description": "CCP.SPR, the command processor used under CP/NET",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "cpnet/cpnet.install",
+      "path": "src-library/extended/bios-upgrade/cpnet/cpnet.install.asm",
+      "provenance": "house",
+      "publish": "house",
+      "originalBytes": 2696,
+      "originalSha256": "583c996e57b48b97525620c354bbc98b229f246505eabd1961edbe47b4e1c2aa",
+      "description": "NETINST.COM, install CP/NET on a running CP/M 2.2",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "cpnet/cpnet.login",
+      "path": "src-library/extended/bios-upgrade/cpnet/cpnet.login.asm",
+      "provenance": "house",
+      "publish": "house",
+      "originalBytes": 592,
+      "originalSha256": "8d4820de72ff2006ebc0996fdc1c1146c422bc704c2096bc731980fa9a2879ef",
+      "description": "NETLOGIN.COM, log in to a CP/NET server",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "cpnet/cpnet.map",
+      "path": "src-library/extended/bios-upgrade/cpnet/cpnet.map.asm",
+      "provenance": "house",
+      "publish": "house",
+      "originalBytes": 498,
+      "originalSha256": "5812470cc4834215c7fba4fc19a2b4a1b61f8778057f231ec25e73d02ebc4efc",
+      "description": "NETMAP.COM, map a local drive letter to a server's drive",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "cpnet/cpnet.requester",
+      "path": "src-library/extended/bios-upgrade/cpnet/cpnet.requester.asm",
+      "provenance": "house",
+      "publish": "house",
+      "originalBytes": 5073,
+      "originalSha256": "79dbc38d3f98e84bab80be6ac5e7f9203568bf828ff336540fea8304eb79b7c6",
+      "description": "CP/NET requester (NDOS) for the extended HC2000",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "cpnet/cpnet.snios",
+      "path": "src-library/extended/bios-upgrade/cpnet/cpnet.snios.asm",
+      "provenance": "house",
+      "publish": "house",
+      "originalBytes": 2048,
+      "originalSha256": "596b931756530a976cdc04afb2211839d18ab5f5239cf46409983069b76770e4",
+      "description": "SNIOS.SPR, the CP/NET network I/O driver for the X0 card",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "cpnet/cpnet.thunk",
+      "path": "src-library/extended/bios-upgrade/cpnet/cpnet.thunk.asm",
+      "provenance": "house",
+      "publish": "house",
+      "originalBytes": 754,
+      "originalSha256": "d366046005b98a1ad1852b3c08ac77fb42a84b33c88cc5f6055c64c9a7e1f172",
+      "description": "the staging island: copy a frame into the card's page",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "drvsel",
+      "path": "src-library/extended/tools/drvsel/drvsel.asm",
+      "provenance": "house",
+      "publish": "house",
+      "originalBytes": 353,
+      "originalSha256": "82fa6adecf4f6ec6ecbd4e133755f4266fe72d47beaaa76498b5447f1ca2a6c9",
+      "description": "DRVSEL.COM, list which drives answer, or select one drive",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "expansion-mailbox/side",
+      "path": "examples/expansion-mailbox/side.asm",
+      "provenance": "house",
+      "publish": "public",
+      "originalBytes": 312,
+      "originalSha256": "899c5f328af7c11e609749bef191d8002e58673107a87ce08b69b6f4e48889f9",
+      "description": "EXPMAIL side-Z80 job: answer each mailbox challenge",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "hdd/hdd.init",
+      "path": "src-library/extended/bios-upgrade/hdd/hdd.init.asm",
+      "provenance": "house",
+      "publish": "house",
+      "originalBytes": 12323,
+      "originalSha256": "0dcda9b401fa22c80986a48e7737a7af233c096ec3efdd1724802de62d20f204",
+      "description": "HDDINIT.COM, installs the HDD resident under CP/M 2.2",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "hdd/hdd.swap",
+      "path": "src-library/extended/bios-upgrade/hdd/hdd.swap.asm",
+      "provenance": "house",
+      "publish": "house",
+      "originalBytes": 21,
+      "originalSha256": "3b7da80f8c1d8ea8ed6feda7bfef98f9b458501861b5dc3bf9038a7c7d0815cd",
+      "description": "HDSWAP.COM, the guest's go-ahead for a hard-disk swap",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "hdfmt",
+      "path": "src-library/extended/tools/hdfmt/hdfmt.asm",
+      "provenance": "house",
+      "publish": "house",
+      "originalBytes": 475,
+      "originalSha256": "e3ab7daeedf01823499b6bdea78c2ff8c862b1e4114283d14005a49961f29622",
+      "description": "HDFMT.COM, erase the directory of one hard-disk volume (C: to F:)",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "mfmt",
+      "path": "src-library/extended/tools/mfmt/mfmt.asm",
+      "provenance": "house",
+      "publish": "house",
+      "originalBytes": 420,
+      "originalSha256": "d1328c89cc93d73e386343fe90024ed9c237cb4403fe88bdb51c1e08b4984bef",
+      "description": "MFMT.COM, format the M: RAM drive and prove it with a test file",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "paging/ram.banks",
+      "path": "src-library/extended/bios-upgrade/paging/ram.banks.asm",
+      "provenance": "house",
+      "publish": "house",
+      "originalBytes": 718,
+      "originalSha256": "eed95fde4830917bd425311121abec22adb9aaaac2719a8aa5cc0d89f037a29e",
+      "description": "M: RAM disk over 128 banked 8 KiB pages (port 0x8B)",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "paging/ram.paged",
+      "path": "src-library/extended/bios-upgrade/paging/ram.paged.asm",
+      "provenance": "house",
+      "publish": "house",
+      "originalBytes": 2930,
+      "originalSha256": "4f85504156a85cdb6e0320b1de7b3a537c870673c31de7357ea79f5f6af99bed",
+      "description": "M: RAM disk firmware v1 in paged RAM (4 MiB)",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "paging/ram.paged.v2",
+      "path": "src-library/extended/bios-upgrade/paging/ram.paged.v2.asm",
+      "provenance": "house",
+      "publish": "house",
+      "originalBytes": 2938,
+      "originalSha256": "7078699ab51656f18bc3b80c2ee75c42b0b4a44bb3ac3e4a4d1a49611d2e3cb4",
+      "description": "M: RAM disk firmware v2 in paged RAM (8 MiB)",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "ramstat",
+      "path": "src-library/extended/tools/ramstat/ramstat.asm",
+      "provenance": "house",
+      "publish": "house",
+      "originalBytes": 221,
+      "originalSha256": "88e46063c080f4a40ca11a2722249c93e81bdd2412fdcbdaeebe0a26a27ab353",
+      "description": "RAMSTAT.COM, report the paged M: RAM drive and its free space",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "side-worker/job-malformed",
+      "path": "examples/side-worker/job-malformed.asm",
+      "provenance": "house",
+      "publish": "public",
+      "originalBytes": 309,
+      "originalSha256": "d807a378c1a558a8d29c6d93cc3a3f14ebff13e04ee312857a63bf72605fe7d4",
+      "description": "side job 0x40: a reply with the wrong request id",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "side-worker/job-reverse",
+      "path": "examples/side-worker/job-reverse.asm",
+      "provenance": "house",
+      "publish": "public",
+      "originalBytes": 308,
+      "originalSha256": "f5bec877cbb06f610a64eddff6bc21a4d15eb8f8c28a1a1d90ce0e0a26f97e8b",
+      "description": "side job 0x20: return N bytes in reverse order",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "side-worker/job-silent",
+      "path": "examples/side-worker/job-silent.asm",
+      "provenance": "house",
+      "publish": "public",
+      "originalBytes": 274,
+      "originalSha256": "f3703dc8e4a7a6522928234eebf87977b8cca218cfa695abf3b59b5cbf38bbfb",
+      "description": "side job 0x30: never answers",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "side-worker/job-sumxor",
+      "path": "examples/side-worker/job-sumxor.asm",
+      "provenance": "house",
+      "publish": "public",
+      "originalBytes": 318,
+      "originalSha256": "eae551e39999549eb1b7c039e7e348159920e59f629b62bde3615aeb46102ea3",
+      "description": "side job 0x10: 16-bit sum and 8-bit XOR of N bytes",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "side-worker/job-wrong",
+      "path": "examples/side-worker/job-wrong.asm",
+      "provenance": "house",
+      "publish": "public",
+      "originalBytes": 323,
+      "originalSha256": "c41dbdec3c22c71292e0e5b5beb439e97b6ad3dbd6990f54dadf11e7509865fe",
+      "description": "side job 0x50: sum/XOR with a deliberate error",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "side-worker/main.com",
+      "path": "examples/side-worker/main.com.asm",
+      "provenance": "house",
+      "publish": "public",
+      "originalBytes": 2769,
+      "originalSha256": "407cb7a8463ef9ea512e754b4b2a7f67bb412bdc7d2e71ef8894f6d0b9e3354a",
+      "description": "SWCYCLE: hand one job to a side Z80 and check the answer",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "sum",
+      "path": "src-library/extended/tools/sum/sum.asm",
+      "provenance": "house",
+      "publish": "house",
+      "originalBytes": 394,
+      "originalSha256": "01aadcc541c989f29560f320f9a86cadceef86c35318695c93861b9315d563a7",
+      "description": "SUM.COM, print a file's size and a 16-bit checksum of its bytes",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "sysinfo",
+      "path": "src-library/extended/tools/sysinfo/sysinfo.asm",
+      "provenance": "house",
+      "publish": "house",
+      "originalBytes": 2425,
+      "originalSha256": "c7d76593ba50b4a51ca6debc5d46cc3eb853df4a09751cd2db3bb96bd01d4c3e",
+      "description": "SYSINFO.COM, say what this machine is (HC2000 original or extended, COBRA), by reads only",
+      "targets": [
+        "original",
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "time",
+      "path": "src-library/extended/tools/time/time.asm",
+      "provenance": "house",
+      "publish": "house",
+      "originalBytes": 726,
+      "originalSha256": "c8f9301d20425a4ebd102e793ec744acd96b9ddf4b3fab8d1e76172f83fde894",
+      "description": "TIME.COM, print the current date and time",
+      "targets": [
+        "original",
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "tape/tape.init",
+      "path": "src-library/extended/bios-upgrade/tape/tape.init.asm",
+      "provenance": "house",
+      "publish": "house",
+      "originalBytes": 5604,
+      "originalSha256": "003d59478a380515f1d0d641867922c76a0f34954673f04ba2387d2b4bb8e876",
+      "description": "TAPEINIT.COM, installs the tape volume driver",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "x2-benchmark/benchmark",
+      "path": "examples/x2-benchmark/benchmark.asm",
+      "provenance": "house",
+      "publish": "public",
+      "originalBytes": 3904,
+      "originalSha256": "8281297051408afb60b9e1fdbf985463b3bf279d9af2e103603e3bbaa74ff14d",
+      "description": "X2 VGA benchmark ROM: every X2 command in eight named phases",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "x2-service/exercise",
+      "path": "examples/x2-service/exercise.asm",
+      "provenance": "house",
+      "publish": "public",
+      "originalBytes": 155,
+      "originalSha256": "12b7f7fcf0ef39eec44132f0ff8d624bb989c432128ea156638223d221fc6a3c",
+      "description": "test harness: run x2.service.asm on the main Z80 from ROM",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "x2-service/exercise-owned",
+      "path": "examples/x2-service/exercise-owned.asm",
+      "provenance": "house",
+      "publish": "public",
+      "originalBytes": 883,
+      "originalSha256": "fe03a6bd7e8ec3eb5a0b53c081b429ebcbf23f745852959fce1c7ff2e8f36386",
+      "description": "test harness: run x2.owned.asm against a driver Z80",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "x2-service/main",
+      "path": "examples/x2-service/main.asm",
+      "provenance": "house",
+      "publish": "public",
+      "originalBytes": 158,
+      "originalSha256": "19e8cf84722e290ec58623e81781099db02240da4f64751e8bbdf04e70754229",
+      "description": "X2VGA: BASIC demo and callable entry for the X2 VGA service",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "x2-service/x2.driver",
+      "path": "examples/x2-service/x2.driver.asm",
+      "provenance": "house",
+      "publish": "public",
+      "originalBytes": 267,
+      "originalSha256": "1432f00aa1c0434f4dcbbcd2dee37d0e586eae2b7264aa285029582626ee6e18",
+      "description": "driver-Z80 job: write main's X2 frame to the owned port",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "x2-service/x2.owned",
+      "path": "examples/x2-service/x2.owned.asm",
+      "provenance": "house",
+      "publish": "public",
+      "originalBytes": 760,
+      "originalSha256": "d0173f288d4977442a49296f26b049aa1e36a743f78094f32bb578218e824a01",
+      "description": "main-side X2 client that goes through an owning driver Z80",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "x2-service/x2.service",
+      "path": "examples/x2-service/x2.service.asm",
+      "provenance": "house",
+      "publish": "public",
+      "originalBytes": 89,
+      "originalSha256": "3efd9513b0c6646eb3db19b439696db97b0972e25b74f50efa7380584690e32f",
+      "description": "X2 VGA command service: submit one frame, wait for it",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "x2/x2.init",
+      "path": "src-library/extended/bios-upgrade/x2/x2.init.asm",
+      "provenance": "house",
+      "publish": "house",
+      "originalBytes": 1132,
+      "originalSha256": "12e4d3482948c341730d4c7a98c9d24fd8500f423d26384236e1bb0cbe10bb86",
+      "description": "X2INST.COM, the X2 VGA as CP/M devices: CON:=UC1: the VGA console, LST:=UL1: a second monitor",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "x6/x6.init",
+      "path": "src-library/extended/bios-upgrade/x6/x6.init.asm",
+      "provenance": "house",
+      "publish": "house",
+      "originalBytes": 3093,
+      "originalSha256": "4f81ad5bf74950fdeb6e55ddbbcc65c311236d3f72a04abcd628a8a573d482e4",
+      "description": "NETX6.COM, start the X6 network card's driver on X5 driver unit 18 and say whether the gateway is on",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "x6/netecho",
+      "path": "src-library/extended/bios-upgrade/x6/netecho.asm",
+      "provenance": "house",
+      "publish": "house",
+      "originalBytes": 3073,
+      "originalSha256": "5b034648db919a110ba2df49bb0f758b8becd3de93844700fd95141736863a95",
+      "description": "NETECHO.COM, send a line to a TCP server through the X6 card and show what comes back",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "x6/netrate",
+      "path": "src-library/extended/bios-upgrade/x6/netrate.asm",
+      "provenance": "house",
+      "publish": "house",
+      "originalBytes": 2724,
+      "originalSha256": "bea795864fe07ffcef8e290e64d6ad387c21bfa79bfd414462f94e911a32c2e2",
+      "description": "NETRATE.COM, receive or send a counted run of bytes through the X6 card, for throughput measurement",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "x6/ssh",
+      "path": "src-library/extended/bios-upgrade/x6/ssh.asm",
+      "provenance": "house",
+      "publish": "house",
+      "originalBytes": 16845,
+      "originalSha256": "5ed02d533ed65edb681ec050631826345c8d9e2d6577be7bca2106f1c709b794",
+      "description": "SSH.COM, an SSH terminal through the X6 card: profiles in SSH.CFG, xterm output on the 64x24 HC console or the X2 VGA in each of its modes (40x30, 80x30, 160x64)",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "x3-service/exercise",
+      "path": "examples/x3-service/exercise.asm",
+      "provenance": "house",
+      "publish": "public",
+      "originalBytes": 246,
+      "originalSha256": "94d0edbe1f3e326e8a2c8937f63ab0b0c7c3cafe6b2786ac9cea5ef3bd301d19",
+      "description": "test harness: run x3.service.asm on the main Z80 from ROM",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "x3-service/main",
+      "path": "examples/x3-service/main.asm",
+      "provenance": "house",
+      "publish": "public",
+      "originalBytes": 89,
+      "originalSha256": "d723ada98c9ad7eb59cb351695d670996c4112f70433f4a2e7d44bccde19fcdb",
+      "description": "X3SOUND: callable entry for the X3 sound command service",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "x3-service/map-exercise",
+      "path": "examples/x3-service/map-exercise.asm",
+      "provenance": "house",
+      "publish": "public",
+      "originalBytes": 371,
+      "originalSha256": "9c15b338c1f00f5f5e850204278f95859f827716c2c7e890f2542e677c43dc74",
+      "description": "test harness: map an arena page into the main Z80",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "x3-service/player",
+      "path": "examples/x3-service/player.asm",
+      "provenance": "house",
+      "publish": "public",
+      "originalBytes": 3577,
+      "originalSha256": "c9980ef22e6897b73899b03e86050fcb2e31ebebcd12459a29276bae821ff104",
+      "description": "X3MOD: a small MOD player for the X3 sentinel module",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "x3-service/sentinel",
+      "path": "examples/x3-service/sentinel.asm",
+      "provenance": "house",
+      "publish": "public",
+      "originalBytes": 2364,
+      "originalSha256": "667d0e387c80c036ca37ae54a7a18321be677f923297545feb81b2a515be2f31",
+      "description": "X3-sentinel.mod: assemble the sentinel module as a file",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "x3-service/sentinel.data",
+      "path": "examples/x3-service/sentinel.data.asm",
+      "provenance": "house",
+      "publish": "public",
+      "originalBytes": 2364,
+      "originalSha256": "667d0e387c80c036ca37ae54a7a18321be677f923297545feb81b2a515be2f31",
+      "description": "the X3 sentinel module: a tiny original M.K. MOD",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "x3-service/x3.service",
+      "path": "examples/x3-service/x3.service.asm",
+      "provenance": "house",
+      "publish": "public",
+      "originalBytes": 86,
+      "originalSha256": "2f48ae87bb74c76ec50dc246a2a83bd9971614cf2d6b99850d6071d3a5125191",
+      "description": "X3 sound command service: one request, one reply",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "x4-service/exercise",
+      "path": "examples/x4-service/exercise.asm",
+      "provenance": "house",
+      "publish": "public",
+      "originalBytes": 216,
+      "originalSha256": "c74ec48dc5572d242cfc35f80e63a96f372d6cd8342c3181a76b81f9a79ff4ff",
+      "description": "test harness: run x4.service.asm on the main Z80 from ROM",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "x4-service/main",
+      "path": "examples/x4-service/main.asm",
+      "provenance": "house",
+      "publish": "public",
+      "originalBytes": 89,
+      "originalSha256": "786940da529be6ffbdf592b642b22db5d6a311a5b89ab14f169e00e3d9d97591",
+      "description": "X4MATH: callable entry for the X4 math command service",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "x4-service/x4.service",
+      "path": "examples/x4-service/x4.service.asm",
+      "provenance": "house",
+      "publish": "public",
+      "originalBytes": 86,
+      "originalSha256": "0a631048bf12eb47f72b82b3b2edde8b3f4d09072a070782e8444d021670ad68",
+      "description": "X4 math command service: one request, one reply",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "xjob",
+      "path": "src-library/extended/tools/xjob/xjob.asm",
+      "provenance": "house",
+      "publish": "house",
+      "originalBytes": 1368,
+      "originalSha256": "afd21c7a3f3e7aa24e5a3e0e6549359ec5fbb9883d7839e37edeabb0a4b3ecaa",
+      "description": "XJOB.COM, run a bounded mailbox job on the side Z80",
+      "targets": [
+        "extended-cpm22"
+      ]
+    }
+  ]
+}

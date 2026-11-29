@@ -12,8 +12,23 @@ cards and the side Z80s, and how a program finds out what it runs on.
 
 ## Devices
 - [The X2 VGA card](dev/X2): its modes, its ports, the drawing commands and its text console.
-- More cards follow: X0 (the expansion bus and DMA), X3 (sound), X5 (the memory manager and the driver Z80s), X6
-(network).
+- [The X6 network card](dev/X6): the gateway, how a program reaches the card, its operations, CURL and
+NETECHO.
+- [The mouse](dev/MOUSE): its ports, its interrupt, the Kempston view and MOUSE.
+- [X0: the side Z80s](dev/X0): the sixteen compute units, the root's requests, the mailbox and the
+row's interrupt.
+- [X3: sound](dev/X3): four channels of samples by DMA.
+- [X4: maths](dev/X4): integer and floating-point arithmetic, for machines that have it.
+- [X5: the memory manager and the driver Z80s](dev/X5): drivers that own cards, and the map.
+
+## Programs
+- [The folder shell](cpm/SHELL): folders, finding programs, the built-in commands, short names, output
+to files, pipes, batches, and FOLDERS, MKDIR and RMDIR.
+- [FM](cpm/FM): the file manager: two panels, copying, moving, viewing and running files.
+- [AF-AGENT](cpm/AFAGENT): an AI agent on the machine's screen.
+- [Building on the machine](cpm/BUILD): the sources on D:/lib, SUBMIT BUILD and INSTALL, FCOPY,
+and swapping the network driver while the machine runs.
+- [SSH](cpm/SSH): a terminal to other computers, saved connections, keys and sharing drives.
 
 ## The assembler
 - [HCASM](asm/HCASM): the Z80 assembler that runs on the machine.

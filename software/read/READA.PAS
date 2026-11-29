@@ -66,9 +66,11 @@ end else begin
   inline($f3/$3e/$ee/$d3/$c5/$3a/$0c/$db/$32/$80/$00/$3e/$ee/$d3/$c7/$fb);
   attr0:=mem[$80];
 end;
-if sw>160 then sw:=160;if sh>64 then sh:=64;
+if sw>320 then sw:=320;if sh>128 then sh:=128;
 if sw<40 then sw:=40;if sh<20 then sh:=20;
-ph:=sh-2;tw:=sw-2;
+{the text at most 222 wide: a display line is a string (255 at most), and
+ every column it uses is in reach of ESC A; the bars fill the whole width}
+ph:=sh-2;tw:=sw-2;if tw>222 then tw:=222;
 end;
 
 {---------------------------------------------------------------------------

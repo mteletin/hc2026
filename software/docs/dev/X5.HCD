@@ -1,0 +1,67 @@
+# X5: the memory manager and the driver Z80s
+
+X5 adds two things to the [X0](dev/X0) expansion row: driver Z80s, which own cards and run their
+drivers beside the main Z80, and a memory manager that says, for the main Z80 and each driver, what
+each 16 KiB of its address space is. The full workstation has X5 with two driver Z80s, units 17 and
+18; the network card's driver runs on 18 (see [X6](dev/X6)).
+
+## Driver Z80s
+A driver Z80 is a unit like a compute unit: the root loads its program (LOAD), starts it (START),
+and talks to it through its mailbox (MAIL SEND, MAIL READ, MAIL ACK), as the X0 document tells.
+What a driver has beyond a compute unit:
+- it may own cards: then only it reaches the card's ports, and the main Z80 reads FFh there;
+- it has a map of its own, which the root sets (MAP);
+- it starts with nothing mapped: the root maps its pages before it starts.
+
+Driver unit u has the paged RAM pages 832 + 4 x (u - 17) to that page + 3: unit 17 has 832-835 and
+unit 18 has 836-839.
+
+## Owning a card
+A card nobody has been given belongs to the main Z80, which uses its ports directly; that is how
+X2 and X3 work on the workstation. HANDOFF gives a card to a driver:
+- 15 HANDOFF, sent for the driver that gives (unit 17 to 24), payload six bytes: that driver's
+unit, the driver that receives, the card's number, two bytes each, low byte first.
+- The card must be the main Z80's or the giving driver's, both drivers idle or reset with no work
+waiting, and the card quiet. The receipt names the new owner and the card.
+
+NETX6 does this to give the network card (card 6) to unit 18 when it starts its driver.
+
+## The map
+The main Z80 and each driver see 64 KiB as four slots of 16 KiB, at 0000h, 4000h, 8000h and
+C000h. Each slot has a kind, what it may do, and a target:
+
+| kind | the slot is |
+|---|---|
+| 0 | absent: any access faults |
+| 1 | one of the four base RAM pages, 0-3 |
+| 2 | a page of the paged RAM, 0-65535 |
+| 3 | a 16 KiB part of the firmware ROM |
+| 4 | an option ROM page of a card |
+| 5 | the HC2000's own memory map, main Z80 only |
+
+What it may do is bits: 1 read, 2 write, 4 execute; a slot never gets more than its target allows.
+The main Z80 starts with four slots of kind 5, the HC2000 as it always was, with its paged RAM
+window; a driver starts with four absent slots.
+
+An access a slot does not allow is refused before it happens, and the holder stops with a fault.
+For a driver, the root's status shows it (bit 3 of 77FDh, with the driver's unit chosen) and a RESET
+of that unit clears it.
+
+## The map requests
+They go to the root like X0's, for unit 0 (the main Z80) or a driver:
+- 14 MAP, payload 80 bytes: the holder's expected execution epoch (eight bytes; 1 for the main
+Z80), its expected map epoch (eight bytes), then four slots of 16 bytes: the kind, the rights, the
+target in four bytes, ten zero bytes. All four slots are checked first; a refusal changes nothing.
+- 16 MAP OBSERVE: the holder's four slots, its map epoch and its fault, if any.
+
+## Where the sources are
+X5 is part of the emulator. The network card's programs are a complete example of a driver: D:/lib/bios/X6INIT.ASM loads the driver
+(D:/lib/bios/X6DRIVER.ASM) into unit 18, maps its pages, hands it the card and starts it, through
+the root requests in D:/lib/bios/X6CLIENT.INC.
+
+## Building it on the machine
+A driver is built with HCASM like any program: for the network card, `HCASM X6INIT` in D:/lib/bios.
+`NETX6 R` then swaps the driver running on unit 18 for the new one while the machine runs: PAUSE,
+COPY the old image out, RESET the unit (it keeps its card and its map), LOAD and START the new one,
+and if it does not answer, the old one is loaded and started again. See [X6](dev/X6) and [building
+on the machine](cpm/BUILD).

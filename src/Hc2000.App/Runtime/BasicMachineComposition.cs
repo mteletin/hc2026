@@ -928,6 +928,7 @@ public static class BasicMachineComposition
                         ExpansionArena.FirstUnreservedDevicePage + 5, out x2))
                     throw new ArgumentException("X2 resources cannot be composed.");
                 x2!.OnPresentCompleted = () => rowInterrupt!.Raise(ExpansionRowInterruptSource.FramePresented, 0);
+                x2.OnFrameShown = () => rowInterrupt!.Raise(ExpansionRowInterruptSource.FrameShown, 0);
             }
             if (experimentalX3 && !ExpansionX3Card.TryCompose(memory, scheduler, expansionRoot, x0,
                     mappings, 4, 3001, 3002, edge =>

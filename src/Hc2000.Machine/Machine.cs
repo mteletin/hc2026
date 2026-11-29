@@ -14,6 +14,10 @@ public sealed record MachineFrameResult(long StartMasterTick, long EndMasterTick
     VideoFrame Video, ReadOnlyCollection<BeeperEdge> BeeperEdges)
 {
     public VideoFrame? ExpansionVideo { get; init; }
+
+    /// <summary>The X2 card's output is the ULA's own picture (its ULA mode, hc2000-x2-ula-mode): <see cref="Video"/> is what
+    /// the card shows, and it renders no frame of its own (<see cref="ExpansionVideo"/> is null).</summary>
+    public bool ExpansionShowsUla { get; init; }
 }
 
 /// <summary>Single-owner composition of the existing CPU step/time and device seams.
@@ -49,14 +53,20 @@ public sealed class Machine : IDisposable
     }
     private readonly List<BeeperEdge> edges = [];
     private long startTick;
-    private readonly Queue<(VideoFrame Video, VideoFrame? ExpansionVideo)> pending = new();
+    private readonly Queue<(VideoFrame Video, VideoFrame? ExpansionVideo, bool ExpansionShowsUla)> pending = new();
     public Machine(DeviceScheduler scheduler, FrameClock clock, CpuDeviceTimeAdapter adapter,
         Ula ula, Action step, Func<long> cpuTStates, ExpansionFrontierDriver? expansion = null)
     {
         this.scheduler = scheduler; this.adapter = adapter; runner = new(clock, adapter);
         this.ula = ula; this.step = step; this.cpuTStates = cpuTStates; this.expansion = expansion;
         startTick = scheduler.Now;
-        ula.FrameReady += frame => pending.Enqueue((frame, expansion?.X2?.Engine.PublishFrame(frame.MasterTick)));
+        ula.FrameReady += frame =>
+        {
+            // In its ULA mode the card shows the ULA's picture: it only passes its video boundary (a Present ends there).
+            if (expansion?.X2?.Engine is not { } card) pending.Enqueue((frame, null, false));
+            else if (card.ShowsUla) { card.VideoBoundary(); pending.Enqueue((frame, null, true)); }
+            else pending.Enqueue((frame, card.PublishFrame(frame.MasterTick), false));
+        };
         ula.BeeperChanged += edges.Add;
     }
     /// <summary>The composition hands the machine a resource that lives and dies with it, such as its memory.</summary>
@@ -283,7 +293,7 @@ public sealed class Machine : IDisposable
             : expansion.TryRunFrame(instructionBoundary))) return false;
         var frame = pending.Dequeue();
         result = new(startTick, scheduler.Now, frame.Video, Array.AsReadOnly(edges.ToArray()))
-            { ExpansionVideo = frame.ExpansionVideo };
+            { ExpansionVideo = frame.ExpansionVideo, ExpansionShowsUla = frame.ExpansionShowsUla };
         edges.Clear(); startTick = scheduler.Now;
         return true;
     }

@@ -177,14 +177,8 @@
                   <StackPanel Name="Z80DemoControls" IsVisible="False" Orientation="Horizontal" Spacing="8">
                     <Button Name="Z80DemoRerun" Classes="primaryAction" AutomationProperties.Name="Reset / Run again" Content="Reset / Run again"/>
                   </StackPanel>
-                  <!-- hc2000-x2-second-screen: the X2 VGA surface shows in its own window beside the
-                       unchanged main screen, or becomes the main screen with ULA beside or hidden;
-                       offered only while the selected machine runs the card. -->
-                  <StackPanel Name="X2ScreenChoice" IsVisible="False" Spacing="4">
-                    <TextBlock Classes="caption" Text="VGA screen (X2)"/>
-                    <CheckBox Name="VgaMainScreenToggle" Content="VGA as main screen" ToolTip.Tip="Set VGA as primary screen"/>
-                    <Button Name="X2ScreenToggle" Classes="secondaryAction" Content="Hide VGA screen" ToolTip.Tip="Show or hide the second screen window (Ctrl+Shift+G)"/>
-                  </StackPanel>
+                  <!-- One screen (hc2000-x2-ula-mode): the X2 card shows the ULA's picture in its ULA mode, so there is
+                       no second VGA window any more; MODE ULA / MODE 320, 640, 1280 choose what the screen shows. -->
                   <CheckBox Name="CellOverlayToggle" Content="Show 8×8 cell boundaries (inspection overlay)"/>
                   <StackPanel Spacing="4">
                     <TextBlock Classes="caption" Text="Display presentation mode (opt-in heuristic)"/>

@@ -1,0 +1,100 @@
+# SSH: a terminal to other computers
+
+SSH logs in to another computer and shows its terminal on this machine: a shell, an editor, top,
+anything that runs in a terminal there. It goes through the [X6 network card](dev/X6): the PC opens
+the connection and does all the cryptography, and CP/M only sees the plain terminal text. The
+machine's network gateway must be on; on the full workstation it is.
+
+## Starting it
+```
+SSH                    the default connection, or the menu
+SSH /M                 the menu of saved connections
+SSH NAME               the saved connection NAME
+SSH USER@HOST[:PORT]   a password login
+SSH /V ...             any of these on the X2 VGA screen
+SSH /H ...             any of these on the HC console
+SSH /S LIST ...        any of these, sharing drives
+SSH ?                  the help, SSH.HLP
+```
+SSH starts the card's driver itself when it does not answer, so NETX6 is not needed first. The CCP
+makes the command line upper case, so SSH takes the user and the host in lower case.
+
+SSH alone connects to the App's default connection. Set it in the App's Network, X6 gateway panel
+as user@host[:port], with ,key:NAME at the end for a key login; or start the App with --ssh-default
+and the same text. Until one is set, the first connection that opens becomes the default. Without a
+default, SSH shows the menu.
+
+## Saved connections
+The menu (SSH /M) lists, chooses, adds, edits and deletes connections; the default is its row 0, and
+0 or Enter connects it. A session started from the menu comes back to it. The menu keeps the
+connections in SSH.CFG on the current drive, plain text, one a line:
+```
+NAME HOST PORT USER LOGIN COLS ROWS [SHARE]
+WORK build.example.org 22 ana KEY:WORK 80 30
+HOME 192.0.2.20 22 ana PASSWORD 64 24 B:RW,A:RO
+```
+LOGIN is PASSWORD or KEY:name. COLS and ROWS choose the screen: 64 24 the HC console, 80 30 the X2
+VGA. SHARE, when it is there, names the drives the connection shares.
+
+Passwords are never written down: SSH asks for one each time, without showing it. Keys stay on the
+PC, in the ssh/keys folder beside the App's settings, named as the connection names them: ECDSA or
+RSA keys in OpenSSH or PEM files without a passphrase. The machine never sees a key. A computer's
+host key is trusted the first time and kept in ssh/known_hosts; a changed host key is refused.
+
+## The screen
+- When CP/M's console is on the X2 card, every connection uses the card's own text console at its
+size, which MODE and FONT make (see [the X2 card](dev/X2)): 40 x 30 to 160 x 60 in MODE 0 and 1,
+160 x 128, 160 x 64 or 320 x 128 in MODE 2.
+- **A session is at most 160 x 64.** SSH keeps a copy of the screen in memory for the codes that
+move text around (inserting and deleting characters, scroll regions, the alternate screen of
+full screen programs), and 160 x 64 fills the memory it has. On a bigger console, FONT 0 or FONT 2
+in MODE 2, the session uses the top left 160 x 64, and the other computer is told that size.
+- While the X2 shows the HC screen (MODE ULA), SSH stays on the HC console and leaves the card's
+picture alone; SSH /V still takes the card.
+- Otherwise the default connection takes the X2 VGA, drawn by SSH, when the machine has one, and a
+saved connection takes the screen it names.
+- /V asks for the drawn X2 VGA, /H for the HC console, 64 x 24.
+
+The terminal is an xterm: colours (16 on the HC console as its 8, 256 and true colour as the nearest),
+bold as the bright colour, inverse, line drawing and box characters, the alternate screen of full
+screen programs, scrolling regions. Underline and blink are not shown; other characters outside ASCII
+show as ?. An idle session halts the Z80 until something happens, so it costs the PC nothing.
+
+## The help
+SSH ? types SSH.HLP, the short help that ships beside SSH.COM: on the utilities disk, and in C:/bin
+on the workstation. SSH looks for it in the folder you are in, then in C:/bin when the machine has
+its hard drives. Without it, SSH prints its usage line and FULL GUIDE: READ SSH, which is this
+document.
+
+## Keys in a session
+| key | sends |
+|---|---|
+| CS5 CS6 CS7 CS8 | the arrows |
+| Enter | CR |
+| CS0 | DEL |
+| ^] then 1 to 9, 0 | F1 to F10 |
+| ^] then H or E | Home or End |
+| ^] then P or N | Page Up or Page Down |
+| ^] then I or X | Insert or Delete |
+| ^] then Q | leaves the session |
+| ^] then ^] | ^] itself |
+
+## Sharing drives
+SSH /S B:RW,A:RO shares A: and B: with the other computer for this session: RW read and write, RO
+read only, and user areas after a second colon (B:RW:0.1). Once the session is open SSH says either
+how to mount them there, with a line such as
+```
+sshfs -o directport=PORT localhost:/ ~/hc2000
+```
+or why the share is not possible; the session goes on either way. While the other computer has a
+read-write drive mounted, CP/M sees it as not ready; once it unmounts, press ^C and CP/M reads the
+directory again. A read-only drive stays usable here.
+
+## Where the source is
+D:/lib/bios/SSH.ASM, with D:/lib/bios/X6CLIENT.INC to reach the card and D:/lib/bios/X6START.INC to
+start its driver.
+
+## Building it on the machine
+In D:/lib/bios, `HCASM SSH` builds SSH.COM beside its source, in about four minutes at 140 MHz.
+`FCOPY D3:SSH.COM C1:SSH.COM` puts it in C:/bin, keeping the old one as SSH.BAK; `SUBMIT INSTALL` in
+D:/lib does the same for all the network programs. See [building on the machine](cpm/BUILD).

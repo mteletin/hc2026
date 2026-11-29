@@ -15,12 +15,18 @@ internal sealed record ExpansionX5State(int Version, ExpansionMmuState[] Maps,
 // ExchangeOwner identifies the one live latch flip; bank zero is a legal previous bank.
 // ClockTarget is additive (Version 1): absent in legacy documents, which read as the faithful
 // default; omitting it on write keeps legacy documents byte-identical through the round-trip.
+// Math is additive too (the math port's registers, hc2000-3d-engine): absent when all zero. So is Windows (the unit's
+// windows onto the level store): absent when every slot shows the unit's own page; and Cycles (its cycle counter's
+// point and latch): absent when the point is the reset and the latch 0.
 internal sealed record ExpansionUnitState(string Kind, ExpansionPageGrant Grant, ulong ExecutionEpoch,
     ExpansionLifecycle Lifecycle, ExpansionLifecycle SavedLifecycle, long CpuAnchor, long MasterAnchor,
     long LastMasterTick, long Remainder, ExpansionMailboxEffect RequestedMailboxEffect,
     FrontierState Cpu, ExpansionMailboxState Mailbox, byte ExchangeOwner, bool HandoverHalt,
     ushort ExchangePreviousBank,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] MainCpuSpeed? ClockTarget = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] MainCpuSpeed? ClockTarget = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExpansionMathState? Math = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExpansionWindowState? Windows = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExpansionCycleState? Cycles = null);
 internal sealed record ExpansionMailboxState(byte[] Inbox, byte[] Outbox, byte[] Staging,
     int InboxCursor, int StagingCount, bool HasInbox, bool HasOutbox, bool Collecting, bool Overflow, byte LastError);
 internal sealed record ExpansionRootState(ushort Selected, ushort Latched, byte[] Staging,
@@ -66,7 +72,8 @@ public sealed partial class ExpansionComputeUnit
 {
     internal ExpansionUnitState CaptureState(ExpansionPageGrant grant, byte exchangeOwner, ushort previousBank) => new(Kind, grant, ExecutionEpoch,
         Lifecycle, savedLifecycle, cpuAnchor, masterAnchor, LastMasterTick, ClockRemainder,
-        requestedMailboxEffect, core.CaptureFrontier(), Mailbox.CaptureState(), exchangeOwner, false, previousBank, ClockTarget);
+        requestedMailboxEffect, core.CaptureFrontier(), Mailbox.CaptureState(), exchangeOwner, false, previousBank, ClockTarget, CaptureMath(),
+        CaptureWindows(), CaptureCycles());
 
     internal void AdoptState(ExpansionUnitState s, ExpansionMemoryLease lease)
     {
@@ -76,6 +83,9 @@ public sealed partial class ExpansionComputeUnit
         masterAnchor = s.MasterAnchor; LastMasterTick = s.LastMasterTick;
         requestedMailboxEffect = s.RequestedMailboxEffect; Mailbox.AdoptState(s.Mailbox);
         SetClockTarget((byte)(s.ClockTarget ?? MainCpuSpeed.Faithful)); clockRemainder = s.Remainder;
+        AdoptMath(s.Math);
+        AdoptWindows(s.Windows);
+        AdoptCycles(s.Cycles);
     }
 }
 

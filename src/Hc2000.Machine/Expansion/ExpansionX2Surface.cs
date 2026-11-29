@@ -42,6 +42,12 @@ internal sealed class ExpansionX2Surface
     public int Bpp => Mode switch { 2 => 4, _ => 8 };
     public Memory<byte> CurrentPixels => currentPixels;
 
+    /// <summary>MODE 0's plane, the one in the arena (a snapshot's RAM carries it), whatever the mode now.</summary>
+    internal Memory<byte> Mode0Plane => mode0Pixels;
+
+    /// <summary>The bytes of a mode's plane: 320x240 and 640x480 a byte a pixel, 1280x1024 two pixels a byte.</summary>
+    internal static int PlaneBytes(int mode) => mode switch { 1 => 640 * 480, 2 => 1280 * 1024 / 2, _ => Width * Height };
+
     public ExpansionX2Surface(Memory<byte> pixels)
     {
         if (pixels.Length != Width * Height) throw new ArgumentException("X2 plane size.", nameof(pixels));
@@ -196,7 +202,8 @@ internal sealed class ExpansionX2Surface
             {
                 var rowBits = bitmap[r * 8 / fontH];
                 var lineOffset = (y + r) * stride + (x / 2);
-                for (var pair = 0; pair < 4; pair++)
+                // Two pixels a byte: an 8-wide cell is four bytes, a 4-wide one (FONT 2, hc2000-x2-font) two.
+                for (var pair = 0; pair < fontW / 2; pair++)
                 {
                     var b0 = (rowBits & (0x80 >> (2 * pair))) != 0;
                     var b1 = (rowBits & (0x80 >> (2 * pair + 1))) != 0;

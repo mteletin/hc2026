@@ -99,6 +99,9 @@ public static class CpmUtilitiesImages
                 throw new InvalidDataException(path + " is not a bounded CP/M COM.");
             files.Add(name + ".COM", (path, bytes));
         }
+        // SSH's help text (hc2000-x2-font): typed by SSH ?, kept beside SSH.COM as a file rather than in it.
+        const string sshHelp = "src-library/extended/bios-upgrade/x6/ssh.hlp";
+        files.Add("SSH.HLP", (sshHelp, Read(sshHelp)));
         // XJOB embeds the bounded byte-mailbox responder: prove it is side.asm byte-exact.
         const string xjobPath = "src-library/extended/tools/xjob/xjob.asm";
         var xjobAssembly = Assembler.AssembleText(Encoding.UTF8.GetString(Read(xjobPath)), file: Path.Combine(root, xjobPath));

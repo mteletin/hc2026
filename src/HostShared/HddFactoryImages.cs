@@ -26,7 +26,7 @@ public static class HddFactoryImages
     /// SUM.COM (hc2000-cpm-asm-tool-trial) is the first in-house Z80 utility, assembled by Hc2000.Asm;
     /// X2INST.COM (hc2000-cpm-x2-devices) installs the X2 VGA console and printer devices; NETX6.COM, NETECHO.COM
     /// and SSH.COM (hc2000-ssh-terminal) start the X6 network card's driver and use it.</summary>
-    public static readonly string[] CuratedNames = ["CCP.COM", "CURL.COM", "D.COM", "DDT.COM", "DRVSEL.COM", "FOLDERS.COM", "HDFMT.COM", "LOAD.COM", "MBASIC.COM", "MFMT.COM", "MKDIR.COM", "NETECHO.COM", "NETX6.COM", "PIP.COM", "RAMSTAT.COM", "RMDIR.COM", "SHELL.COM", "SSH.COM", "STAT.COM", "SUBMIT.COM", "SUM.COM", "SYSINFO.COM", "TAPEINIT.COM", "TIME.COM", "X2INST.COM", "XSUB.COM"];
+    public static readonly string[] CuratedNames = ["CCP.COM", "CURL.COM", "D.COM", "DDT.COM", "DRVSEL.COM", "FOLDERS.COM", "HDFMT.COM", "LOAD.COM", "MBASIC.COM", "MFMT.COM", "MKDIR.COM", "NETECHO.COM", "NETX6.COM", "PIP.COM", "RAMSTAT.COM", "RMDIR.COM", "SHELL.COM", "SSH.COM", "SSH.HLP", "STAT.COM", "SUBMIT.COM", "SUM.COM", "SYSINFO.COM", "TAPEINIT.COM", "TIME.COM", "X2INST.COM", "XSUB.COM"];
     public const string Provenance = "hc2000-cpm-utilities-provenance-v1";
 
     /// <summary>Append-only physical packing (hc2000-sysinfo-utilities-disk): names keep their
@@ -42,6 +42,8 @@ public static class HddFactoryImages
                 "FOLDERS.COM" or "MKDIR.COM" or "RMDIR.COM" or "CCP.COM" or "SHELL.COM" => 2,
                 "ARCH.COM" or "HDINST.COM" or "HDSWAP.COM" or "BIGFILE.COM" or "DIRLOAD.COM" or "USERS.COM" or "COPYCHK.COM"
                     or "RANDOMIO.COM" => 3,
+                // SSH's help text (hc2000-x2-font) comes last, so nothing before it moves.
+                "SSH.HLP" => 4,
                 _ => 0
             })
             .ThenBy(name, StringComparer.Ordinal);
@@ -54,6 +56,7 @@ public static class HddFactoryImages
         "TAPEINIT.COM" => "hc2000-v2-paged-m-v1 profile with a configured tape deck; installs the tape resident, which does not autostart",
         "NETX6.COM" or "NETECHO.COM" => "hc2000-v2-paged-expansion-x5-v1 profile with two driver Z80s and the X6 network card; NETX6 starts the card's driver (run it before NETECHO), the gateway must be switched on in the App, and each refuses on any other machine",
         "SSH.COM" => "hc2000-v2-paged-expansion-x5-v1 profile with two driver Z80s and the X6 network card; starts the card's driver itself, connects the App's default connection when run alone, shares A: and B: with the remote host (SSH /S), needs the gateway switched on in the App, and refuses on any other machine",
+        "SSH.HLP" => "text: SSH.COM's help, typed by SSH ? from the folder it is in or from C:/bin",
         "CURL.COM" => "hc2000-v2-paged-expansion-x5-v1 profile with two driver Z80s and the X6 network card; starts the driver itself, needs the gateway switched on, and /I preserves URL case",
         "X2INST.COM" => "hc2000-v2-paged-expansion-x5-v1 profile with the X2 VGA card; installs the resident that makes CON:=UC1: and LST:=UL1: the VGA screen, and refuses on any other machine",
         "SYSINFO.COM" => "CP/M 2.2; reports available system and HC2000 identity information",
@@ -157,7 +160,7 @@ public static class HddFactoryImages
     public static readonly IReadOnlyList<(string Name, int User)> FolderLayout =
     [
         ("CURL.COM", 1), ("D.COM", 1), ("DDT.COM", 1), ("FOLDERS.COM", 1), ("LOAD.COM", 1), ("MBASIC.COM", 1),
-        ("MKDIR.COM", 1), ("NETECHO.COM", 1), ("PIP.COM", 1), ("RAMSTAT.COM", 1), ("RMDIR.COM", 1), ("SSH.COM", 1),
+        ("MKDIR.COM", 1), ("NETECHO.COM", 1), ("PIP.COM", 1), ("RAMSTAT.COM", 1), ("RMDIR.COM", 1), ("SSH.COM", 1), ("SSH.HLP", 1),
         ("STAT.COM", 1), ("SUBMIT.COM", 1), ("SUM.COM", 1), ("SYSINFO.COM", 1), ("TIME.COM", 1), ("XSUB.COM", 1),
         ("DRVSEL.COM", 5), ("HDFMT.COM", 5), ("MFMT.COM", 5), ("NETX6.COM", 5), ("TAPEINIT.COM", 5), ("X2INST.COM", 5),
     ];

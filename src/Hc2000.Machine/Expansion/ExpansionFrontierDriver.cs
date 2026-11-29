@@ -427,7 +427,7 @@ public sealed partial class ExpansionFrontierDriver
         value = (byte)0;
         if (Mmu is null || !Mmu.IsMapHolder(unit.Id))
         {
-            value = unit.ReadMemory(address); return true; // compute units keep their lease
+            value = unit.CpuRead(address); return true; // compute units keep their lease (and their windows onto the level store)
         }
         var access = m1 ? ExpansionSlotCaps.Execute : ExpansionSlotCaps.Read;
         if (!Mmu.TryResolve(unit.Id, address, access, out var r)) { unit.Fault(); return false; }
@@ -451,6 +451,7 @@ public sealed partial class ExpansionFrontierDriver
         // card. The fault leaves the unit at its uncommitted store; the arena re-checks on both paths.
         if (Mmu is null || !Mmu.IsMapHolder(unit.Id))
         {
+            if (unit.ShowsStore(address)) return true; // a level-store window is read-only: the write changes nothing
             if (LentUnitPage(unit.Id, address)) { unit.Fault(); return false; }
             unit.WriteMemory(address, value); return true; // compute units keep their lease
         }

@@ -1,0 +1,139 @@
+# The folder shell and its commands
+
+The prompt you type at, C:/>, is the folder shell. It is CP/M's command line with three things the
+HC2000 never had: folders with names, a search path for programs, and the comforts of a Unix shell
+(short names for the usual commands, output to a file, pipes, a compact coloured listing). Every
+CP/M command and program works as before.
+
+## Folders
+A CP/M drive has 16 user areas. The shell gives each a folder name, from the file FOLDERS.CFG in
+the drive's area 0: / is area 0, and names may nest, as /prog/fm does. A drive without FOLDERS.CFG
+gets /, /bin, /etc, /src, /opt and /sbin, then /u6 to /u15. The prompt shows the drive and the
+folder: C:/prog/fm>.
+
+On the full workstation:
+- C: holds the system: /bin (the programs), /sbin (the system's own), /etc, /src (sources to try),
+/prog and its folders (c, pas, fm, aud, games, z80, cpm1, hc98), and /docs.
+- D: holds the source library, /lib and its folders, and this documentation, /docs.
+- E: holds, on the house build, /dis and its folders: the sources of classic CP/M programs, taken
+apart so that they assemble back into the originals.
+
+A file in / with the system attribute can be read from every folder of its drive, as in CP/M 3, but
+not written there.
+
+## Finding a program
+A command that is not built in is looked for in the current folder, then along the drive's path,
+then along C:'s path: what is in C:/bin and C:/sbin runs from any drive and folder. C:'s path is
+/bin, /sbin, /prog and /.
+
+## Built-in commands
+| command | does |
+|---|---|
+| D: | makes D: the current drive |
+| CD /prog/fm | the folder by its whole name |
+| CD fm, CD .., CD / | under this one, above it, the top |
+| CD | says the current folder |
+| PWD | says the drive and the folder |
+| DIR | lists the folder, folders first |
+| DIR /bin, DIR *.COM | another folder, some files |
+| TYPE NAME.TXT | shows a text file |
+| ERA NAME | erases files; *.* asks first |
+| REN NEW=OLD | renames a file |
+| SAVE n NAME | saves n pages from 0100h |
+| USER n | the folder of area n |
+| MODE, MODE 640 | the VGA console's mode |
+| FONT, FONT 2 | the VGA console's font |
+| CLEAR, CLS | clears the screen |
+
+DIR lists down columns, as wide as the screen allows, folders with a / after their names and
+programs in their own colour. MODE 320, MODE 640 and MODE 1280 (or MODE 0, 1 and 2) switch the
+[X2 card's](dev/X2) console to 40 x 30, 80 x 30 or 160 x 64 and put CP/M's console on it; MODE ULA
+shows the HC screen instead; MODE alone says which, with the console's size. FONT 0, 1 or 2 picks
+the console's cell (8 x 8, 8 x 16, or the HC2000's own 4 x 8), which stays across MODE and sets the
+console's size; FONT alone says which.
+
+## Short names
+| you type | runs |
+|---|---|
+| ls | DIR |
+| cat NAME | TYPE NAME |
+| rm NAME | ERA NAME |
+| cp A B | PIP B=A |
+| mv A B | REN B=A |
+
+Your own short names go in a file named ALIASES in C:/etc, read at every boot: one name=text a line,
+a name of up to 8 letters, # starting a comment. In the text, $1 and $2 are the first and second
+words after the name and $* all of them; your names come before the shell's. For example:
+```
+# my names
+e=TPE $1
+doc=READ $1
+```
+
+## Output to a file, and pipes
+```
+DIR > LIST.TXT       the listing into a new LIST.TXT
+DIR >> LIST.TXT      added at the end of LIST.TXT
+PROG < IN.TXT        PROG reads IN.TXT as its keyboard
+TYPE IN.TXT | PROG   PROG reads what TYPE printed
+```
+CP/M runs one program at a time, so this works as it did on MS-DOS: a program's output is kept in
+paged RAM and written to the file, or fed to the second program, when the next prompt comes. A line
+takes one sign, and a file name without wildcards. Captured output has no colours.
+
+## Batches
+SUBMIT NAME runs the lines of NAME.SUB one after another, as on CP/M; the short names work in them.
+A key pressed between lines stops the batch.
+
+## Folder programs
+| program | does |
+|---|---|
+| FOLDERS | lists the drive's 16 folders and its path |
+| FOLDERS n /NAME | names area n |
+| FOLDERS PATH /a /b | sets the path, up to 7 folders |
+| MKDIR NAME | makes a folder |
+| RMDIR NAME | removes an empty folder |
+| FCOPY A B | copies a file into another folder |
+| CCP | turns the classic CP/M command line on |
+| SHELL | turns the folder shell back on |
+
+A folder name starts with /, has at most 15 characters and is kept in lower case. MKDIR takes the
+first free area (one still called /uN and holding no file), under the current folder unless the name
+starts with /; a drive holds 16 folders at most. RMDIR needs the folder empty, with no folder under
+it. FOLDERS, MKDIR and RMDIR write the drive's FOLDERS.CFG and restart CP/M, so the change is there at
+the next prompt and stays.
+
+CCP renames C:'s SHELL.SYS to SHELL.OFF, and the HC2000's own CCP runs from then on, across
+restarts, until SHELL renames it back. Both are in C:/, where the classic CCP, which has no path,
+finds them.
+
+## How it works
+The shell is SHELL.SYS in C:/, loaded at every boot and every warm boot, above the programs' memory.
+Beside the command line it puts a filter in front of the BDOS, so that a program's files open in the
+current folder, or in another one when the program names it in the file control block.
+
+## Where the sources are
+
+| file | what it is |
+|---|---|
+| D:/lib/bios/WSSHELL.ASM | the workstation's SHELL.SYS |
+| D:/lib/bios/FOLDERSS.INC | the shell's body |
+| D:/lib/bios/FOLDERSB.INC | the filter in front of the BDOS |
+| D:/lib/bios/FOLDERSA.INC | the short names |
+| D:/lib/bios/FOLDERSP.INC | output to files and pipes |
+| D:/lib/bios/FOLDERSM.INC | MODE and FONT |
+| D:/lib/tools/FOLDERS.ASM | FOLDERS |
+| D:/lib/tools/MKDIR.ASM | MKDIR |
+| D:/lib/tools/RMDIR.ASM | RMDIR |
+| D:/lib/tools/CCP.ASM | CCP |
+| D:/lib/tools/SHELL.ASM | SHELL |
+
+The shell's other parts are the D:/lib/bios files whose names start with FOLDER; D:/lib/NAMES.TXT
+gives each one's full name.
+
+## Building it on the machine
+`SUBMIT TOOLS` in D:/lib builds FOLDERS, MKDIR, RMDIR, CCP and SHELL in D:/lib/tools, byte for byte
+the ones on C:; install one with FCOPY, as `FCOPY D4:MKDIR.COM C1:MKDIR.COM` (D4 is D:/lib/tools,
+C1 is C:/bin). SHELL.SYS itself is one of the system files, made when the emulator is built.
+FCOPY, the copy across folders that PIP cannot do on the hard disk, and the rest are in
+[building on the machine](cpm/BUILD).

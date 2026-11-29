@@ -1,0 +1,38 @@
+# AF-AGENT: an AI agent on the machine's screen
+
+AF-AGENT brings an AI agent onto the HC2000's own screen: the hc2000 agent of af-agent, the AI
+agent program on the PC, in its retro look. You talk to it from the HC2000's keyboard; it can talk
+with the af-agent you started it from and keep notes for it.
+
+It belongs to the HC2000 that af-agent opens with its /hc2000 command: that machine boots CP/M from
+its hard disks with no setup window, has the network on, and carries AF-AGENT.COM in its C:/bin.
+The full workstation does not carry the program; it carries its source.
+
+## Starting it
+```
+AF-AGENT 0     the agent on the HC console, 64 x 24
+AF-AGENT 1     the agent on the X2 VGA, at its mode's size
+AF-AGENT ?     the help
+```
+Without the X2 card, AF-AGENT 1 says so and uses the HC console.
+
+AF-AGENT connects over SSH, through the [X6 network card](dev/X6), to the PC's default connection,
+which af-agent sets up; it starts the card's driver itself when it does not answer. There is nothing
+to install and no password kept: a password is asked, without showing it, only when the connection
+needs one. Without a default connection it says so and returns.
+
+## In a session
+It is [SSH](cpm/SSH) cut down to one connection: the same terminal, the same keys.
+- CS5 to CS8 are the arrows.
+- ^] (SS+I) then 1 to 9 and 0 for F1 to F10, H Home, E End, P Page Up, N Page Down, I Insert,
+X Delete, Q leaves.
+- On the VGA a change of the card's mode is noticed and the agent is told the new size.
+
+## Where the source is
+D:/lib/bios/AFAGENT.ASM, with D:/lib/bios/X6CLIENT.INC and D:/lib/bios/X6START.INC, as SSH has
+them. When the emulator is built,
+its assembler on the PC assembles it for the extended HC2000 into AF-AGENT.COM.
+
+## Building it on the machine
+Not yet: AF-AGENT is not among the programs the machine's build scripts make (see [building on the
+machine](cpm/BUILD)).

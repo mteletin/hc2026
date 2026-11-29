@@ -80,11 +80,15 @@ public sealed partial class ExpansionComputeUnit
         }
         return result;
     }
-    internal byte ReadLocal(ushort port) => port == 0x75fd ? Mailbox.ReadLocalByte() :
+    internal byte ReadLocal(ushort port) => IsMathPort(port) ? ReadMath() : IsWindowPort(port) ? ReadWindow(port) :
+        IsCyclePort(port) ? ReadCycles(port) : port == 0x75fd ? Mailbox.ReadLocalByte() :
         Mailbox.ReadStatus(Lifecycle == ExpansionLifecycle.WaitingMailbox, Lifecycle == ExpansionLifecycle.ServiceIdle);
     internal void WriteLocal(ushort port, byte value)
     {
-        if (port == 0x75fd) Mailbox.WriteLocalByte(value);
+        if (IsMathPort(port)) WriteMath(port, value);
+        else if (IsWindowPort(port)) WriteWindow(port, value);
+        else if (IsCyclePort(port)) WriteCycles(port);
+        else if (port == 0x75fd) Mailbox.WriteLocalByte(value);
         else
         {
             var effect = Mailbox.WriteLocalControl(value);
@@ -119,7 +123,7 @@ public sealed partial class ExpansionComputeUnit
     {
         if (replacement is not null) memory = replacement;
         openBurst = null;
-        core.Reset(); Mailbox.Clear(); requestedMailboxEffect = ExpansionMailboxEffect.None;
+        core.Reset(); Mailbox.Clear(); requestedMailboxEffect = ExpansionMailboxEffect.None; ResetMath(); ResetWindows(); ResetCycles();
         ExecutionEpoch = checked(ExecutionEpoch + 1);
         Lifecycle = savedLifecycle = ExpansionLifecycle.ResetStopped;
         cpuAnchor = 0; masterAnchor = LastMasterTick = tick;

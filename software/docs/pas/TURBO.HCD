@@ -8,7 +8,7 @@ compiler with the house's extensions.
 |---|---|
 | C:/bin/TPC.COM | the compiler |
 | C:/bin/TPE.COM | the editor |
-| C:/prog/TURBO.COM | the 1983 program, menu and editor as they were |
+| C:/prog/TURBO.COM | the 1983 program, menu and all |
 | C:/src/HELLO.PAS | a first program to try |
 
 Both are found from any drive and folder.
@@ -45,7 +45,7 @@ in their own colours.
 | the arrows, ^E ^X ^S ^D | up, down, left, right |
 | ^A, ^F | the line's start, its end |
 | ^R, ^C | a page up, a page down |
-| DELETE, ^G | delete before, delete under the cursor |
+| DELETE, ^G | delete before, under the cursor |
 | ^Y | delete the line |
 | ^W, ^O, ^Q | save, open, quit |
 | ^N, ^L | find, find again |
@@ -67,14 +67,13 @@ parameters, recursion and forward work as ever. Run NAME as always; keep the two
 - On a machine without paged RAM such a program says so and ends.
 
 ## Building them on the machine
-The compiler and the editor are built from their sources with [HCASM](asm/HCASM): on builds that
-carry the source library they are in D:/lib/turbo (TPC.ASM, TPE.ASM, TURBO.ASM and the house's
-extensions).
+The editor and the compiler are built from their sources with [HCASM](asm/HCASM), in D:/lib/turbo.
 ```
 D:
 CD /lib/turbo
 HCASM TPE
-HCASM TPC
 ```
-The 1983 compiler is Borland's: its source is on the house's own build only, never in a public
-release.
+TPE's source is on every build, and SUBMIT BUILD in D:/lib builds it. TPC is built on Borland's
+1983 compiler, so its source and TURBO's are on the house build only, never in a public release;
+there, SUBMIT TURBO in D:/lib/turbo builds TPC, TPE and TURBO. See [building on the
+machine](cpm/BUILD).

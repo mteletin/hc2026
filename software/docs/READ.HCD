@@ -7,11 +7,15 @@ they are written.
 ## Opening a document
 ```
 READ              the index, D:/docs/INDEX.HCD
-READ X2           a document by its name: the folder of the
-                  document you are in, then D:/docs and its folders
+READ X2           a document by its name
 READ DEV/X2       a document in a folder of D:/docs
 READ B:NOTES.HCD  any file, by drive and name
 ```
+READ looks for a document named alone in the folder of the document you are in, then in D:/docs and
+its folders.
+
+In the file manager FM, Enter on a .HCD file opens it in READ, and H opens this documentation's
+index; leaving READ brings FM back where it was.
 
 ## Keys
 | key | does |
@@ -20,12 +24,14 @@ READ B:NOTES.HCD  any file, by drive and name
 | B, ^R | the page before |
 | ^X, ^E | a line down, a line up |
 | < and > | the first page, the last page |
-| T | the contents: ^E and ^X choose a heading, Enter goes there, Esc stays |
+| T | the contents |
 | Tab | picks the next link on the page |
 | Enter | opens the link picked |
 | Esc | back to the document before, where you were |
-| / | asks for a text and goes to the next line that holds it |
+| / | finds a text, from the next line on |
 | Q | leaves READ |
+
+In the contents, ^E and ^X choose a heading, Enter goes there and Esc stays where you were.
 
 The top row shows the document's title and the page; the bottom row shows the keys, or what READ has
 to say.
@@ -41,11 +47,15 @@ parts:
 | 1. (any number) | a numbered item |
 | > and a space | a note |
 | three backquotes | a code block, up to the next such line |
-| a vertical bar | a table row, shown as written |
+| a vertical bar | a table row |
 | --- | a line across the page |
 | a blank line | the end of a paragraph |
 
 Other lines are text: the lines of a paragraph are joined and wrapped to the screen.
+
+A table's first row is its header and its second a row of dashes; READ lines its columns up. A
+table row or a code line wider than the screen is cut at its edge, so keep them within 62 columns,
+the width READ has on the machine's own screen, and put long descriptions in a list instead.
 
 Inside text, two stars around words make them **stand out**, backquotes mark `code`, and a link is
 written as the text in square brackets followed by the document's name in round brackets: [the

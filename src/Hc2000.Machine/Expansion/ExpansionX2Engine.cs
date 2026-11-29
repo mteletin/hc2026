@@ -1,19 +1,36 @@
+using System.Text.Json.Serialization;
 using Hc2000.Machine.Timing;
 using Hc2000.Machine.Video;
 
 namespace Hc2000.Machine.Expansion;
 
-internal enum X2CommandKind { Clear, FillRectangle, CopyRectangle, SetPalette, Present, DrawGlyph, ScrollUp }
+internal enum X2CommandKind { Clear, FillRectangle, CopyRectangle, SetPalette, Present, DrawGlyph, ScrollUp, DrawSpans }
 internal enum X2CommandState { Idle, Pending, Done, Cancelled }
 internal enum X2CommandResult { Accepted, Busy, Invalid, TimeLimit }
 
 internal readonly record struct X2Command(X2CommandKind Kind, int X = 0, int Y = 0, int Width = 0,
     int Height = 0, int SourceX = 0, int SourceY = 0, byte Colour = 0, int PaletteIndex = 0,
     byte Red = 0, byte Green = 0, byte Blue = 0, uint GlyphRows = 0, byte Background = 0);
+// ShowsUla (hc2000-x2-ula-mode): the card's output is the ULA's picture. Written only when set, so the snapshots made before
+// the ULA mode existed read back unchanged and mean what they meant then: the card showed its own surface.
+// ConsoleFont (hc2000-x2-font): the console's FONT choice plus one, 0 for none (each mode's own cell), written only when
+// chosen, so the snapshots made before FONT read back as they were.
+// Console (hc2000-x2-snapshot-modes): the console's cursor, colours, window and cells; null in a snapshot made
+// before it, which restores the console fresh, as it did then.
+// ModeBack and ModeFront (the metadata, hc2000-x2-snapshot-modes): MODE 1 and 2's back and front planes, which are not in
+// the arena (only MODE 0's are, in the RAM asset); null in MODE 0.
 internal sealed record X2EngineState(int Version, X2CommandState State, X2Command Active, uint Tag,
-    long DueTick, long Token, bool PresentPending, ExpansionX2SurfaceState Back, byte[] Front, ExpansionX2SurfaceState Display);
+    long DueTick, long Token, bool PresentPending, ExpansionX2SurfaceState Back, byte[] Front, ExpansionX2SurfaceState Display,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool ShowsUla = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int ConsoleFont = 0,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] X2ConsoleState? Console = null);
 internal sealed record X2EngineMetadata(int Version, X2CommandState State, X2Command Active, uint Tag,
-    long DueTick, long Token, bool PresentPending, uint[] BackPalette, ExpansionX2SurfaceState Display);
+    long DueTick, long Token, bool PresentPending, uint[] BackPalette, ExpansionX2SurfaceState Display,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool ShowsUla = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int ConsoleFont = 0,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] X2ConsoleState? Console = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] byte[]? ModeBack = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] byte[]? ModeFront = null);
 
 /// <summary>
 /// Internal bounded X2 command engine. V1 timing is a deterministic software policy, not a
@@ -35,6 +52,12 @@ internal sealed class ExpansionX2Engine
     private X2Command active;
     private long token;
     private bool presentPending;
+    // The ULA mode (hc2000-x2-ula-mode, the owner 2026-11-28: "direct ULA through X2 (full legacy mode, main Z80 can
+    // draw in the framebuffer always)"): the card's output is the ULA's own picture, the main RAM screen as the ULA reads
+    // it, so there is one screen. The card powers on in it; MODE 0-2 leave it, and so does anything a program sends the
+    // card to draw (a command, an upload, console text), so a program written before the mode existed sees the card it
+    // knew. The surface and the console keep their state underneath.
+    private bool showsUla = true;
 
     public ExpansionX2Engine(DeviceScheduler scheduler, int deviceId, Memory<byte> back, Memory<byte> front,
         Func<X2CommandKind, bool>? canSubmit = null, Action<X2CommandKind>? onCommandCompleted = null)
@@ -57,6 +80,19 @@ internal sealed class ExpansionX2Engine
 
     public ExpansionX2Console Console { get; }
     public int Mode => surface.Mode;
+
+    /// <summary>The mode number of the ULA picture (BDOS 115 and the 0xB2 receipt): 4, so 3 stays the invalid value programs
+    /// probe call 115 with.</summary>
+    public const int UlaMode = 4;
+
+    /// <summary>The card's output is the ULA's picture, not its surface.</summary>
+    public bool ShowsUla => showsUla;
+
+    /// <summary>The mode a program reads: <see cref="UlaMode"/> while the card shows the ULA, else the surface's.</summary>
+    public int ReportedMode => showsUla ? UlaMode : Mode;
+
+    /// <summary>A program drew on the card (a command, an upload, console text): its surface is the output again.</summary>
+    internal void ShowSurface() => showsUla = false;
     public int Width => surface.ActiveWidth;
     public int Height => surface.ActiveHeight;
     public int Bpp => surface.Bpp;
@@ -69,8 +105,14 @@ internal sealed class ExpansionX2Engine
 
     public bool SetMode(int mode)
     {
+        if (mode == UlaMode)
+        {
+            showsUla = true;
+            return true;
+        }
         if (mode is < 0 or > 2) return false;
         if (!surface.SetMode(mode)) return false;
+        showsUla = false;
         if (mode == 0)
         {
             activeFront = front;
@@ -105,7 +147,20 @@ internal sealed class ExpansionX2Engine
         DueTick = due;
         token = scheduled;
         State = X2CommandState.Pending;
+        showsUla = false;
         return X2CommandResult.Accepted;
+    }
+
+    /// <summary>The span engine (hc2000-3d-engine step 9): <paramref name="draw"/> fills the back plane at once (mode 0,
+    /// 320 x 240) and returns its work (or -1: refused, nothing drawn); the card is then busy for that work as for any
+    /// drawing command, and completes it as one.</summary>
+    internal X2CommandResult DrawSpans(Func<Span<byte>, int> draw, uint tag)
+    {
+        if (!IsQuiescent || canSubmit is not null && !canSubmit(X2CommandKind.DrawSpans)) return X2CommandResult.Busy;
+        if (surface.Mode != 0) return X2CommandResult.Invalid;
+        var work = draw(surface.CurrentPixels.Span);
+        if (work < 0) return X2CommandResult.Invalid;
+        return Submit(new X2Command(X2CommandKind.DrawSpans, Width: work), tag);
     }
 
     public bool Cancel()
@@ -117,6 +172,10 @@ internal sealed class ExpansionX2Engine
         return true;
     }
 
+    /// <summary>Called when a Presented frame reaches the screen, at the video boundary that shows it (the row's
+    /// frame-shown source; hc2000-3d-engine, doc spec-hardware).</summary>
+    internal Action? FrameShown { get; set; }
+
     public void VideoBoundary()
     {
         if (!presentPending) return;
@@ -124,6 +183,7 @@ internal sealed class ExpansionX2Engine
         frame.Pixels.CopyTo(activeFront.Span);
         displayed = frame;
         presentPending = false;
+        FrameShown?.Invoke();
     }
 
     public ExpansionX2SurfaceState CaptureBack() => surface.Capture();
@@ -202,7 +262,7 @@ internal sealed class ExpansionX2Engine
             {
                 var rowBits = bitmap[r * 8 / fontH];
                 var lineOffset = (y + r) * stride + (x / 2);
-                for (var pair = 0; pair < 4; pair++)
+                for (var pair = 0; pair < fontW / 2; pair++)
                 {
                     var b0 = (rowBits & (0x80 >> (2 * pair))) != 0;
                     var b1 = (rowBits & (0x80 >> (2 * pair + 1))) != 0;
@@ -263,6 +323,8 @@ internal sealed class ExpansionX2Engine
         }
     }
 
+    // Rows are copied from the far end first when the copy moves down, so an overlapping copy (a line inserted, ESC ^Z)
+    // does not copy a row it has already written (hc2000-v2-vga-card: it smeared the cursor's line down the screen).
     private void CopyFront(int sx, int sy, int dx, int dy, int w, int h)
     {
         var dispPixels = displayed.Pixels;
@@ -272,8 +334,9 @@ internal sealed class ExpansionX2Engine
             if ((sx & 1) == 0 && (dx & 1) == 0 && (w & 1) == 0)
             {
                 var byteW = w / 2;
-                for (var r = 0; r < h; r++)
+                for (var i = 0; i < h; i++)
                 {
+                    var r = dy > sy ? h - 1 - i : i;
                     var srcOff = (sy + r) * stride + (sx / 2);
                     var dstOff = (dy + r) * stride + (dx / 2);
                     activeFront.Span.Slice(srcOff, byteW).CopyTo(activeFront.Span.Slice(dstOff, byteW));
@@ -283,8 +346,9 @@ internal sealed class ExpansionX2Engine
         }
         else
         {
-            for (var r = 0; r < h; r++)
+            for (var i = 0; i < h; i++)
             {
+                var r = dy > sy ? h - 1 - i : i;
                 var srcOff = (sy + r) * Width + sx;
                 var dstOff = (dy + r) * Width + dx;
                 activeFront.Span.Slice(srcOff, w).CopyTo(activeFront.Span.Slice(dstOff, w));
@@ -303,37 +367,61 @@ internal sealed class ExpansionX2Engine
     internal FrameBuffers Buffers { get; } = new();
 
     internal X2EngineState CaptureState() => new(1, State, active, Tag, DueTick, token, presentPending,
-        surface.Capture(), activeFront.ToArray(), CaptureDisplay());
+        surface.Capture(), activeFront.ToArray(), CaptureDisplay(), showsUla, Console.FontChoice + 1, Console.CaptureState());
 
-    // The two live planes belong to the RAM asset. Only palette and the detached displayed frame
-    // need their own metadata; restoring these must not create a second authority for RAM bytes.
+    // MODE 0's two live planes belong to the RAM asset. Only palette and the detached displayed frame need their own
+    // metadata there; restoring these must not create a second authority for RAM bytes. MODE 1 and 2's planes are the
+    // card's own memory, not the arena's, so the metadata carries them (hc2000-x2-snapshot-modes).
     internal X2EngineMetadata CaptureMetadata() => new(1, State, active, Tag, DueTick, token, presentPending,
-        surface.CapturePalette(), CaptureDisplay());
+        surface.CapturePalette(), CaptureDisplay(), showsUla, Console.FontChoice + 1, Console.CaptureState(),
+        Mode == 0 ? null : surface.CurrentPixels.ToArray(), Mode == 0 ? null : activeFront.ToArray());
 
-    internal void ValidateMetadata(X2EngineMetadata state, long now, IReadOnlyList<DeviceEvent> events)
+    // The full state the metadata stands for: MODE 0's planes from the arena (restored with the RAM), MODE 1 and 2's from
+    // the metadata (or blank, for a snapshot that has none). The placeholders are sized by the metadata's mode.
+    private X2EngineState FromMetadata(X2EngineMetadata state, bool arena)
     {
         ArgumentNullException.ThrowIfNull(state);
-        const int pixels = ExpansionX2Surface.Width * ExpansionX2Surface.Height;
-        ValidateState(new(state.Version, state.State, state.Active, state.Tag, state.DueTick, state.Token,
-            state.PresentPending, new(new byte[pixels], state.BackPalette, state.Display.Mode), new byte[pixels], state.Display), now, events);
+        ArgumentNullException.ThrowIfNull(state.Display);
+        var mode = state.Display.Mode;
+        var bytes = ExpansionX2Surface.PlaneBytes(mode);
+        if (mode == 0 ? state.ModeBack is not null || state.ModeFront is not null
+                : state.ModeBack is { } b && b.Length != bytes || state.ModeFront is { } f && f.Length != bytes)
+            throw new ArgumentException("Invalid X2 planes.");
+        var back = mode == 0 ? arena ? surface.Mode0Plane.ToArray() : new byte[bytes] : state.ModeBack ?? new byte[bytes];
+        var shown = mode == 0 ? arena ? front.ToArray() : new byte[bytes] : state.ModeFront ?? new byte[bytes];
+        return new(state.Version, state.State, state.Active, state.Tag, state.DueTick, state.Token, state.PresentPending,
+            new(back, state.BackPalette, mode), shown, state.Display, state.ShowsUla, state.ConsoleFont, state.Console);
     }
+
+    internal void ValidateMetadata(X2EngineMetadata state, long now, IReadOnlyList<DeviceEvent> events) =>
+        ValidateState(FromMetadata(state, arena: false), now, events);
 
     internal void AdoptMetadata(X2EngineMetadata state, long now, IReadOnlyList<DeviceEvent> events)
     {
         ValidateMetadata(state, now, events);
-        var back = surface.Capture();
-        AdoptState(new(state.Version, state.State, state.Active, state.Tag, state.DueTick, state.Token,
-            state.PresentPending, new(back.Pixels, state.BackPalette, state.Display.Mode), front.ToArray(), state.Display), now, events);
+        AdoptState(FromMetadata(state, arena: true), now, events);
+    }
+
+    // Whether a console state fits the console a mode and font lay out: checked on a scratch console, so validating changes
+    // nothing here.
+    private static bool ConsoleFits(X2ConsoleState console, int mode, int font)
+    {
+        var size = ExpansionX2Surface.Width * ExpansionX2Surface.Height;
+        var scratch = new ExpansionX2Engine(new DeviceScheduler(), 0, new byte[size], new byte[size]).Console;
+        scratch.AdoptFontChoice(font);
+        scratch.SetMode(mode);
+        return scratch.Fits(console);
     }
 
     internal void ValidateState(X2EngineState state, long now, IReadOnlyList<DeviceEvent> events)
     {
         ArgumentNullException.ThrowIfNull(state);
         ArgumentNullException.ThrowIfNull(events);
-        if (state.Version != 1 || now < 0 || !Enum.IsDefined(state.State) ||
-            !ExpansionX2Surface.ValidState(state.Back) ||
-            (state.Display.Mode == 0 && state.Front is not { Length: ExpansionX2Surface.Width * ExpansionX2Surface.Height }) ||
-            !ExpansionX2Surface.ValidState(state.Display))
+        if (state.Version != 1 || now < 0 || !Enum.IsDefined(state.State) || state.ConsoleFont is < 0 or > 3 ||
+            !ExpansionX2Surface.ValidState(state.Back) || !ExpansionX2Surface.ValidState(state.Display) ||
+            state.Back.Mode != state.Display.Mode ||
+            state.Front is null || state.Front.Length != ExpansionX2Surface.PlaneBytes(state.Display.Mode) ||
+            state.Console is not null && !ConsoleFits(state.Console, state.Display.Mode, state.ConsoleFont - 1))
             throw new ArgumentException("Invalid X2 state.");
         if (state.PresentPending && (state.State != X2CommandState.Done || state.Active.Kind != X2CommandKind.Present))
             throw new ArgumentException("Invalid X2 present fence.");
@@ -376,7 +464,9 @@ internal sealed class ExpansionX2Engine
             mode2Front ??= new byte[1280 * 1024 / 2];
             activeFront = mode2Front;
         }
+        Console.AdoptFontChoice(state.ConsoleFont - 1);
         Console.SetMode(mode);
+        if (state.Console is not null) Console.AdoptState(state.Console);
         state.Front.CopyTo(activeFront.Span);
         displayed = new((byte[])state.Display.Pixels.Clone(), (uint[])state.Display.Palette.Clone(), state.Display.Mode);
         State = state.State;
@@ -385,6 +475,7 @@ internal sealed class ExpansionX2Engine
         DueTick = state.DueTick;
         token = state.Token;
         presentPending = state.PresentPending;
+        showsUla = state.ShowsUla;
     }
 
     private void Complete(DeviceEvent item)
@@ -416,6 +507,7 @@ internal sealed class ExpansionX2Engine
                     throw new InvalidOperationException("Validated X2 scroll was refused.");
                 break;
             case X2CommandKind.Present: presentPending = true; break;
+            case X2CommandKind.DrawSpans: break;   // drawn when it was taken; this is its time
             default: throw new InvalidOperationException("Unexpected X2 command.");
         }
         token = 0;
@@ -451,6 +543,7 @@ internal sealed class ExpansionX2Engine
                     command.SourceY <= 0 || command.SourceY > command.Height) return false;
                 work = command.Width * command.Height; return true;
             case X2CommandKind.Present: return true;
+            case X2CommandKind.DrawSpans: work = command.Width; return command.Width >= 0;
             default: return false;
         }
     }

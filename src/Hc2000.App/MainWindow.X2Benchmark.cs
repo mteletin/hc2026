@@ -78,7 +78,7 @@ public partial class MainWindow
         session.ReplacingRuntime = true;
         presentation.Stop();
         this.FindControl<VideoSurface>("Screen")!.ClearPresentation();
-        ClearX2Presentation(session);
+        LatestPresentedX2Frame = null;
 
         var old = session.Worker;
         session.KeyboardInput.ReleaseFocus(InputReleaseOrigin.Reset);
@@ -106,8 +106,7 @@ public partial class MainWindow
             draftInFront = false;
             filesInFront = false;
             SetSideRailOpen(false);
-            ArrangeWindowsForX2Benchmark();
-
+    
             var runGeneration = session.RuntimeGeneration + 1;
             var worker = X2BenchmarkRunner.CreateWorker(
                 onPhaseProgress: (phaseNumber, phaseName) =>
@@ -149,10 +148,8 @@ public partial class MainWindow
             adoptedOverlays[session] = false;
             adoptedTurbos[session] = 1;
 
+            // The one screen shows the card's picture as soon as the benchmark draws on it (hc2000-x2-ula-mode).
             AttachRuntime(worker);
-            // Offer and open the X2 VGA window immediately at frame 0 so all 8 phases are visible live.
-            session.Video.Update(null, new VideoFrame(0, 320, 240, new uint[320 * 240]));
-            SyncX2Screen();
             this.FindControl<TextBlock>("StatusLine")!.Text =
                 $"Running X2 VGA benchmark — phase 1/{X2BenchmarkRunner.PhaseNames.Length} ({X2BenchmarkRunner.PhaseNames[0]})…";
             return true;
@@ -169,34 +166,6 @@ public partial class MainWindow
             session.ReplacingRuntime = false;
             RefreshShellView();
         }
-    }
-
-    private void ArrangeWindowsForX2Benchmark()
-    {
-        var current = SelectedX2Screen with { Shown = true };
-        if (Screens?.ScreenFromWindow(this)?.WorkingArea is { Width: > 0 } area)
-        {
-            var scaling = DesktopScaling > 0 ? DesktopScaling : 1.0;
-            var mainPixelWidth = (int)Math.Ceiling((FrameSize?.Width ?? Width) * scaling);
-            var targetMainX = area.X + 16;
-            var targetMainY = Math.Clamp(Position.Y, area.Y + 16, Math.Max(area.Y + 16, area.Bottom - (int)Math.Ceiling(Height * scaling) - 16));
-            Position = new PixelPoint(targetMainX, targetMainY);
-
-            var besideX = targetMainX + mainPixelWidth + 8;
-            var remainingRight = area.Right - besideX - 8;
-            var defaultX2PixelWidth = (int)Math.Ceiling(656 * scaling);
-            if (remainingRight >= defaultX2PixelWidth)
-            {
-                current = current with { X = besideX, Y = targetMainY, Width = 656, Height = 536 };
-            }
-            else if (remainingRight >= (int)Math.Ceiling(336 * scaling))
-            {
-                var fitWidth = Math.Clamp((int)(remainingRight / scaling), 336, 656);
-                var fitHeight = Math.Clamp((int)Math.Round(fitWidth * 240.0 / 320.0) + 56, 296, 536);
-                current = current with { X = besideX, Y = targetMainY, Width = fitWidth, Height = fitHeight };
-            }
-        }
-        StoreX2Screen(workspace.Selected, current);
     }
 
     internal void ShowX2BenchmarkResultsPanel()

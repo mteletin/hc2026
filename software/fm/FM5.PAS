@@ -67,34 +67,41 @@ reset(f2);
 if ioresult=0 then begin close(f2);rename(f2,hs+'$$$.SUB');end;
 end;
 
+procedure batch(line:tip3;d,u:integer);
+{line run in drive d, folder u, through a batch in the folder FM was started
+ from, which comes back to FM where it was: the batch's last record runs first}
+var us:string[4];
+begin
+for i:=0 to 767 do buf[i]:=26;
+subline(0,'FM');
+str(hu,us);subline(1,'USER '+us);
+subline(2,hs);
+subline(3,line);
+str(u,us);subline(4,'USER '+us);
+subline(5,chr(65+d)+':');
+user(hu);
+assign(f1,hs+'$$$.SUB');rewrite(f1);blockwrite(f1,buf,6);close(f1);
+savestate;
+paper((attr0 div 8) and 7);ink(attr0 and 7);highvideo;clrscr;showk;
+writeln(chr(65+d),'>',line);
+bdos(14,hd);mem[4]:=hu*16+hd;halt;
+end;
+
 procedure runcom;
-{the program under the cursor, run through a batch in the folder FM was
- started from, which comes back to FM: the batch's last record runs first}
-var s:tip1;us:string[4];
+{the program under the cursor, run in its folder}
+var s:tip1;
 begin
 s:=copy(fname(cd,idx[cd][cur[cd]]),3,12);s:=copy(s,1,pos('.',s)-1);
 cm:='';
 dialog(4,'Run '+s);
 if editline(2,40,'Parameters: ',cm) then begin
-  for i:=0 to 767 do buf[i]:=26;
-  subline(0,'FM');
-  str(hu,us);subline(1,'USER '+us);
-  subline(2,hs);
-  if cm='' then subline(3,s) else subline(3,s+' '+cm);
-  str(usr[cd],us);subline(4,'USER '+us);
-  subline(5,chr(65+drv[cd])+':');
-  user(hu);
-  assign(f1,hs+'$$$.SUB');rewrite(f1);blockwrite(f1,buf,6);close(f1);
-  savestate;
-  paper((attr0 div 8) and 7);ink(attr0 and 7);highvideo;clrscr;showk;
-  writeln(chr(65+drv[cd]),'>',s,' ',cm);
-  bdos(14,hd);mem[4]:=hu*16+hd;halt;
+  if cm='' then batch(s,drv[cd],usr[cd]) else batch(s+' '+cm,drv[cd],usr[cd]);
 end else drawall;
 end;
 
 procedure openent;
 {Enter: a folder opens, '..' goes up (onto the folder left), a .COM runs,
- any other file is shown}
+ a document opens in READ, any other file is shown}
 var n,u,g:integer;
 begin
 if cnt[cd]>0 then begin
@@ -107,7 +114,11 @@ if cnt[cd]>0 then begin
     drawpanel(cd);status;
   end else begin
     o:=fname(cd,n);
-    if copy(o,length(o)-3,4)='.COM' then runcom else view;
+    {a .COM runs; a document (.HCD) opens in READ (hc2000-doc-reader); any other file is shown}
+    cm:=copy(o,length(o)-3,4);
+    if cm='.COM' then runcom
+    else if cm='.HCD' then batch('READ '+copy(o,3,12),drv[cd],usr[cd])
+    else view;
   end;
 end;
 end;
@@ -203,6 +214,8 @@ repeat
   if c='D' then choosedrive;
   if c='A' then markall;
   if c='Q' then quit:=true;
+  {the documentation, in READ: its index}
+  if (c='H')or(c='?') then batch('READ',hd,hu);
 until quit;
 leave;
 {FM leaves you in the folder its panel shows, unless a batch goes on}

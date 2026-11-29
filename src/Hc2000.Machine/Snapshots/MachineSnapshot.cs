@@ -117,7 +117,7 @@ public sealed class MachineSnapshot(
         _ = CaptureAdmission(wavPolicy, DefaultLimits());
     }
 
-    private (CpuLogicalState Cpu, JsonElement? Expansion, JsonElement? X5, JsonElement? X2, JsonElement? X3, JsonElement? X4) CaptureAdmission(HcsWavPolicy? wavPolicy, HcsLimits limits)
+    private (CpuLogicalState Cpu, JsonElement? Expansion, JsonElement? X5, (JsonElement Element, byte[]? Blob)? X2, JsonElement? X3, JsonElement? X4) CaptureAdmission(HcsWavPolicy? wavPolicy, HcsLimits limits)
     {
         if (MachineSchema.HasHdd(profile) != (hdd is not null)) Fail(HcsError.StateUnsupported, "HDD composition");
         hdd?.ValidateLogicalSnapshot();
@@ -156,7 +156,7 @@ public sealed class MachineSnapshot(
         return (logical, encodedState, null, x2, x3, x4);
     }
 
-    private JsonElement? CaptureX2()
+    private (JsonElement Element, byte[]? Blob)? CaptureX2()
     {
         if (expansion?.X2 is not { } card) return null;
         if (!ExpansionSchema.X5(profile) || expansion.X0 is null)
@@ -165,7 +165,8 @@ public sealed class MachineSnapshot(
         {
             var state = card.CaptureMetadata();
             card.ValidateMetadata(state, CapturePlatform(expansion.X0), scheduler.Now, scheduler.PendingEvents);
-            return ExpansionX2Schema.ValidateCaptured(state);
+            ExpansionX2Schema.ValidateCaptured(state);
+            return ExpansionX2Schema.Capture(state);
         }
         catch (Exception error) when (error is ArgumentException or InvalidOperationException)
         {
@@ -328,6 +329,9 @@ public sealed class MachineSnapshot(
             foreach (var source in cassette.SourceAssets)
                 Asset(source.Id, "buffer", TapeNativeCodec.FormatName(source.Format) + "1", "original tape input", source.Bytes.ToArray());
         }
+        // The X2 card's console cells and its MODE 1-2 planes (hc2000-x2-snapshot-modes); the id sorts last.
+        if (x2State?.Blob is { } x2Blob)
+            Asset(ExpansionX2Schema.AssetId, "buffer", "raw1", "the X2 card's console cells and MODE 1-2 planes", x2Blob);
 
         var stores = new JsonArray
         {
@@ -348,8 +352,8 @@ public sealed class MachineSnapshot(
             Component(ExpansionSchema.ComponentId, JsonNode.Parse(expansionElement.GetRawText())!.AsObject());
         if (x0Element is { } x0e)
             Component(ExpansionX0Schema.ComponentId, JsonNode.Parse(x0e.GetRawText())!.AsObject());
-        if (x2State is { } x2Element)
-            Component(ExpansionX2Schema.ComponentId, JsonNode.Parse(x2Element.GetRawText())!.AsObject());
+        if (x2State is { } x2Captured)
+            Component(ExpansionX2Schema.ComponentId, JsonNode.Parse(x2Captured.Element.GetRawText())!.AsObject());
         if (x3State is { } x3Element)
             Component(ExpansionX3Schema.ComponentId, JsonNode.Parse(x3Element.GetRawText())!.AsObject());
         if (x4State is { } x4Element)
@@ -631,7 +635,9 @@ public sealed class MachineSnapshot(
         var hasX2 = components.TryGetValue(ExpansionX2Schema.ComponentId, out var x2ComponentState);
         if (hasX2 != (expansion?.X2 is not null) || hasX2 && (x0Element is null || expansion?.X0 is null))
             Fail(HcsError.StateInconsistent, "expansion-x2 composition");
-        var x2State = hasX2 ? ExpansionX2Schema.Read(x2ComponentState) : null;
+        if (!hasX2 && m.GetProperty("assets").EnumerateArray().Any(a => Text(a, "id") == ExpansionX2Schema.AssetId))
+            Fail(HcsError.StateInconsistent, "expansion-x2 composition");
+        var x2State = hasX2 ? ExpansionX2Schema.Read(x2ComponentState, AssetBlob(m, doc, ExpansionX2Schema.AssetId)) : null;
         var hasX3 = components.TryGetValue(ExpansionX3Schema.ComponentId, out var x3ComponentState);
         if (hasX3 != (expansion?.X3 is not null) || hasX3 && (x0Element is null || expansion?.X0 is null || x5State is null))
             Fail(HcsError.StateInconsistent, "expansion-x3 composition");

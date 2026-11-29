@@ -136,6 +136,9 @@ public sealed partial class ExpansionMailbox
         Array.Clear(staging);
     }
 
+    /// <summary>Whether a frame is one SEND INBOX takes (the length, a nonzero id, zero after the payload).</summary>
+    internal static bool IsValidFrame(ReadOnlySpan<byte> frame) => ValidFrame(frame);
+
     private static bool ValidFrame(ReadOnlySpan<byte> frame)
     {
         if (frame.Length != FrameBytes || frame[0] > PayloadBytes ||

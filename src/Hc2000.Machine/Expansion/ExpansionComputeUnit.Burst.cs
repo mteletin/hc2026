@@ -6,24 +6,24 @@ namespace Hc2000.Machine.Expansion;
 /// <summary>
 /// Compute-unit bursts (hc2000-fast-emulation, doc design): a Running unit at an instruction boundary runs whole
 /// instructions on the plain core over its own pages, unscheduled, and stops before the first instruction that would
-/// touch a port or HALT, or that could end at or after the horizon. Its intermediate effects are private (the driver
+/// touch a port other than its own (the math port and the window ports, which only the unit sees, run in the burst:
+/// hc2000-3d-engine, doc frame-rate) or HALT, or that could end at or after the horizon. Its intermediate effects are private (the driver
 /// lets only a unit with no lent or exchanged page burst), so the frontier model's result is unchanged; the one way
 /// the outside reaches into a burst, a controller operation on the unit at a time the burst has run past, rolls the
 /// burst back (<see cref="RollbackBurst"/>) for the driver to replay on the frontier path.
 /// </summary>
 public sealed partial class ExpansionComputeUnit
 {
-    /// <summary>The longest instruction is 23 T-states; each DD/FD prefix before it adds 4.</summary>
-    private const int LongestInstruction = 23, PrefixTStates = 4, MaxPrefixes = 8;
-    /// <summary>A burst stops once it has logged this many writes (the undo log's size bound).</summary>
-    internal const int UndoLimit = 1 << 18;
 
     private sealed class OpenBurst
     {
         public required FrontierState Start;
         public required long LastMasterTick, ClockRemainder, CommittedTStates;
+        /// <summary>The unit's own ports' state when the burst began (its math registers, its windows).</summary>
+        public required ExpansionMathState? Math;
+        public required ExpansionWindowState? Windows;
+        public required ExpansionCycleState? Cycles;
         public long EndTick;
-        public readonly List<int> Undo = [];
     }
 
     private OpenBurst? openBurst;
@@ -44,6 +44,23 @@ public sealed partial class ExpansionComputeUnit
 
     private long TickAt(long tStates) =>
         checked(masterAnchor + (checked((tStates - cpuAnchor) * clockNumerator) + clockDenominator - 1) / clockDenominator);
+
+    /// <summary>The smallest T-state count whose <see cref="TickAt"/> reaches <paramref name="tick"/>: solved from the
+    /// clock's rate, then checked against TickAt itself. Far horizons (past any burst) answer long.MaxValue / 4.</summary>
+    private long FirstTStatesReaching(long tick)
+    {
+        // ceil(x * num / den) >= k  <=>  x * num > (k - 1) * den  <=>  x >= floor((k - 1) * den / num) + 1
+        var k = (Int128)tick - masterAnchor;
+        var m = (k - 1) * clockDenominator;
+        var x = (m >= 0 ? m / clockNumerator : -((-m + clockNumerator - 1) / clockNumerator)) + 1;
+        var t = x + cpuAnchor;
+        const long Far = long.MaxValue / 4;
+        if (t >= Far) return Far;
+        var at = (long)t;
+        while (TickAt(at - 1) >= tick) at--;
+        while (TickAt(at) < tick) at++;
+        return at;
+    }
 
     /// <summary>Runs a burst whose every instruction ends before <paramref name="horizonTick"/>; returns the
     /// instructions it ran (0: nothing changed). The bookkeeping after it is what CommitFrontier would have left.</summary>
@@ -67,10 +84,13 @@ public sealed partial class ExpansionComputeUnit
         preparing = new OpenBurst
         {
             Start = core.CaptureFrontier(), LastMasterTick = LastMasterTick, ClockRemainder = clockRemainder, CommittedTStates = CommittedTStates,
+            Math = CaptureMath(), Windows = CaptureWindows(), Cycles = CaptureCycles(),
         };
         preparedTStates = core.TStates;
         preparedCount = 0;
-        bus.Begin(memory, preparing.Undo);
+        bus.Begin(memory, this);
+        if (windowed) WindowBases(bus.Bases, bus.Writable);   // the level store's pages, read-only (ExpansionComputeUnit.Store)
+        core.AttachPages(bus.Pages);   // the core reads and writes the pages directly, first writes logged for a rollback
         return true;
     }
 
@@ -78,17 +98,12 @@ public sealed partial class ExpansionComputeUnit
     /// units' bursts may run side by side on host threads.</summary>
     internal void ExecuteBurst(long horizonTick, int maxInstructions)
     {
-        var burst = preparing ?? throw new InvalidOperationException("Prepare the burst first.");
-        var count = 0;
-        while (count < maxInstructions && burst.Undo.Count < UndoLimit)
-        {
-            var prefixes = NextVisible(core.R.PC);
-            if (prefixes < 0) break;
-            if (TickAt(core.TStates + LongestInstruction + PrefixTStates * prefixes) >= horizonTick) break;
-            core.Step();
-            count++;
-        }
-        preparedCount = count;
+        _ = preparing ?? throw new InvalidOperationException("Prepare the burst first.");
+        // An instruction may run when it ends before the horizon whatever it is: TickAt(T + its longest) < horizon, that
+        // is T + its longest < the first T-state count whose tick reaches the horizon (TickAt only grows with T).
+        // The core runs them over the attached pages itself (Z80.RunPaged): it stops before a port access but the unit's
+        // own (IN r,(C) / OUT (C),r on OwnPort), HALT, or an instruction that could reach the horizon.
+        preparedCount = core.RunPaged(FirstTStatesReaching(horizonTick), maxInstructions, OwnPort);
     }
 
     /// <summary>Owner thread: closes the page path and, when the burst ran, leaves the bookkeeping CommitFrontier would
@@ -97,6 +112,7 @@ public sealed partial class ExpansionComputeUnit
     {
         var burst = preparing ?? throw new InvalidOperationException("Prepare the burst first.");
         preparing = null;
+        core.AttachPages(null);
         bus.End();
         if (preparedCount == 0) return 0;
         CommittedTStates = checked(CommittedTStates + (core.TStates - preparedTStates));
@@ -112,55 +128,58 @@ public sealed partial class ExpansionComputeUnit
     internal void RollbackBurst()
     {
         if (openBurst is not { } burst) return;
-        for (var i = burst.Undo.Count - 1; i >= 0; i--) memory.Write((ushort)(burst.Undo[i] >> 8), (byte)burst.Undo[i]);
+        // Each address the burst wrote, once, with the byte it held before (the log lives until the next burst opens).
+        foreach (var entry in bus.Pages.Undo) memory.Write((ushort)(entry >> 8), (byte)entry);
         core.RestoreFrontier(burst.Start);
         LastMasterTick = burst.LastMasterTick; clockRemainder = burst.ClockRemainder; CommittedTStates = burst.CommittedTStates;
+        AdoptMath(burst.Math);
+        AdoptWindows(burst.Windows);
+        AdoptCycles(burst.Cycles);
         openBurst = null;
     }
 
-    /// <summary>-1 when the instruction at <paramref name="pc"/> must not run in a burst (a port access, HALT, or a
-    /// longer prefix chain than any program needs); otherwise the count of its DD/FD prefixes. Reads through the open
-    /// burst's bus (the unit's own pages).</summary>
-    private int NextVisible(ushort pc)
-    {
-        var prefixes = 0;
-        var op = bus.Read(pc);
-        while (op is 0xDD or 0xFD)
-        {
-            if (++prefixes > MaxPrefixes) return -1;
-            pc = unchecked((ushort)(pc + 1));
-            op = bus.Read(pc);
-        }
-        if (op is 0x76 or 0xDB or 0xD3) return -1;
-        if (op == 0xED)
-        {
-            var e = bus.Read(unchecked((ushort)(pc + 1)));
-            if (e is >= 0x40 and <= 0x7F && (e & 7) <= 1) return -1;              // IN r,(C) / OUT (C),r
-            if (e is 0xA2 or 0xA3 or 0xAA or 0xAB or 0xB2 or 0xB3 or 0xBA or 0xBB) return -1; // block I/O
-        }
-        return prefixes;
-    }
+    private static readonly Func<ushort, bool> OwnPort = IsUnitPort;
 
-    /// <summary>The unit core's bus: closed (every access is the machine owner's, through the frontier) except during
-    /// a burst, when it reads and writes the unit's own pages and logs each write's old byte.</summary>
-    private sealed class UnitBus : IBus
+    /// <summary>A unit has no contended cycles (<see cref="IUncontendedBus"/>: the core skips Contend); during a burst
+    /// its memory is <see cref="Pages"/>, which the core reads and writes directly (Z80.AttachPages).</summary>
+    private sealed class UnitBus : IUncontendedBus
     {
-        private byte[]? ram;
-        private int[] bases = new int[4];
-        private List<int>? undo;
-        public void Begin(ExpansionMemoryLease memory, List<int> log) { (ram, bases) = memory.Direct(); undo = log; }
-        public void End() { ram = null; undo = null; }
-        public byte Read(ushort addr) => ram is { } r ? r[bases[addr >> 14] + (addr & 0x3fff)] : throw Forbidden();
+        private bool open;
+        private ExpansionComputeUnit? unit;
+        /// <summary>The burst's view of the unit's memory: the four slots' bases and the log of first writes.</summary>
+        public readonly PagedMemory Pages = new();
+        /// <summary>Each slot's physical base and whether it takes writes (a slot showing a level-store page does not).</summary>
+        public int[] Bases => Pages.Bases;
+        public bool[] Writable => Pages.Writable;
+        /// <summary>The unit's own pages' bases, for a slot whose window goes back to its own page in the burst.</summary>
+        public readonly int[] OwnBases = new int[4];
+        public bool Open => open;
+        public void Begin(ExpansionMemoryLease memory, ExpansionComputeUnit owner)
+        {
+            var (ram, bases) = memory.Direct();
+            Pages.Ram = ram;
+            bases.CopyTo(Pages.Bases, 0);
+            bases.CopyTo(OwnBases, 0);
+            Pages.Writable.AsSpan().Fill(true);
+            Pages.Clear();
+            unit = owner; open = true;
+        }
+        public void End() { open = false; unit = null; }
+        public byte Read(ushort addr) => open ? Pages.Read(addr) : throw Forbidden();
         public void Write(ushort addr, byte value)
         {
-            if (ram is not { } r) throw Forbidden();
-            var at = bases[addr >> 14] + (addr & 0x3fff);
-            undo!.Add((addr << 8) | r[at]);
-            r[at] = value;
+            if (!open) throw Forbidden();
+            Pages.Write(addr, value);
         }
-        public byte In(ushort port) => throw Forbidden();
-        public void Out(ushort port, byte value) => throw Forbidden();
-        public void Contend(ushort addr, int tstates) { if (ram is null) throw Forbidden(); }
+        // the unit's own ports (Z80.RunPaged lets no other port into a burst)
+        public byte In(ushort port) => open && unit is not null && IsUnitPort(port) ? unit.ReadLocal(port) : throw Forbidden();
+        public void Out(ushort port, byte value)
+        {
+            if (!open || unit is null || !IsUnitPort(port)) throw Forbidden();
+            unit.WriteLocal(port, value);
+            if (IsWindowPort(port)) unit.BurstWindowBases();
+        }
+        public void Contend(ushort addr, int tstates) { if (!open) throw Forbidden(); }
         public byte IntVector() => throw Forbidden();
         private static InvalidOperationException Forbidden() => new("Compute effects belong to the machine owner.");
     }

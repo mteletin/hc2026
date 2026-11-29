@@ -1,0 +1,73 @@
+# FM: the file manager
+
+FM shows two panels side by side, each a drive and a folder, and copies, moves, renames, erases,
+views and runs files between them. Type FM anywhere: it is C:/bin/FM.COM. It is made for the
+extended HC2000 as it is: every drive and its named folders, up to 1,024 files a panel, the
+console's own size (80 x 30 on the VGA, 64 x 24 on the HC's screen, 40 x 30 too), the PC keyboard's
+arrows and Esc, and paged RAM for big copies. On a machine without paged RAM it says so and stops;
+FM2 runs there (below).
+
+## The screen
+Each panel's frame carries its drive and folder at the top, the current panel's highlighted, and
+the number of files and of marked files at the bottom; a + after the number says the folder holds
+more files than a panel shows. Inside, .. comes first (the folder above), then the folders, each
+with a / after its name, then the files, all by name. The row under the panels shows the entry under
+the cursor: a file's size in kilobytes, read-only and system when it is; a folder's whole name. The
+bottom row lists the keys.
+
+## Keys
+| key | does |
+|---|---|
+| the arrows, ^E ^X ^S ^D | move the cursor |
+| ^R, ^C | a page back, a page on |
+| Tab | the other panel |
+| Enter | opens what is under the cursor |
+| Space | marks a file, or unmarks it |
+| A | marks every file, or unmarks them |
+| C, M | copies, moves to the other panel |
+| R | renames the file under the cursor |
+| E, Delete | erases |
+| V | views a text file |
+| D | chooses the panel's drive |
+| H or ? | the documentation, in READ |
+| Q | leaves FM |
+
+C, M and E work on the marked files, or on the file under the cursor when none is marked. Each asks
+first; a file that is there already asks whether to replace it (Y, N, or A for all), and a read-only
+file asks before it is erased. Copies keep a file's read-only, system and archived flags. A name CP/M
+cannot open (small letters or a space in it) is left out, and FM says how many it left.
+
+## Enter
+- On a folder, it opens it; on .., it goes up, the cursor on the folder you left.
+- On a .COM, it asks for parameters and runs the program in its folder; when the program ends, FM
+comes back where it was.
+- On a .HCD, it opens the document in [READ](READ); leaving READ brings FM back.
+- On any other file, it shows it as V does: wrapped at the screen's width, Down, Enter or Space for
+more, Up to go back, Esc to return.
+
+FM runs a program by writing a batch, $$$.SUB, in the folder it was started from: the program's
+drive and folder, the command, then FM again. It keeps its panels in FM5.TMP until it is back.
+
+Q leaves you in the drive and folder the current panel shows.
+
+## The earlier file managers
+C:/prog/fm holds FM2, the file manager of 1998 as the house taught it every drive and folder name,
+and FMMAIN, the 1998 menu shell, whose menu opens FM. FM2 runs on any HC2000, paged RAM or not.
+
+## Where the source is
+| file | what it is |
+|---|---|
+| C:/prog/fm/FM5.PAS | the main program |
+| C:/prog/fm/FM5A.PAS | drives, folders, paged RAM, panels |
+| C:/prog/fm/FM5B.PAS | the screen, dialogs, files |
+| C:/prog/fm/FM2.PAS | FM2, with FM2A.PAS and FM2B.PAS |
+| C:/prog/fm/FMMAIN.PAS | FMMAIN |
+
+FM is written in Turbo Pascal 1.0's language with a few lines of inline Z80. It is compiled on an
+emulated HC2000 with TURBO.COM, the 1983 compiler: FM5.PAS as the main file, compiled to a .COM file,
+which ships as C:/bin/FM.COM. FM2.COM and FMMAIN.COM in C:/prog/fm are made the same way, and the
+emulator's tests check that each shipped program is exactly what TURBO.COM builds from its sources.
+
+## Building it on the machine
+Not yet: FM is made when the emulator is built, not by the machine's build scripts (see [building on
+the machine](cpm/BUILD)).

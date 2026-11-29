@@ -1,8 +1,8 @@
 {READ: the document reader of the extended HC2000 (hc2000-doc-reader). It
  shows a document (.HCD: headings, paragraphs, lists, notes, code, tables
  and links, the format in D:/docs/READ.HCD) page by page, laid out for the
- console it runs on: the X2 VGA console's 40 x 30, 80 x 30 or 160 x 64, or
- the ROM console's 64 x 24. READ alone opens D:/docs/INDEX.HCD; READ NAME,
+ console it runs on: the X2 VGA console at the size its MODE and FONT make,
+ up to 320 x 128 (the text at most 222 wide), or the ROM console's 64 x 24. READ alone opens D:/docs/INDEX.HCD; READ NAME,
  READ FOLDER/NAME or READ D:FILE.HCD opens that document. Built as READ.COM
  in C:/bin. Parts: READA.PAS and this main program (the house Turbo Pascal).}
 {$C-}

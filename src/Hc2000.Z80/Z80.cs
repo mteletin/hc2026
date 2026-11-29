@@ -10,6 +10,8 @@ public sealed partial class Z80
     private IBus bus;
     private IM1FetchBus? m1Bus;
     private byte[]? fastMemory;
+    // A host's direct page view (AttachPages): reads and writes go to it instead of the bus.
+    private PagedMemory? pagedMemory;
     private readonly FastTimer fastTimer;
     private bool fastNoContend;
     private bool nmiPending;
@@ -30,6 +32,15 @@ public sealed partial class Z80
         fastNoContend = arrayBus is { Contends: false } || bus is IUncontendedBus;
         fastTimer = new FastTimer();
         Reset();
+    }
+
+    /// <summary>Points the core's memory reads and writes at <paramref name="pages"/> (null: back to the bus), at an
+    /// instruction boundary. Ports, contention and interrupts stay on the bus. For a bus that only stands for such pages
+    /// (the expansion's compute-unit bursts), this takes the interface call out of every access.</summary>
+    public void AttachPages(PagedMemory? pages)
+    {
+        if (frontierActive) throw new InvalidOperationException("A partial frontier instruction keeps its bus.");
+        pagedMemory = pages;
     }
 
     /// <summary>Latch an NMI edge until an instruction boundary.</summary>
@@ -75,7 +86,7 @@ public sealed partial class Z80
         var memory = fastMemory;
         var opcode = m1Bus is not null && !Halted
             ? m1Bus.FetchM1(R.PC, instructionStart: true, TStates)
-            : memory is not null ? memory[R.PC] : bus.Read(R.PC);
+            : memory is not null ? memory[R.PC] : pagedMemory is { } pages ? pages.Read(R.PC) : bus.Read(R.PC);
         R.R = (byte)((R.R & 0x80) | ((R.R + 1) & 0x7f));
         if (!Halted) R.PC = unchecked((ushort)(R.PC + 1));
         if (Halted)

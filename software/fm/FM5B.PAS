@@ -54,8 +54,8 @@ var s:tip3;narrow:boolean;
 begin
 narrow:=false;
 paper(0);ink(6);at(1,sh);
-if sw>=80 then s:='C Copy  M Move  R Rename  E Erase  V View  D Drive  Space Mark  A All  Q Quit'
-else if sw>=60 then s:='C Copy M Move R Ren E Erase V View D Drive A All Q Quit'
+if sw>=80 then s:='C Copy M Move R Rename E Erase V View D Drive Space Mark A All H Help Q Quit'
+else if sw>=60 then s:='C Copy M Move R Ren E Erase V View D Drive A All H Help Q Quit'
 else begin
   {40 columns: each command's word, its key the first letter, in yellow}
   s:='Copy Move Ren Erase View Drv All Quit';
@@ -235,11 +235,11 @@ end;
 procedure cop(s1:tip1;su:integer;s2:tip1;du:integer;var ok:boolean);
 {copy s1 in folder su to s2 in folder du, its flags kept. With paged RAM the
  whole file is read into it and then written, 4 MB at a time (FM2's way);
- without, 4 KB at a time through buf.}
+ without, 2 KB at a time through buf.}
 var k,j,n,cap,fl:integer;b:boolean;
 begin
 ok:=true;b:=true;
-if pgd then cap:=32000 else cap:=32;
+if pgd then cap:=32000 else cap:=16;
 fl:=flagsof(s1,su);
 if flagsof(s2,du)>=0 then setflags(s2,du,0);
 user(su);assign(f1,s1);
@@ -251,7 +251,7 @@ else begin
   while ok and not(eof(f1)) do begin
     k:=0;user(su);
     while ok and not(eof(f1))and(k<cap)do begin
-      j:=0;while not(eof(f1))and(j<32)do begin blockread(f1,buf[j*128],1);j:=j+1;end;
+      j:=0;while not(eof(f1))and(j<16)do begin blockread(f1,buf[j*128],1);j:=j+1;end;
       if ioresult<>0 then ok:=false;
       if pgd then pmove(k,j,true);
       k:=k+j;end;
@@ -259,7 +259,7 @@ else begin
     if ok and b then begin rewrite(f2);b:=false;if ioresult<>0 then ok:=false;end;
     if ok then
       if pgd then begin j:=0;while ok and(j<k) do begin
-        n:=k-j;if n>32 then n:=32;
+        n:=k-j;if n>16 then n:=16;
         pmove(j,n,false);blockwrite(f2,buf,n);if ioresult<>0 then ok:=false;j:=j+n;end;end
       else begin blockwrite(f2,buf,k);if ioresult<>0 then ok:=false;end;
   end;

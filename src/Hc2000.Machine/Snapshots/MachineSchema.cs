@@ -141,7 +141,8 @@ public sealed partial class MachineSchema(MachineProfile profile, HcsWavPolicy? 
             }
             if (id == ExpansionX2Schema.ComponentId)
             {
-                _ = ExpansionX2Schema.Read(s);
+                // The console's cells and MODE 1-2's planes are in the card's buffer asset, read at load.
+                ExpansionX2Schema.CheckShape(s);
                 continue;
             }
             if (id == ExpansionX3Schema.ComponentId)

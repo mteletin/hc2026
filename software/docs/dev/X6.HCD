@@ -1,0 +1,130 @@
+# The X6 network card
+
+X6 lets CP/M programs reach the network: TCP connections, TLS connections and SSH sessions to any
+host the PC can reach. The PC does the networking and all the cryptography; CP/M only ever sees plain
+bytes, never a socket, a key or an encrypted byte. The programs that use it are [SSH](cpm/SSH), CURL
+and NETECHO.
+
+## The gateway
+Nothing leaves the machine unless its network gateway is on; on the full workstation it is on. The
+App's status bar shows it (Network gateway ON, or OFF and a click switches it on), and the Network,
+X6 gateway panel switches it, closes the open connections and keeps the default SSH connection.
+Switched off, it refuses every new connection and closes the open ones. Connections only go out:
+nothing on the machine listens. Every connection is written in the gateway's log, which the panel
+shows.
+
+## How a program reaches the card
+The card does not belong to the main Z80. It belongs to driver unit 18, one of the X5's two driver
+Z80s, which runs the X6 driver. NETX6 (in C:/sbin) loads the driver into unit 18, hands it the card
+and starts it; SSH and CURL do the same themselves when the driver does not answer.
+
+A program sends the driver a request frame through the X5's mailbox and gets a reply frame back. The
+include file X6CLIENT.INC does it for any CP/M program:
+- `x6_call`: HL points at the request frame and D holds its length, 4 to 64. It returns A = 0 when
+the reply frame is at `x6_reply`, FEh when the driver could not be reached and FFh for a wrong length.
+- `x6_machine`: A = 0 on an extended HC2000 with the X5; 1, 2 or 3 on anything else.
+
+A request frame is 1 (the version), the operation, the payload's length and the session, then the
+payload. A reply is 1, the operation, the result and the payload's length, then the payload. A frame
+is at most 64 bytes, so a payload is at most 60. There is one session, number 1; HELLO and DEFAULT
+use 0. Every request is answered at once: slow work, a connect or a handshake, goes on in the PC
+while the program asks STATUS.
+
+## The operations
+- 00h HELLO: the card answers with version 1, the sessions it has, the largest payload, and 1 when
+the gateway is on, 0 when off.
+- 01h DEFAULT: the App's default SSH connection: 1 when there is one (else 0), then 0 for a password
+login or 1 for a key, then user@host:port as text.
+- 10h PARAM: sets one field of the session (below).
+- 11h OPEN: starts connecting with the session's fields; then ask STATUS.
+- 12h STATUS: the session's state, the bytes waiting (two bytes, low first), then why, as text.
+- 13h SEND: bytes to the host. The reply says how many were taken: all of them, or none.
+- 14h RECV: the payload's one byte says how many bytes the program wants at most; the reply carries
+up to that many.
+- 15h RESIZE: the terminal's columns and rows, for an SSH session.
+- 16h CLOSE: closes the session and frees it.
+- 17h USE DEFAULT: puts the default SSH connection into the session's fields, as PARAM would.
+- 18h SHARE: the drives an SSH session shares: the stage, the port, then the drives or why not.
+
+PARAM's payload is a field number and its bytes. Text fields add to what is there, so a long host
+name can take several frames.
+
+| field | holds |
+|---|---|
+| 0 | nothing: it clears every field |
+| 1 | the host (text) |
+| 2 | the port, two bytes, low first |
+| 3 | the kind: 0 TCP, 1 SSH, 2 TLS |
+| 4 | the user (SSH, text) |
+| 5 | the password (SSH, text) |
+| 6 | the key's name (SSH, text) |
+| 7 | the terminal's columns |
+| 8 | the terminal's rows |
+| 9 | the shared drives (SSH, text: B:RW,A:RO) |
+
+A key's name is the PC's name for an SSH private key: the machine never holds the key itself.
+
+| state | the session is | result | means |
+|---|---|---|---|
+| 0 | free | 0 | done |
+| 1 | connecting | 1 | a wrong frame or field |
+| 2 | open | 2 | busy: ask again |
+| 3 | closed by the host | 3 | the emulator has no network |
+| 4 | failed | 4 | the gateway is off |
+| 5 | closed | 5 | no such open session |
+| | | 6 | no free session |
+| | | 7 | an unknown operation |
+
+An open SSH session's STATUS text names the host key it trusted (open SHA256:...), a TLS one its
+protocol and the certificate's subject.
+
+## The ports
+The card's three ports belong to the driver unit. Only the driver reads and writes them. Before
+NETX6 gives the card to the driver, the main Z80 reads 10h at 7C9Dh, which says the card is there;
+afterwards it reads FFh at all three.
+- 7C9Dh, the command port. A write of 1 opens a frame, 2 sends it, 3 drops it and 4 reads the reply
+again from its start. A read gives 10h, plus bit 1 while a frame is open, bit 2 when the last frame
+was refused and bit 3 while reply bytes are left.
+- 7D9Dh, the data port: a write is the frame's next byte, a read the reply's next byte.
+- 7E9Dh, the event port, read only: bits 0-6 the reply bytes left, bit 7 a session has news.
+
+## The programs
+```
+NETX6                    starts the driver
+NETECHO HOST PORT TEXT   sends TEXT to an echo server
+CURL URL [D:NAME.EXT] [/O] [/T]
+CURL /I [D:NAME.EXT] [/O] [/T]
+```
+NETX6 is in C:/sbin; NETECHO, CURL and SSH are in C:/bin. NETECHO shows what the server sent back.
+
+CURL fetches a file over HTTP or HTTPS and writes it to disk; without a name, it takes the name from
+the URL. /O writes over a file of that name: the old one is moved aside and removed once the new one
+is whole. /T ends a text file with ^Z. The CCP makes the command line upper case, so /I asks for the
+URL instead, its letters as typed.
+
+## Where the sources are
+In D:/lib/bios (D:/lib/NAMES.TXT gives each file's full name):
+
+| file | what it is |
+|---|---|
+| D:/lib/bios/X6DRIVER.ASM | the driver on unit 18 |
+| D:/lib/bios/X6INIT.ASM | NETX6 |
+| D:/lib/bios/X6START.INC | the start, for SSH and CURL |
+| D:/lib/bios/X6CLIENT.INC | x6_call and x6_machine |
+| D:/lib/bios/NETECHO.ASM | NETECHO |
+| D:/lib/bios/NETRATE.ASM | NETRATE, a speed test |
+| D:/lib/bios/CURL.ASM | CURL |
+| D:/lib/bios/SSH.ASM | SSH |
+
+CURL's other files are D:/lib/bios/CURLARGS.INC, D:/lib/bios/CURLURL.INC, D:/lib/bios/CURLNET.INC,
+D:/lib/bios/CURLHTTP.INC, D:/lib/bios/CURLREDI.INC and D:/lib/bios/CURLDISK.INC. NETRATE HOST PORT R
+COUNT receives COUNT bytes and S sends them; it is a source only, not a program on C:.
+
+## Building it on the machine
+In D:/lib/bios, `HCASM X6INIT` builds X6INIT.COM, which is NETX6 with the driver inside it;
+`HCASM SSH`, `HCASM CURL` and `HCASM NETECHO` build the programs, and `SUBMIT BIOS` in D:/lib builds
+them all. `SUBMIT INSTALL` in D:/lib puts them in C:/sbin and C:/bin, keeping the old ones as .BAK.
+
+Then `NETX6 R` swaps the running driver for the new one while the machine runs; the card's open
+connections stay open. If the new driver does not answer, NETX6 says so and the previous one runs
+again. [Building on the machine](cpm/BUILD) tells the whole of it.

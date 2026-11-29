@@ -50,7 +50,7 @@ public partial class MainWindow
         session.ReplacingRuntime = true;
         presentation.Stop();
         this.FindControl<Runtime.VideoSurface>("Screen")!.ClearPresentation();
-        ClearX2Presentation(session);
+        LatestPresentedX2Frame = null;
 
         var old = session.Worker;
         session.KeyboardInput.ReleaseFocus(InputReleaseOrigin.Reset);
@@ -78,7 +78,6 @@ public partial class MainWindow
             draftInFront = false;
             filesInFront = false;
             SetSideRailOpen(false);
-            ArrangeWindowsForX2Benchmark();
 
             var runGeneration = session.RuntimeGeneration + 1;
             var worker = LendingFrameRunner.CreateWorker(
@@ -110,10 +109,8 @@ public partial class MainWindow
             adoptedOverlays[session] = false;
             adoptedTurbos[session] = 1;
 
+            // The one screen shows the card's picture as soon as the demo's first band reaches it (hc2000-x2-ula-mode).
             AttachRuntime(worker);
-            // Offer and open the X2 VGA window immediately at frame 0 so the four bands are visible live.
-            session.Video.Update(null, new VideoFrame(0, 320, 240, new uint[320 * 240]));
-            SyncX2Screen();
             this.FindControl<TextBlock>("StatusLine")!.Text = "Running lending one-frame demo…";
             return true;
         }

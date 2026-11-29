@@ -17,6 +17,9 @@ internal sealed class ExpansionX2Card
     // Row interrupt (design contract 2): the composition raises the frame-presented source when the
     // Present command completes; the machine drains it at 7F9D.
     internal Action? OnPresentCompleted { get; set; }
+    // The frame-shown source: the composition raises it when a Presented frame reaches the screen (the video
+    // boundary after the Present), which is when the card takes commands again (hc2000-3d-engine).
+    internal Action? OnFrameShown { get => Engine.FrameShown; set => Engine.FrameShown = value; }
     internal bool IsQuiescent => Port.IsQuiescent && Upload.IsQuiescent;
     private readonly int deviceId;
     private readonly ushort cardId;
@@ -120,6 +123,7 @@ internal sealed class ExpansionX2Card
         if (!memory.TryReserveX2Planes(backFirst, frontFirst, out var back, out var front, cardId))
             throw new InvalidOperationException("Validated X2 plane reservation changed during composition.");
         var candidate = new ExpansionX2Card(scheduler, deviceId, cardId, back, front, x0.Services, backFirst, frontFirst, x0.Dma);
+        candidate.Port.Arena = memory.ExpansionArena;   // the span engine's lent pages and level store
         x0.Dma.RegisterCard(candidate.Upload);
         controller.RegisterOwnedCard(cardId, "x2", 1, candidate.Mappings(), () => candidate.IsQuiescent, Authorities);
         card = candidate;

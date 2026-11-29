@@ -13,6 +13,9 @@ RAM       64K + 1048576K PAGED
 DRIVES    A: B: FLOPPY, C: D: E: F: HDD, M: RAM 8192K
 STORAGE   HDD, PAGED RAM, M: DRIVE, TAPE CONTROL
 CARDS     X0, X2 VGA, X3 SOUND, X5 MMU, X6 NETWORK
+FEATURES  X2 FRAME-SHOWN, MAIL SEND SET, UNIT MATH PORT,
+          LEVEL STORE, MOUSE, X2 SPANS, STORE GATHER,
+          CYCLE COUNTER
 SIDE Z80  16 COMPUTE UNITS
 TPA       0100-C9FF (50K)
 ```
@@ -33,8 +36,8 @@ lives in paged RAM.
 |---|---|
 | 7EFDh, write | the page's number, low byte |
 | 7DFDh, write | the page's number, high byte |
-| 7CFDh, write 1 / 0 | opens the window on that page / closes it |
-| 7CFDh, read | 40h when paged RAM is there and the window is closed |
+| 7CFDh, write | 1 opens the window on that page, 0 closes it |
+| 7CFDh, read | 40h: paged RAM there, the window closed |
 
 Close the window before using the memory it covers for anything else, and keep the program's own
 stack and data outside 8000h-BFFFh while a page is open (or copy through page zero, as the file
@@ -60,15 +63,15 @@ ESC P set the ink and the paper (0 black, 1 blue, 2 red, 3 magenta, 4 green, 5 c
 white), ESC B clears to the end of the line, and CAN (18h) clears the screen.
 
 ## The expansion cards
-| card | what it is |
-|---|---|
-| X0 | the expansion bus: the side Z80s' mailboxes, DMA, the services the cards are reached through |
-| X2 | the VGA card |
-| X3 | sound |
-| X5 | the memory manager (MMU) and the driver Z80s that own cards |
-| X6 | the network: TCP connections and SSH through the emulator |
+- [X0](dev/X0), the expansion bus: the side Z80s' mailboxes, DMA, and the services the cards are
+reached through.
+- [The X2 VGA card](dev/X2).
+- [X3](dev/X3), sound.
+- [X5](dev/X5), the memory manager (MMU) and the driver Z80s that own cards.
+- [The X6 network card](dev/X6): TCP, TLS and SSH connections through the PC.
+- [The mouse](dev/MOUSE), on the expansion row.
 
-X4, a maths card, exists in the emulator's catalogue; the full workstation does not fit it.
+[X4](dev/X4), a maths card, exists in the emulator's catalogue; the full workstation does not fit it.
 
 ## The side Z80s
 Sixteen compute units, each a Z80 with 64 KiB of its own memory, run jobs the main Z80 gives them
@@ -87,9 +90,11 @@ A program reads the machine's identity from 16 read-only ports: byte n is at por
 | 6 | the revision: 1, the extended HC2000 |
 | 7-10 | capability bits 0-31, low byte first (below) |
 | 11 | how many hard disks, from C: |
-| 12 | paged RAM beyond the 64 KiB, as a power of two in bytes (30 for 1 GiB); 0 for none |
+| 12 | paged RAM beyond 64 KiB: 2 to this power, in bytes |
 | 13-14 | the M: drive's size in KiB, low byte first |
 | 15 | a check: the sum of bytes 0-14, modulo 256 |
+
+Byte 12 is 30 for 1 GiB, and 0 when there is no paged RAM.
 
 | bit | the machine has | bit | the machine has |
 |---|---|---|---|
@@ -97,10 +102,17 @@ A program reads the machine's identity from 16 read-only ports: byte n is at por
 | 1 | paged RAM | 9 | X4 maths |
 | 2 | the M: drive | 10 | X5 driver Z80s |
 | 3 | tape control | 11 | side Z80s |
-| 4 | CP/NET | 12 | the fixed sixteen compute units |
+| 4 | CP/NET | 12 | 16 compute units |
 | 5 | X0 | 13 | RAM banks |
 | 6 | X1 text overlay | 14 | the block disk port |
 | 7 | X2 VGA | 15 | X6 network |
+| 16 | X2 frame-shown | 20 | the mouse |
+| 17 | MAIL SEND SET | 21 | X2 span engine |
+| 18 | units' math port | 22 | STORE GATHER |
+| 19 | units' level store | 23 | units' cycle counters |
+
+Bit 20 is the [mouse](dev/MOUSE). Bits 16 to 19 and 21 to 23 are the 3D engine's hardware; bits
+24 to 31 are 0.
 
 Trust the record only when the signature and the check match.
 

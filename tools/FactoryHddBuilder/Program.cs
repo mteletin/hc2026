@@ -30,7 +30,8 @@ var sources = new Dictionary<string, string>(StringComparer.Ordinal);
 foreach (var file in manifest.RootElement.GetProperty("files").EnumerateArray())
 {
     var name = file.GetProperty("name").GetString()!;
-    if (Path.GetFileName(name) != name || name.Contains('\\') || !name.EndsWith(".COM", StringComparison.Ordinal))
+    // Programs, and SSH's help text beside SSH.COM (hc2000-x2-font).
+    if (Path.GetFileName(name) != name || name.Contains('\\') || !(name.EndsWith(".COM", StringComparison.Ordinal) || name == "SSH.HLP"))
         throw new InvalidDataException("Invalid exported utilities name.");
     var bytes = File.ReadAllBytes(Path.Combine(args[1], "utilities-content", name));
     if (bytes.Length != file.GetProperty("size").GetInt32()
@@ -65,19 +66,19 @@ Console.WriteLine($"CBOOT_VOLUME {HddFactoryImages.CBootVolumeName} sha256={Conv
 // The full workstation's disks (hc2000-full-workstation-default): its C: with its own boot image (the paged-drive
 // switch) and its folder shell above the TPA, both pinned, on the same curated C:, and empty D:-F:.
 var workstationBoot = File.ReadAllBytes(args[4]);
-if (Convert.ToHexString(SHA256.HashData(workstationBoot)).ToLowerInvariant() != "46c2b7edab995f99769daac4be9fcb7e1825ac4e70088a5ee4af5e481eaa8530")
+if (Convert.ToHexString(SHA256.HashData(workstationBoot)).ToLowerInvariant() != "796f73592b348ca78667096bc07155e7379deccb22322f34b5e6fc482ca512ea")
     throw new InvalidDataException("The workstation boot payload differs from the pinned asset.");
 var workstationShell = File.ReadAllBytes(args[5]);
-if (Convert.ToHexString(SHA256.HashData(workstationShell)).ToLowerInvariant() != "f088cd69aa5168d885940f7796147b73faf9b8cec9fc9e70fe1f2423ba54ef3e")
+if (Convert.ToHexString(SHA256.HashData(workstationShell)).ToLowerInvariant() != "215811939b3a2e3d89ad0ad4d52d10f80f551e8aaee0db01a40aeb16a7af5db2")
     throw new InvalidDataException("The workstation folder shell differs from the pinned asset.");
 var workstationBdos = File.ReadAllBytes(args[6]);
-if (Convert.ToHexString(SHA256.HashData(workstationBdos)).ToLowerInvariant() != "1945a76a11852bd7a342f869b80f3c60c7654a499c645ff60f20e629a990663d")
+if (Convert.ToHexString(SHA256.HashData(workstationBdos)).ToLowerInvariant() != "15cf4cd47017d8c1258e9eb63d310f7eba922783706b908b89f0eb57398c6a16")
     throw new InvalidDataException("The workstation BDOS.SYS differs from the pinned asset.");
 // With the repository root (the 8th argument), the workstation's drives carry the disk inventory's layout.
 var workstationContainer = HddFactoryImages.CreateWorkstationContainer(container.AsSpan(0, 8 * 1024 * 1024), workstationBoot, workstationShell, workstationBdos,
     args.Length >= 8 ? volumes =>
     {
-        var absent = WorkstationLayout.Apply(args[7], volumes, includePrivateLibrary: args.Length != 9);
+        var absent = WorkstationLayout.Apply(args[7], volumes, includeThirdPartyLibrary: args.Length != 9);
         Console.WriteLine($"WORKSTATION_LAYOUT {WorkstationLayout.FileName} absent_sources={absent}");
     } : null);
 File.WriteAllBytes(Path.Combine(args[0], HddFactoryImages.WorkstationContainerName), workstationContainer);

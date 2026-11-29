@@ -41,10 +41,27 @@ public sealed class IdentityRecord : IPortDevice
         (13, "ram-banks", "memory", "banks"),
         (14, "blockport", "block-disk", "true"),
         (15, "x6", "x6-net", "true"),
+        // hc2000-3d-engine (doc spec-hardware): the X2 card raises the row's frame-shown source (0xA0) when a
+        // Presented frame reaches the screen; the controller takes MAIL SEND SET (op 20), one mail to a set of the
+        // sixteen compute units. They come with the card and with the side Z80s.
+        (16, "x2-shown", "x2-vga", "true"),
+        (17, "mail-set", "side-z80", "16"),
+        (18, "unit-math", "side-z80", "16"),
+        // and the level store (256 pages every compute unit may show in a slot, read-only; STORE WRITE/READ, ops 21/22)
+        (19, "unit-memory", "side-z80", "16"),
         // hc2000-mouse: the mouse on the expansion row, fitted wherever the row is (the side Z80s' row). Bits 16-19
         // are the 3D engine's hardware (hc2000-3d-engine: frame-shown, MAIL SEND SET, the units' math port, the level
         // store), agreed between the two lines of work; the mouse takes the next one.
-        (20, "mouse", "side-z80", "16")
+        (20, "mouse", "side-z80", "16"),
+        // hc2000-3d-engine step 9 (doc spec-hardware): the X2's span engine, DrawSpans (opcode 13): it fills textured,
+        // lit spans from the render units' span programs into its frame; it comes with the card.
+        (21, "x2-spans", "x2-vga", "true"),
+        // hc2000-3d-engine step 10 (doc spec-sharing): STORE GATHER (op 23): between two rounds of a frame the
+        // controller copies a table the compute units shared out round-robin from their own memory into the level store.
+        (22, "unit-gather", "side-z80", "16"),
+        // hc2000-3d-engine step 12 (doc spec-hardware): each unit's cycle counter, the T-states its own Z80 has run since
+        // a point it sets (low byte 0xx11011), so a program can size its work by what it measured.
+        (23, "unit-cycles", "side-z80", "16")
     ];
 
     private readonly byte[] bytes;

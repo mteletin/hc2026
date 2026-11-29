@@ -253,7 +253,6 @@ public partial class MainWindow
     private void RefreshShellView()
     {
         var session = CurrentSession;
-        SyncX2Screen();
         var live = !session.Closed && session.Worker is { Completion.IsCompleted: false };
         this.FindControl<TextBlock>("SelectedMachineName")!.Text = workspace.Selected?.Configuration.Name ?? "HC2000";
         this.FindControl<TextBlock>("EffectiveHardware")!.Text = adoptedProfiles.TryGetValue(session, out var profile)
@@ -304,7 +303,7 @@ public partial class MainWindow
             LatestPresentedGeneration = -1;
             var replaced = this.FindControl<Runtime.VideoSurface>("Screen")!.ClearPresentation();
             worker.Recycle(replaced);
-            ClearX2Presentation(session);
+            LatestPresentedX2Frame = null;
         }
         var ula = worker.TakeLatestStampedFrame();
         var x2 = worker.TakeLatestStampedExpansionFrame();
@@ -318,17 +317,25 @@ public partial class MainWindow
             LatestPresentedGeneration = -1;
             var replaced = this.FindControl<Runtime.VideoSurface>("Screen")!.ClearPresentation();
             worker.Recycle(replaced);
-            ClearX2Presentation(session);
+            LatestPresentedX2Frame = null;
             return null;
         }
         if (ula is not null && ula.Generation != generation) worker.Recycle(ula.Frame);
         if (x2 is not null && x2.Generation != generation) worker.Recycle(x2.Frame);
         session.Video.Update(ula?.Generation == generation ? ula.Frame : null,
             x2?.Generation == generation ? x2.Frame : null, worker);
-        var settings = SelectedX2Screen;
-        bool vgaPrimary = X2ScreenOffered(session) && settings.VgaIsPrimary;
-        return vgaPrimary ? session.Video.TakeX2() : session.Video.TakeUla();
+        // One screen (hc2000-x2-ula-mode, the owner 2026-11-28: "we can drop the 2 screen thing and have a unified
+        // architecture"): what the machine's monitor shows. With the X2 that is the card's output: its own picture, or
+        // the ULA's while the card is in its ULA mode (from power-on until a program draws on it, and after MODE ULA);
+        // without the card, the ULA.
+        if (worker.ExpansionShowsUla) return session.Video.TakeUla();
+        var vga = session.Video.TakeX2();
+        if (vga is not null) LatestPresentedX2Frame = vga;
+        return vga;
     }
+
+    /// <summary>The latest frame of the X2 card's own picture the screen showed (null while it shows the ULA's).</summary>
+    internal Hc2000.Machine.Video.VideoFrame? LatestPresentedX2Frame { get; private set; }
 
     internal void PresentTick()
     {
@@ -341,7 +348,6 @@ public partial class MainWindow
             var replaced = this.FindControl<Runtime.VideoSurface>("Screen")!.Present(frame);
             session.Worker?.Recycle(replaced);
         }
-        PresentX2Screen(session, frame);
     }
 
     // The right panel holds setup as well as running controls; its icon rail stays visible

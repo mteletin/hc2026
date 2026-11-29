@@ -1,0 +1,76 @@
+# Building the machine's programs on the machine
+
+The workstation carries the sources of its own drivers and programs on D:, and builds them itself:
+what it builds is, byte for byte, what it ships. Change a source, build it, install it, and for the
+network card's driver, swap it in while the machine runs.
+
+## Where the sources are
+| folder | holds |
+|---|---|
+| D:/lib/shared | the shared libraries |
+| D:/lib/bios | the BIOS upgrades, the X2 and X6 drivers |
+| D:/lib/tools | SYSINFO, the folder tools, HCASM, FCOPY |
+| D:/lib/turbo | TPE, the Pascal editor |
+
+D:/lib/bios also holds SSH, CURL, NETECHO, TAPEINIT and AF-AGENT. Each file has an 8.3 name;
+D:/lib/NAMES.TXT gives, for each one, its folder, its name and its path in the emulator's sources.
+HCASM reads that map to find the files a source INCLUDEs, so `HCASM NAME` in a source's folder
+builds NAME.COM beside it.
+
+Other people's code is on the house build only, not in the public release: Borland's Turbo Pascal
+(TPC and the 1983 TURBO, in D:/lib/turbo) and the taken-apart CP/M programs on E:.
+
+## One command
+```
+D:
+CD /lib
+SUBMIT BUILD
+```
+SUBMIT BUILD does what SUBMIT BIOS and SUBMIT TOOLS do, and builds TPE; each part also runs alone,
+from D:/lib:
+- D:/lib/BIOS.SUB: X2INIT, X6INIT, NETECHO, CURL, TAPEINIT and SSH, in D:/lib/bios.
+- D:/lib/TOOLS.SUB: SYSINFO, DRVSEL, HDFMT, MFMT, RAMSTAT, SUM, TIME, MKDIR, RMDIR, FOLDERS, CCP,
+SHELL, FCOPY and HCASM itself, in D:/lib/tools.
+- On the house build, SUBMIT TURBO in D:/lib/turbo builds TPC, TPE and TURBO.
+
+Each ends in D:/docs. A program keeps its source's name: X2INIT.COM is X2INST and X6INIT.COM is
+NETX6. HCASM SSH takes about four minutes at 140 MHz.
+
+## Installing what was built
+```
+D:
+CD /lib
+SUBMIT INSTALL
+```
+D:/lib/INSTALL.SUB copies the drivers and the network programs over the ones in use: X2INST, NETX6
+and TAPEINIT into C:/sbin, NETECHO, CURL and SSH into C:/bin, each old copy kept beside it as
+NAME.BAK. A tool you rebuilt is installed the same way, with FCOPY.
+
+## FCOPY
+```
+FCOPY [d][u]:NAME.TYP [d][u]:NAME.TYP
+```
+FCOPY copies one file into another folder, the source first. d is a drive and u a folder's user
+number, as FOLDERS lists them: D3 is D:/lib/bios, C1 is C:/bin and C5 is C:/sbin; either may be left
+out for the current one. An old file of the target's name becomes NAME.BAK first, and an older .BAK
+goes. No wildcards, and the file must fit in memory. PIP cannot do this on the hard disk: it keeps
+the source open in one folder while it writes in another, which the disk refuses.
+```
+FCOPY D3:SSH.COM C1:SSH.COM
+```
+
+## Using what was installed
+- A program or a tool: the new one runs the next time you type its name.
+- The network driver: `NETX6 R` swaps the driver running on driver unit 18 for the one in this
+NETX6, while the machine runs and without closing the card's connections. If the new driver does
+not answer, NETX6 says THE PREVIOUS ONE RUNS AGAIN and puts the old one back. With no driver running,
+NETX6 R installs it as NETX6 does.
+- The X2 console on the workstation is part of the system files, which are built with the emulator,
+not on the machine: a change there needs the system rebuilt and a restart. X2INST is for the classic
+CP/M only.
+- X3 and X4 have no driver: programs use them through their ports.
+
+## Not built on the machine yet
+The system files (the boot image, the BDOS and its X2 console, SHELL.SYS), FM and READ (Pascal,
+compiled with TURBO.COM), MOUSE, AF-AGENT and XJOB are made when the emulator is built, not by these
+scripts.

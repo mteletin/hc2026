@@ -1,0 +1,113 @@
+# The mouse
+
+Every extended HC2000 with the expansion row has a mouse: the PC's mouse, moved into the machine.
+A program reads it through two ports of its own, or through the Kempston mouse's ports for software
+written for that mouse, and can have an interrupt when it moves. MOUSE, in C:/bin, shows it working.
+
+## In the App
+Click the machine's screen to give it the mouse; a line over the screen says the mouse is in the
+machine. F12, leaving the window or switching tabs gives it back. The Input panel sets how fast it
+moves: 0.5, 1, 2 or 4 times.
+
+## Is there a mouse?
+The identity record says so: capability bit 20, which is bit 4 of byte 9 (port 699Dh). The
+[hardware](hw/HARDWARE) document tells how to read and check the record. Bits 16 to 19 are kept for
+the 3D engine's hardware.
+
+## The ports
+- 519Dh, control and status. A write of 1 is TAKE: the motion, the wheel and the buttons move into
+the latch in one step, the counts start again from zero, and the interrupt can come again. 2 turns
+the mouse's interrupt on and 3 turns it off. A read is the status (below).
+- 539Dh, the latch, read only, one byte a read after a TAKE: the buttons, dx low, dx high, dy low,
+dy high, the wheel; then 0 until the next TAKE.
+
+| status bit | means |
+|---|---|
+| 0 | motion or wheel waits for a TAKE |
+| 1 | the buttons changed since the last TAKE |
+| 2-4 | the buttons held now, as in the latch |
+| 5 | 0 |
+| 6 | the mouse's interrupt is on |
+| 7 | 1 |
+
+The latch's buttons are bit 0 left, bit 1 right and bit 2 middle. dx grows to the right and dy
+downward, both signed 16-bit counts that stop at their limits instead of wrapping; the wheel is a
+signed count, positive away from you. A port read clears nothing; only TAKE does.
+
+## An example
+```
+; MOUSEBTN.ASM: the buttons, each time the mouse changes
+Control EQU 0x519D
+Latch   EQU 0x539D
+Bdos    EQU 5
+    ORG 0x0100
+Again:
+    LD C,11
+    CALL Bdos           ; a key?
+    OR A
+    JR NZ,Done
+    LD BC,Control
+    IN A,(C)            ; the status
+    AND 3               ; motion, or the buttons changed
+    JR Z,Again
+    LD A,1
+    OUT (C),A           ; TAKE
+    LD BC,Latch
+    IN A,(C)            ; the buttons
+    AND 7
+    ADD A,'0'
+    LD E,A
+    LD C,2
+    CALL Bdos           ; as a digit, 0 to 7
+    JR Again
+Done:
+    LD C,1
+    CALL Bdos           ; the key, so the CCP does not see it
+    RET
+```
+Assemble it with `HCASM MOUSEBTN` and run `MOUSEBTN`.
+
+## The interrupt
+Polling is fine for a short program; a game or a drawing program does better with the interrupt,
+which comes only when something changed.
+- Turn on the expansion row's interrupt with a write of 6 to 79FDh (7 turns it off), and the mouse's
+with a write of 2 to 519Dh.
+- When the mouse changes, the row raises its pointer source once, and again only after the next TAKE,
+so a moving mouse never floods the machine.
+- In the handler, read 7F9Dh until it gives 0. Each read gives one waiting source, its class in bits
+5-7: C0h is the mouse. For each, TAKE and read the latch.
+- When the row had nothing waiting, the interrupt was the screen's frame interrupt: pass it on to the
+handler that was there before, which keeps the clock and reads the keyboard.
+
+In IM 2 the Z80 reads the handler's address at I x 256 + FFh. MOUSE sets I to a page of its own with
+its handler's address there, and puts everything back when a key stops it: both interrupts off, the
+row drained, I as it was.
+
+## The Kempston view
+For software written for the Kempston mouse, three read-only ports share the same motion:
+
+| port | gives |
+|---|---|
+| FBDFh | X, 8 bits, grows to the right |
+| FFDFh | Y, 8 bits, grows upward |
+| FADFh | the buttons, 0 when pressed, and the wheel |
+
+FADFh's bit 0 is the right button, bit 1 the left, bit 2 the middle and bit 3 always 1; bits 4-7
+count the wheel. X and Y wrap around. Reading them clears nothing.
+
+## MOUSE
+MOUSE shows a pointer that follows the mouse, the buttons and the counts, using the interrupt as
+above; any key stops it. On a machine without the mouse it says so and stops.
+
+## Where the source is
+C:/src/MOUSE.ASM. When the emulator is built, its assembler on the PC
+assembles it for the extended HC2000:
+```
+hc asm MOUSE.ASM -o MOUSE.COM --target hc2000-v2
+```
+(its source is software/mouse/MOUSE.ASM in the emulator's sources), and MOUSE.COM goes in C:/bin. The mouse itself is part of the emulator, not a program the machine
+loads.
+
+## Building it on the machine
+Not yet: MOUSE is not among the programs the machine's build scripts make (see [building on the
+machine](cpm/BUILD)). The mouse itself needs no driver: programs use its ports.

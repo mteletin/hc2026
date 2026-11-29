@@ -12,7 +12,7 @@ public sealed partial class Z80
         var memory = fastMemory;
         var value = m1Bus is not null && !Halted
             ? m1Bus.FetchM1(R.PC, instructionStart, TStates)
-            : memory is not null ? memory[R.PC] : bus.Read(R.PC);
+            : memory is not null ? memory[R.PC] : pagedMemory is { } pages ? pages.Read(R.PC) : bus.Read(R.PC);
         R.R = (byte)((R.R & 0x80) | ((R.R + 1) & 0x7f));
         if (!Halted) R.PC = unchecked((ushort)(R.PC + 1));
         return value;
@@ -26,7 +26,7 @@ public sealed partial class Z80
         if (memory is null)
         {
             TStates += 3; // observing buses read TStates inside Read: keep the exact per-access value
-            return bus.Read(address);
+            return pagedMemory is { } pages ? pages.Read(address) : bus.Read(address);
         }
         fastTimer.Advance(3);
         return memory[address];
@@ -40,7 +40,8 @@ public sealed partial class Z80
         if (memory is null)
         {
             TStates += 3; // observing buses read TStates inside Write: keep the exact per-access value
-            bus.Write(address, value);
+            if (pagedMemory is { } pages) pages.Write(address, value);
+            else bus.Write(address, value);
             return;
         }
         fastTimer.Advance(3);

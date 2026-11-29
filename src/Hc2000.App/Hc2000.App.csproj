@@ -1,7 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <Hc2000PublicDistribution Condition="'$(Hc2000PublicDistribution)' == '' And !Exists('$(MSBuildProjectDirectory)/../../src-library')">true</Hc2000PublicDistribution>
+    <!-- A public tree carries the house's own sources (src-library/shared, extended, applications/tpe) but never the third
+         parties' (src-library/system and the other disassemblies), so a tree without src-library/system is public. -->
+    <Hc2000PublicDistribution Condition="'$(Hc2000PublicDistribution)' == '' And !Exists('$(MSBuildProjectDirectory)/../../src-library/system')">true</Hc2000PublicDistribution>
     <PublicGuestPayloadRoot>$(MSBuildProjectDirectory)/../../build/guest-payload</PublicGuestPayloadRoot>
     <PublicFactoryArgument Condition="'$(Hc2000PublicDistribution)' == 'true'">--public</PublicFactoryArgument>
     <!-- Match the target, not the build host: installers are cross-built on Linux.

@@ -24,9 +24,9 @@
 ;              and x2.service.asm's protocol.
 ; ===========================================================================
 
-E3D_P_OLDMODE   EQU 0xA190  ; the console as it was: MODE, colours, IOBYTE
-E3D_P_OLDATTR   EQU 0xA191
-E3D_P_OLDIOB    EQU 0xA192
+E3D_P_OLDMODE   EQU E3D_RAM+0x190  ; the console as it was: MODE, colours, IOBYTE
+E3D_P_OLDATTR   EQU E3D_RAM+0x191
+E3D_P_OLDIOB    EQU E3D_RAM+0x192
 
 ; e3d_out_take: CF = 1 when BDOS 115 will not set MODE 0. Keeps the console's
 ; MODE (0..4), its attribute and the IOBYTE.
@@ -254,6 +254,13 @@ e3d_of_seg_next:
     INC A
     JR C,e3d_of_seg_unit
 e3d_of_present:
+    IF E3D_THINGS
+    ; the game's drawing over the frame (E3D_HUD)
+    LD HL,(E3D_HUD)
+    LD A,H
+    OR L
+    CALL NZ,e3d_call_hl
+    ENDIF
     ; The Present completes at the next 50 Hz boundary; the sources say so.
     LD HL,e3d_x_present
     LD D,8
@@ -264,6 +271,11 @@ e3d_of_present:
     LD A,5
     LD (E3D_FAILOP),A
     JP e3d_fail
+
+    IF E3D_THINGS
+e3d_call_hl:
+    JP (HL)
+    ENDIF
 
 ; e3d_draw_spans: X2 op 13 DrawSpans (identity bit 21): the units' band pages,
 ; each holding its span program, run by the card into its frame; eight pages a

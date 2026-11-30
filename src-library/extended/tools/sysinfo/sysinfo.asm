@@ -847,7 +847,7 @@ CardNames:
     DB "$","$","$","$"
     DB "X6 NETWORK$"
 ; FeatureNames: capability bits 16-31, bit 16 first (hc2000-3d-engine 16-19
-; and 21-23, hc2000-mouse 20).
+; and 21-23, hc2000-mouse 20, hc2000-mouse-cursor-driver 24).
 FeatureNames:
     DB "X2 FRAME-SHOWN$"
     DB "MAIL SEND SET$"
@@ -857,7 +857,8 @@ FeatureNames:
     DB "X2 SPANS$"
     DB "STORE GATHER$"
     DB "CYCLE COUNTER$"
-    DB "$","$","$","$","$","$","$","$"
+    DB "X2 POINTER$"
+    DB "$","$","$","$","$","$","$"
 
 ; The identity bank's routines (machineid.inc).
     MACHINEID_CODE

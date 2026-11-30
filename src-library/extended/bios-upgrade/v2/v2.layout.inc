@@ -18,7 +18,7 @@ StubImageAt     EQU 0x8E00        ; the stub's image in the page
 StubBase        EQU 0xCD00        ; where it runs, up to the BIOS
 StubLimit       EQU 0xD300
 BdosExtrasAt    EQU StubImageAt+StubLimit-StubBase   ; code run from the page after the stub's image (call 115)
-BdosExtrasLimit EQU BdosExtrasAt+0x200
+BdosExtrasLimit EQU BdosExtrasAt+0x400
 BdosSysRecords  EQU (BdosExtrasLimit-BdosPageBase)/128
 
 ; The v2 shell's pipe buffer (redirection and pipes): pages PipePageFirst to

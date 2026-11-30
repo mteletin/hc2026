@@ -82,6 +82,7 @@ internal sealed class ExpansionX2Port : IPortDevice
             {
                 engine.ShowSurface();
                 engine.Console.Write(value);
+                engine.Console.Touched(masterTick);
                 return;
             }
             if (count == MaximumFrame) { overflow = true; return; }
@@ -108,6 +109,11 @@ internal sealed class ExpansionX2Port : IPortDevice
             if (value == 0xb4)
             {
                 LatchWideConsoleReceipt();
+                return;
+            }
+            if (value == 0xb5)
+            {
+                LatchPointerReceipt();
                 return;
             }
             result = X2PortResult.Unsupported;
@@ -230,6 +236,36 @@ internal sealed class ExpansionX2Port : IPortDevice
         queryCursor = 0;
     }
 
+    /// <summary>The pointer's receipt (hc2000-mouse-cursor-driver), at selector 0xB5: 0xB5, 1, then as 16-bit words the
+    /// pointer's x and y (a pixel of the picture shown) and the console column and row under it; the buttons (bit 0
+    /// left, 1 right, 2 middle), the wheel's notches since the last 0xB5 receipt (signed; latching it reads them), the
+    /// flags (bit 0 shown, bit 1 follows the mouse), the shape (0-4 built in, 0xFF a program's own), the hot spot's x
+    /// and y, and the picture's width and height as words.</summary>
+    private void LatchPointerReceipt()
+    {
+        var buf = new byte[20];
+        var cursor = engine.Cursor;
+        var (x, y) = cursor.Position;
+        var (column, row) = cursor.Cell;
+        var (width, height) = cursor.Picture;
+        buf[0] = 0xb5;
+        buf[1] = 1;
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(2), (ushort)x);
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(4), (ushort)y);
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(6), (ushort)column);
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(8), (ushort)row);
+        buf[10] = (byte)cursor.Buttons;
+        buf[11] = (byte)cursor.TakeWheel();
+        buf[12] = (byte)((cursor.IsShown ? ExpansionX2Cursor.Shown : 0) | (cursor.FollowsMouse ? ExpansionX2Cursor.Follows : 0));
+        buf[13] = cursor.ShapeNumber;
+        buf[14] = (byte)cursor.HotSpot.X;
+        buf[15] = (byte)cursor.HotSpot.Y;
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(16), (ushort)width);
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(18), (ushort)height);
+        queryReceipt = buf;
+        queryCursor = 0;
+    }
+
     internal void Reset()
     {
         collecting = false;
@@ -261,7 +297,7 @@ internal sealed class ExpansionX2Port : IPortDevice
             state.Overflow && state.Staging.Length != MaximumFrame ||
             state.Collecting && engineState == X2CommandState.Pending ||
             !Enum.IsDefined(state.BulkResult) ||
-            state.QueryReceipt is not null && (state.QueryReceipt.Length != 20 || state.QueryCursor < 0 || state.QueryCursor > 20 || !(state.QueryReceipt[0] is 0xb1 or 0xb2 or 0xb3 && state.QueryReceipt[1] == 1 || state.QueryReceipt[0] == 0xb4 && state.QueryReceipt[1] == 2)) ||
+            state.QueryReceipt is not null && (state.QueryReceipt.Length != 20 || state.QueryCursor < 0 || state.QueryCursor > 20 || !(state.QueryReceipt[0] is 0xb1 or 0xb2 or 0xb3 or 0xb5 && state.QueryReceipt[1] == 1 || state.QueryReceipt[0] == 0xb4 && state.QueryReceipt[1] == 2)) ||
             state.QueryReceipt is null && state.QueryCursor != 0)
             throw new ArgumentException("Invalid X2 staging state.");
     }
@@ -292,6 +328,10 @@ internal sealed class ExpansionX2Port : IPortDevice
         var opcode = frame[1];
         var tag = BinaryPrimitives.ReadUInt32LittleEndian(frame[4..]);
         var payload = frame[HeaderSize..];
+
+        // A drawing, a bulk transfer or the span engine: the program draws graphics, so the text cursor leaves the
+        // picture until the console takes text again (hc2000-x2-text-cursor).
+        if (opcode is >= 1 and <= 15) engine.Console.TextLive = false;
 
         if (opcode is >= 1 and <= 7)
         {
@@ -330,6 +370,7 @@ internal sealed class ExpansionX2Port : IPortDevice
         {
             engine.ShowSurface();
             engine.Console.Write(payload);
+            engine.Console.Touched(masterTick);
             return X0ServiceOutcome.Completed([(byte)X2PortResult.Accepted]);
         }
 
@@ -341,6 +382,7 @@ internal sealed class ExpansionX2Port : IPortDevice
                 return X0ServiceOutcome.Completed([(byte)X2PortResult.Invalid]);
             engine.ShowSurface();
             engine.Console.SetFont(payload[0] == 0xff ? ExpansionX2Console.FontAuto : payload[0]);
+            engine.Console.Touched(masterTick);
             return X0ServiceOutcome.Completed([(byte)X2PortResult.Accepted]);
         }
 
@@ -351,6 +393,11 @@ internal sealed class ExpansionX2Port : IPortDevice
             engine.Console.Attribute = payload[0];
             return X0ServiceOutcome.Completed([(byte)X2PortResult.Accepted]);
         }
+
+        // The pointer (hc2000-mouse-cursor-driver): laid over whatever the card shows, so these leave the card's output as
+        // it is (the ULA mode included).
+        if (opcode is >= 40 and <= 44)
+            return X0ServiceOutcome.Completed([(byte)(AdmitPointer(opcode, payload) ? X2PortResult.Accepted : X2PortResult.Invalid)]);
 
         return X0ServiceOutcome.Completed([(byte)X2PortResult.Invalid]);
     }
@@ -400,6 +447,34 @@ internal sealed class ExpansionX2Port : IPortDevice
             X2CommandResult.TimeLimit => X2PortResult.TimeLimit,
             _ => X2PortResult.Invalid,
         };
+    }
+
+    // 40 the flags (bit 0 shown, bit 1 follows the mouse); 41 the position, x and y as words; 42 a built-in shape (0
+    // arrow, 1 hand, 2 text beam, 3 cross, 4 busy) with its hot spot; 43 rows of a program's own shape: the first row,
+    // how many (1-5), four bytes each; 44 the hot spot, x and y (0-15).
+    private bool AdmitPointer(byte opcode, ReadOnlySpan<byte> payload)
+    {
+        var cursor = engine.Cursor;
+        switch (opcode)
+        {
+            case 40 when payload.Length == 1 && (payload[0] & ~3) == 0:
+                cursor.SetFlags(payload[0]);
+                return true;
+            case 41 when payload.Length == 4:
+                cursor.Place(BinaryPrimitives.ReadUInt16LittleEndian(payload), BinaryPrimitives.ReadUInt16LittleEndian(payload[2..]));
+                return true;
+            case 42 when payload.Length == 1:
+                return cursor.LoadBuiltIn(payload[0]);
+            case 43 when payload.Length >= 2 && payload[1] is >= 1 and <= 5 && payload[0] + payload[1] <= ExpansionX2Cursor.Size &&
+                payload.Length == 2 + payload[1] * ExpansionX2Cursor.RowBytes:
+                cursor.LoadRows(payload[0], payload[2..]);
+                return true;
+            case 44 when payload.Length == 2 && payload[0] < ExpansionX2Cursor.Size && payload[1] < ExpansionX2Cursor.Size:
+                cursor.SetHotSpot(payload[0], payload[1]);
+                return true;
+            default:
+                return false;
+        }
     }
 
     private X2PortResult AdmitBulk(byte opcode, uint tag, ReadOnlySpan<byte> payload, long masterTick)

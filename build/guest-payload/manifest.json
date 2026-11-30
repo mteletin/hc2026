@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "guestSourceCommit": "9b0157cd9c04b9d138f3ffb3d810066864014aff",
-  "privateSourceSha256": "695ca99b932bb5529d412679211036059bda9bbb03f23f934825ecaf378f84eb",
+  "guestSourceCommit": "2a374bd215ad5e9d60df0f9668cc850d5d7f2b0b",
+  "privateSourceSha256": "f5bcb4a07550178bf2b7538bd983a0c78c866c5918689b7d2513555b6e407b02",
   "groups": {
     "utilities": [
       {
@@ -12,12 +12,12 @@
       {
         "path": "HC2000-UTIL-8M.DSK",
         "bytes": 8388608,
-        "sha256": "b62008f016714b8fe558219bb022b8ecb20d81ddec5c7e86b9005bebf3f7a2d1"
+        "sha256": "c28979add1db18aa8f3748523f7500b075574e8649a006d0904d3966e1e45eec"
       },
       {
         "path": "HC2000-UTIL.DSK",
         "bytes": 778496,
-        "sha256": "b682e0b69e2ea2c197de884e70b836b24b408998e212f5a53635b6963394ffc1"
+        "sha256": "59525430dc99503d241e5e43b88dbeb15e067d64ce9b183a42afcce7114fa16a"
       },
       {
         "path": "m-v1-source-fit.txt",
@@ -111,13 +111,13 @@
       },
       {
         "path": "utilities-content/SSH.COM",
-        "bytes": 16845,
-        "sha256": "5ed02d533ed65edb681ec050631826345c8d9e2d6577be7bca2106f1c709b794"
+        "bytes": 17634,
+        "sha256": "fd4f58914070b7062c55c2793531e09ecd6aa0282aae874d85b7718988e4a72e"
       },
       {
         "path": "utilities-content/SSH.HLP",
-        "bytes": 1224,
-        "sha256": "4c61ffce3f0db9ecff03af76eaf0ea6a9f4dee23b8540dbf1eab323c349355a9"
+        "bytes": 1216,
+        "sha256": "a11b683ab1c592937dc7c26cbe2d0108410dbec9d9ecbad77dbe718af3027e1b"
       },
       {
         "path": "utilities-content/STAT.COM",
@@ -136,8 +136,8 @@
       },
       {
         "path": "utilities-content/SYSINFO.COM",
-        "bytes": 2425,
-        "sha256": "c7d76593ba50b4a51ca6debc5d46cc3eb853df4a09751cd2db3bb96bd01d4c3e"
+        "bytes": 2435,
+        "sha256": "32ca8989cd837776c78c69ddbd5c6326e8952d09f15b4926b31f6f2416c5c8f2"
       },
       {
         "path": "utilities-content/TAPEINIT.COM",
@@ -162,7 +162,7 @@
       {
         "path": "utilities-manifest.json",
         "bytes": 20989,
-        "sha256": "5cc5bf00ec47ae228879ef60d81818fe8350659e038771225505ffd3b5e543bb"
+        "sha256": "e429c07c51e521ff6c2317f7dafae9b95a38fa13d42d6920391e2f07b6cc7d78"
       }
     ],
     "cpnet": [
@@ -181,7 +181,7 @@
       {
         "path": "workstation-manifest.json",
         "bytes": 926,
-        "sha256": "fa396e28c13e16eb0f6bf4aeb92c714ba7f7fb492aaa8c99bda242a944d45922"
+        "sha256": "e2fa40d2bd970d774d627b35513df5399575cfa18a8e8c37028e54bec38f661a"
       }
     ]
   }

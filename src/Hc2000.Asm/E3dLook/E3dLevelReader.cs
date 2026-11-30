@@ -48,6 +48,23 @@ public static class E3dLevelReader
                 store.Span.Slice((firstTexture + t) * E3dLevel.PageBytes + v * E3dLevel.TextureRow, E3dLevel.TextureSize).CopyTo(texture.AsSpan(v * E3dLevel.TextureSize));
             textures.Add(texture);
         }
+        // the things' pictures (directory bytes 20-23: how many, their table's page and offset): runs back to texels
+        var pictures = new List<LookPicture>();
+        int pictureCount = SU8(0, 20), pictureTablePage = SU8(0, 21), pictureTableAt = SU16(0, 22);
+        for (var i = 0; i < pictureCount; i++)
+        {
+            int page = SU8(pictureTablePage, pictureTableAt + 4 * i), offset = SU16(pictureTablePage, pictureTableAt + 4 * i + 1);
+            int w = SU8(page, offset), ht = SU8(page, offset + 1);
+            var texels = Enumerable.Repeat(-1, w * ht).ToArray();
+            for (var v = 0; v < ht; v++)
+            {
+                var row = offset + SU16(page, offset + 2 + 2 * v);
+                for (var r = 0; r < SU8(page, row); r++)
+                    for (int u = SU8(page, row + 1 + 3 * r); u < SU8(page, row + 2 + 3 * r); u++) texels[v * w + u] = SU8(page, row + 3 + 3 * r);
+            }
+            pictures.Add(new LookPicture($"picture {i}", w, ht, texels));
+        }
+
         var palette = new uint[256];
         for (var i = 0; i < 256; i++)
             palette[i] = 0xFF000000u | (uint)main[h.Palette + 3 * i] << 16 | (uint)main[h.Palette + 3 * i + 1] << 8 | main[h.Palette + 3 * i + 2];
@@ -119,7 +136,7 @@ public static class E3dLevelReader
         }
         var world = new LookWorld
         {
-            Faces = faces, TextureNames = [.. Enumerable.Range(0, textureCount).Select(i => $"t{i}")], Textures = textures, Palette = palette,
+            Pictures = pictures, Faces = faces, TextureNames = [.. Enumerable.Range(0, textureCount).Select(i => $"t{i}")], Textures = textures, Palette = palette,
             Lights = [], Brushes = [], Start = h.Start,
         };
         _ = colormapPage;

@@ -32,81 +32,86 @@
 ; UNIT CLOCK, 20 MAIL SEND SET (from the root, unit 0). Every receipt's
 ; epochs go back into the unit's cell, so no request goes out stale.
 
-E3D_P_UDONE     EQU 0xA140  ; unit-done sources (a unit halted: a failure)
-E3D_P_DMADONE   EQU 0xA141  ; dma-complete sources
-E3D_P_PRESENTED EQU 0xA142  ; frame-presented (the card took the Present)
-E3D_P_SHOWN     EQU 0xA143  ; frame-shown (the last Present is on screen)
-E3D_P_MWAIT     EQU 0xA144  ; unit-mailbox-wait sources this frame (the units' parks)
-E3D_P_DMAWANT   EQU 0xA145
-E3D_P_FDONE     EQU 0xA146  ; 1 once the units are started
-E3D_P_TOOK      EQU 0xA147  ; 1 while the interrupts are the engine's
-E3D_P_OLDI      EQU 0xA148
-E3D_P_TOOKOUT   EQU 0xA149  ; 1 while the output stage has the card
-E3D_P_UNITSUP   EQU 0xA14A  ; 1 once the units were touched
-E3D_P_CUR       EQU 0xA14B  ; the unit the controller helpers talk to (0 the root)
-E3D_P_CTLOP     EQU 0xA14C
-E3D_P_CTLPTR    EQU 0xA14D  ; u16
-E3D_P_CTLLEN    EQU 0xA14F  ; u16
-E3D_P_ROWS      EQU 0xA151  ; each band's rows: 240 / units
-E3D_P_BANDLEN   EQU 0xA152  ; u16 each band's bytes
-E3D_P_SEG1      EQU 0xA154  ; u16 the part in the band's first page
-E3D_P_SEG2      EQU 0xA156  ; u16 the rest (0: none)
-E3D_P_SP        EQU 0xA158  ; u16 the stack at the public call, for e3d_fail
-E3D_P_PX        EQU 0xA15A  ; s16 a point being tried
-E3D_P_PZ        EQU 0xA15C
-E3D_P_POLYP     EQU 0xA15E  ; u16
-E3D_P_PCOUNT    EQU 0xA160
-E3D_P_CELLP     EQU 0xA161  ; u16
-E3D_P_DIST      EQU 0xA163
-E3D_P_DX        EQU 0xA164  ; s16
-E3D_P_DZ        EQU 0xA166
-E3D_P_ID        EQU 0xA168  ; 16 bytes: the identity record
-E3D_P_IMGP      EQU 0xA178  ; u16 the image being sent
-E3D_P_IMGLEN    EQU 0xA17A  ; u16
-E3D_P_IMGAT     EQU 0xA17C  ; u16 where it goes in the unit
-E3D_P_KEYS      EQU 0xA17E
-E3D_P_BX0       EQU 0xA180  ; s16 a box being tested: x0, z0, x1, z1
-E3D_P_BZ0       EQU 0xA182
-E3D_P_BX1       EQU 0xA184
-E3D_P_BZ1       EQU 0xA186
-E3D_P_MX        EQU 0xA188  ; s16 how far in from its x ends (negative: out)
-E3D_P_MZ        EQU 0xA18A  ; and from its z ends
-E3D_P_TEXN      EQU 0xA193  ; the world's textures (0..8)
-E3D_P_PART      EQU 0xA194  ; u16 the world's bytes before its textures
-E3D_P_TEXP      EQU 0xA196  ; u16 its first texture row
-E3D_P_NEWLV     EQU 0xA198  ; the kind e3d_check_world found: 1 a v1 world, 2 a v2 level
-E3D_P_WANTU     EQU 0xA199  ; the units the game asked for (a level always takes 16)
-E3D_P_MAXU      EQU 0xA19A  ; the most units loaded since e3d_init (e3d_leave resets them)
-E3D_P_SPANOK    EQU 0xA19B  ; 8 when the X2 has its span engine and E3D_OPT_NOSPANS is off
-E3D_P_SHAREOK   EQU 0xA19C  ; 16 when the controller has STORE GATHER and E3D_OPT_NOSHARE is off
-E3D_P_ROUND     EQU 0xA19D  ; the round being mailed: 0 a frame's only one, 16 the share round, 32 the draw round
-E3D_P_STARTED   EQU 0xA19E  ; 1 once the units are started
-E3D_P_GATHERP   EQU 0xA19F  ; u16 the STORE GATHER payload being sent
-E3D_P_CYCLEOK   EQU 0xA1A4  ; 64 when the units have their cycle counters (step 12)
-E3D_P_MFX       EQU 0xA1A5  ; the mouse's turn and pitch not yet made, in sixteenths of a step (0..15)
-E3D_P_MFY       EQU 0xA1A6
+E3D_P_UDONE     EQU E3D_RAM+0x140  ; unit-done sources (a unit halted: a failure)
+E3D_P_DMADONE   EQU E3D_RAM+0x141  ; dma-complete sources
+E3D_P_PRESENTED EQU E3D_RAM+0x142  ; frame-presented (the card took the Present)
+E3D_P_SHOWN     EQU E3D_RAM+0x143  ; frame-shown (the last Present is on screen)
+E3D_P_MWAIT     EQU E3D_RAM+0x144  ; unit-mailbox-wait sources this frame (the units' parks)
+E3D_P_DMAWANT   EQU E3D_RAM+0x145
+E3D_P_FDONE     EQU E3D_RAM+0x146  ; 1 once the units are started
+E3D_P_TOOK      EQU E3D_RAM+0x147  ; 1 while the interrupts are the engine's
+E3D_P_OLDI      EQU E3D_RAM+0x148
+E3D_P_TOOKOUT   EQU E3D_RAM+0x149  ; 1 while the output stage has the card
+E3D_P_UNITSUP   EQU E3D_RAM+0x14A  ; 1 once the units were touched
+E3D_P_CUR       EQU E3D_RAM+0x14B  ; the unit the controller helpers talk to (0 the root)
+E3D_P_CTLOP     EQU E3D_RAM+0x14C
+E3D_P_CTLPTR    EQU E3D_RAM+0x14D  ; u16
+E3D_P_CTLLEN    EQU E3D_RAM+0x14F  ; u16
+E3D_P_ROWS      EQU E3D_RAM+0x151  ; each band's rows: 240 / units
+E3D_P_BANDLEN   EQU E3D_RAM+0x152  ; u16 each band's bytes
+E3D_P_SEG1      EQU E3D_RAM+0x154  ; u16 the part in the band's first page
+E3D_P_SEG2      EQU E3D_RAM+0x156  ; u16 the rest (0: none)
+E3D_P_SP        EQU E3D_RAM+0x158  ; u16 the stack at the public call, for e3d_fail
+E3D_P_PX        EQU E3D_RAM+0x15A  ; s16 a point being tried
+E3D_P_PZ        EQU E3D_RAM+0x15C
+E3D_P_POLYP     EQU E3D_RAM+0x15E  ; u16
+E3D_P_PCOUNT    EQU E3D_RAM+0x160
+E3D_P_CELLP     EQU E3D_RAM+0x161  ; u16
+E3D_P_DIST      EQU E3D_RAM+0x163
+E3D_P_DX        EQU E3D_RAM+0x164  ; s16
+E3D_P_DZ        EQU E3D_RAM+0x166
+E3D_P_ID        EQU E3D_RAM+0x168  ; 16 bytes: the identity record
+E3D_P_IMGP      EQU E3D_RAM+0x178  ; u16 the image being sent
+E3D_P_IMGLEN    EQU E3D_RAM+0x17A  ; u16
+E3D_P_IMGAT     EQU E3D_RAM+0x17C  ; u16 where it goes in the unit
+E3D_P_KEYS      EQU E3D_RAM+0x17E
+E3D_P_BX0       EQU E3D_RAM+0x180  ; s16 a box being tested: x0, z0, x1, z1
+E3D_P_BZ0       EQU E3D_RAM+0x182
+E3D_P_BX1       EQU E3D_RAM+0x184
+E3D_P_BZ1       EQU E3D_RAM+0x186
+E3D_P_MX        EQU E3D_RAM+0x188  ; s16 how far in from its x ends (negative: out)
+E3D_P_MZ        EQU E3D_RAM+0x18A  ; and from its z ends
+E3D_P_TEXN      EQU E3D_RAM+0x193  ; the world's textures (0..8)
+E3D_P_PART      EQU E3D_RAM+0x194  ; u16 the world's bytes before its textures
+E3D_P_TEXP      EQU E3D_RAM+0x196  ; u16 its first texture row
+E3D_P_NEWLV     EQU E3D_RAM+0x198  ; the kind e3d_check_world found: 1 a v1 world, 2 a v2 level
+E3D_P_WANTU     EQU E3D_RAM+0x199  ; the units the game asked for (a level always takes 16)
+E3D_P_MAXU      EQU E3D_RAM+0x19A  ; the most units loaded since e3d_init (e3d_leave resets them)
+E3D_P_SPANOK    EQU E3D_RAM+0x19B  ; 8 when the X2 has its span engine and E3D_OPT_NOSPANS is off
+E3D_P_SHAREOK   EQU E3D_RAM+0x19C  ; 16 when the controller has STORE GATHER and E3D_OPT_NOSHARE is off
+E3D_P_ROUND     EQU E3D_RAM+0x19D  ; the round being mailed: 0 a frame's only one, 16 the share round, 32 the draw round
+E3D_P_STARTED   EQU E3D_RAM+0x19E  ; 1 once the units are started
+E3D_P_GATHERP   EQU E3D_RAM+0x19F  ; u16 the STORE GATHER payload being sent
+E3D_P_CYCLEOK   EQU E3D_RAM+0x1A4  ; 64 when the units have their cycle counters (step 12)
+E3D_P_MFX       EQU E3D_RAM+0x1A5  ; the mouse's turn and pitch not yet made, in sixteenths of a step (0..15)
+E3D_P_MFY       EQU E3D_RAM+0x1A6
+E3D_P_ASYNC     EQU E3D_RAM+0x1AA  ; 1 in e3d_frame_begin (E3D_THINGS 1): the frame returns once its draw round is mailed
+E3D_P_NOWAIT    EQU E3D_RAM+0x1AB  ; 1 while that round is being mailed: e3d_round does not wait for the units
 ; Even bands (step 11, doc spec-bands)
-E3D_P_COSTS     EQU 0xA500  ; 16 x u16: the cost each unit counted for its band last frame (8192 T-states a unit)
-E3D_P_BFIRST    EQU 0xA520  ; 17 bytes: the bands' first rows the next frame's mails carry (the last 240)
-E3D_P_BUSED     EQU 0xA531  ; 17 bytes: the ones the last frame was drawn with
-E3D_P_BNEXT     EQU 0xA542  ; 17 bytes: where the costs put the boundaries (before the step)
-E3D_P_BSTEP     EQU 0xA553  ; u16 a sixteenth of the whole cost
-E3D_P_BTARGET   EQU 0xA555  ; u16 the cost the next boundary is at
-E3D_P_BBEFORE   EQU 0xA557  ; u16 the cost of the bands before this one
-E3D_P_BK        EQU 0xA559  ; the next boundary
-E3D_P_BB        EQU 0xA55A  ; the band
-E3D_P_SMALLP    EQU 0xA1B0  ; a short controller payload (16)
-E3D_P_XCMD      EQU 0xA1C0  ; an X2 command frame being built (32)
-E3D_P_FRAME     EQU 0xA200  ; the 40-byte request header
-E3D_P_RCV       EQU 0xA230  ; a receipt: 40-byte header + up to 80 payload bytes
-E3D_P_EPOCHS    EQU 0xA2B0  ; per unit: resource, execution, map epochs (3 x u32)
-E3D_P_MAILP     EQU 0xA370  ; the 73-byte mail frame
-E3D_P_MSETP     EQU 0xA3C0  ; MAIL SEND SET's payload: mask, ordinal at, 0, the frame, the epochs
-E3D_P_IMTABLE   EQU 0xA000  ; the IM 2 table: 257 bytes of 0xA1
-E3D_P_IMJUMP    EQU 0xA1A1  ; JP e3d_int
+E3D_P_COSTS     EQU E3D_RAM+0x500  ; 16 x u16: the cost each unit counted for its band last frame (8192 T-states a unit)
+E3D_P_BFIRST    EQU E3D_RAM+0x520  ; 17 bytes: the bands' first rows the next frame's mails carry (the last 240)
+E3D_P_BUSED     EQU E3D_RAM+0x531  ; 17 bytes: the ones the last frame was drawn with
+E3D_P_BNEXT     EQU E3D_RAM+0x542  ; 17 bytes: where the costs put the boundaries (before the step)
+E3D_P_BSTEP     EQU E3D_RAM+0x553  ; u16 a sixteenth of the whole cost
+E3D_P_BTARGET   EQU E3D_RAM+0x555  ; u16 the cost the next boundary is at
+E3D_P_BBEFORE   EQU E3D_RAM+0x557  ; u16 the cost of the bands before this one
+E3D_P_BK        EQU E3D_RAM+0x559  ; the next boundary
+E3D_P_BB        EQU E3D_RAM+0x55A  ; the band
+E3D_P_SMALLP    EQU E3D_RAM+0x1B0  ; a short controller payload (16)
+E3D_P_XCMD      EQU E3D_RAM+0x1C0  ; an X2 command frame being built (32)
+E3D_P_FRAME     EQU E3D_RAM+0x200  ; the 40-byte request header
+E3D_P_RCV       EQU E3D_RAM+0x230  ; a receipt: 40-byte header + up to 80 payload bytes
+E3D_P_EPOCHS    EQU E3D_RAM+0x2B0  ; per unit: resource, execution, map epochs (3 x u32)
+E3D_P_MAILP     EQU E3D_RAM+0x370  ; the 73-byte mail frame
+E3D_P_MSETP     EQU E3D_RAM+0x3C0  ; MAIL SEND SET's payload: mask, ordinal at, 0, the frame, the epochs
+E3D_P_IMTABLE   EQU E3D_RAM  ; the IM 2 table: 257 bytes, each E3D_P_IMJUMP's low byte
+E3D_P_IMJUMP    EQU ((E3D_RAM >> 8) + 5) * 257  ; JP e3d_int: each IM 2 table byte is its high and low byte
+    ASSERT E3D_P_IMJUMP >= E3D_RAM+0x560 && E3D_P_IMJUMP <= E3D_RAM+0x5FC
 E3D_P_UNITWORLD EQU 0x9000  ; where the units keep the world (e3d.job.asm E3J_WORLD)
 E3D_P_UNITTEX   EQU 0x2000  ; and the textures' rows (E3J_TEX)
+    IF E3D_THINGS == 0
 E3D_P_JOBLEN    EQU e3d_job_end - e3d_job_image
+    ENDIF
 E3D_P_JOB2LEN   EQU e3d_job2_end - e3d_job2_image
 
 ; --- The interrupt handler: the only reader of 7F9D. A read pops one source:
@@ -508,8 +513,12 @@ e3d_check_world:
     LD (E3D_P_NEWLV),A
     CP 2
     JP Z,e3d_check_level
+    IF E3D_THINGS
+    JR e3d_cw_bad         ; the things build has levels only (no v1 job)
+    ELSE
     CP 1
     JR NZ,e3d_cw_bad
+    ENDIF
     ; its length (header word 12) = the length given
     LD HL,(E3D_WORLDP)
     LD DE,12
@@ -649,6 +658,7 @@ e3d_load_unit:
     CALL e3d_load_image
     JR e3d_load_next
 e3d_load_world:
+    IF E3D_THINGS == 0
     LD HL,e3d_job_image
     LD (E3D_P_IMGP),HL
     LD HL,E3D_P_JOBLEN
@@ -692,6 +702,7 @@ e3d_load_row:
     LD (E3D_P_IMGAT),HL
     POP BC
     DJNZ e3d_load_row
+    ENDIF
 e3d_load_next:
     LD A,(E3D_P_CUR)
     LD HL,E3D_UNITS
@@ -931,6 +942,9 @@ e3d_frame:
     RET
 e3d_frame_go:
     CALL e3d_view_eye     ; the eye the units draw from (E3D_VIEW)
+    IF E3D_THINGS
+    CALL e3d_give_things  ; the frame's things to the share page
+    ENDIF
     ; Shared geometry (HW bit 4, doc spec-sharing): a share round first, its
     ; caches gathered into the store, then the draw round reads them there.
     LD A,(E3D_HW)
@@ -944,7 +958,21 @@ e3d_frame_go:
 e3d_frame_one:
     XOR A
 e3d_frame_draw:
+    IF E3D_THINGS
+    LD B,A
+    LD A,(E3D_P_ASYNC)
+    LD (E3D_P_NOWAIT),A   ; e3d_frame_begin's: the draw round mailed, not waited for
+    LD A,B
+    ENDIF
     CALL e3d_round
+    IF E3D_THINGS
+    XOR A
+    LD (E3D_P_NOWAIT),A
+    LD A,(E3D_P_ASYNC)
+    OR A
+    RET NZ                ; the units draw; e3d_frame_end shows it
+    ENDIF
+e3d_frame_after:
     ; even bands (HW bit 5): the next frame's from what this one cost
     LD A,(E3D_HW)
     AND 32
@@ -957,6 +985,30 @@ e3d_frame_draw:
     LD (E3D_FRAMES),HL
     OR A
     RET
+
+    IF E3D_THINGS
+; e3d_frame_begin, e3d_frame_end: see e3d.inc.
+e3d_frame_begin:
+    LD A,1
+    LD (E3D_P_ASYNC),A
+    CALL e3d_frame
+    PUSH AF
+    XOR A
+    LD (E3D_P_ASYNC),A
+    POP AF
+    RET
+e3d_frame_end:
+    LD (E3D_P_SP),SP
+    LD A,(E3D_STATE)
+    CP 1
+    JR Z,e3d_fe_go
+    LD A,E3D_ERR_REFUSED
+    SCF
+    RET
+e3d_fe_go:
+    CALL e3d_round_wait
+    JP e3d_frame_after
+    ENDIF
 
 ; e3d_round: every unit mailed this frame's job with E3D_P_ROUND = A (0 a
 ; frame's only round, 16 the share round, 32 the draw round with the shared
@@ -972,7 +1024,7 @@ e3d_round:
     CALL e3d_mail_set
     LD A,(E3D_P_STARTED)
     OR A
-    JR NZ,e3d_round_wait
+    JR NZ,e3d_round_mailed
     LD A,1
 e3d_round_start:
     LD (E3D_P_CUR),A
@@ -999,6 +1051,12 @@ e3d_round_unit:
 e3d_round_started:
     LD A,1
     LD (E3D_P_STARTED),A
+e3d_round_mailed:
+    IF E3D_THINGS
+    LD A,(E3D_P_NOWAIT)
+    OR A
+    RET NZ                ; mailed; the game works while the units draw
+    ENDIF
     ; Every unit's part done when it has parked.
 e3d_round_wait:
     LD A,(E3D_P_UDONE)

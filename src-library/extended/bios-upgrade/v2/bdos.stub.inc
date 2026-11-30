@@ -309,6 +309,16 @@ BdosGate0000:
     CALL StubClose
     JP 0x0000
 
+; StubMove: BC bytes from HL to DE with the window closed, so the caller's
+; memory the window hides is reached, then the window open again (the
+; pointer's calls of 115, run from the page). Clobbers A, BC, DE, HL.
+StubMove:
+    PUSH BC
+    CALL StubClose
+    POP BC
+    LDIR
+    JP StubOpen
+
 ; BdosDirToUser: the 128-byte directory record (DE) to the caller's DMA (HL),
 ; with the window closed, as the BDOS's move would.
 BdosDirToUser:

@@ -2,7 +2,9 @@
 
 Every extended HC2000 with the expansion row has a mouse: the PC's mouse, moved into the machine.
 A program reads it through two ports of its own, or through the Kempston mouse's ports for software
-written for that mouse, and can have an interrupt when it moves. MOUSE, in C:/bin, shows it working.
+written for that mouse, and can have an interrupt when it moves. With the X2 card, the card's
+pointer follows the mouse by itself, and the mouse driver (BDOS call 115) says where it is. MOUSE,
+in C:/bin, shows both.
 
 ## In the App
 Click the machine's screen to give it the mouse; a line over the screen says the mouse is in the
@@ -95,9 +97,31 @@ For software written for the Kempston mouse, three read-only ports share the sam
 FADFh's bit 0 is the right button, bit 1 the left, bit 2 the middle and bit 3 always 1; bits 4-7
 count the wheel. X and Y wrap around. Reading them clears nothing.
 
+## The pointer and the driver
+On a machine with the X2 card, the card draws a pointer that follows the mouse with no program and
+no wait, in every mode. A program shows it, hides it, sets its shape and asks where it is through
+BDOS call 115 (E = 20h to 24h), which runs from the paged BDOS and costs the TPA nothing. The
+[X2](dev/X2) document has the calls and the card's own frames.
+
+```
+        LD DE,STATE     ; 18 bytes for the answer
+        LD C,26         ; the DMA
+        CALL 5
+        LD DE,0321H     ; show it, following the mouse
+        LD C,115
+        CALL 5
+        LD DE,0020H     ; where is it? A = the buttons
+        LD C,115
+        CALL 5          ; STATE: x, y, column, row ...
+```
+
 ## MOUSE
-MOUSE shows a pointer that follows the mouse, the buttons and the counts, using the interrupt as
-above; any key stops it. On a machine without the mouse it says so and stops.
+MOUSE shows the card's pointer through the driver: where it is, the console cell under it, the
+buttons and the wheel. The right button gives the next shape; any key hides the pointer and stops.
+
+MOUSE /I reads the mouse itself instead, by its interrupt as above, and draws a + that follows it,
+with the buttons and the counts. A machine without the card's pointer does this too. On a machine
+without the mouse MOUSE says so and stops.
 
 ## Where the source is
 C:/src/MOUSE.ASM. When the emulator is built, its assembler on the PC

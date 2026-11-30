@@ -9,7 +9,7 @@ namespace Hc2000.Tools;
 /// joined by portals at any angle, lightmaps, the palette and colormap (E3dLevel).</summary>
 public static class WorldCommand
 {
-    public const string Usage = "usage: hc world source.world|source.map -o out.w3d";
+    public const string Usage = "usage: hc world source.world|source.map|source.sounds -o out.w3d|out.snd";
 
     public static int Run(string[] args, TextWriter stdout, TextWriter error)
     {
@@ -25,6 +25,7 @@ public static class WorldCommand
         try { text = File.ReadAllText(source); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { error.WriteLine($"hc world: {source}: {ex.Message}"); return 1; }
         if (source.EndsWith(".map", StringComparison.OrdinalIgnoreCase)) return Level(source, text, output, stdout, error);
+        if (source.EndsWith(".sounds", StringComparison.OrdinalIgnoreCase)) return Sounds(source, text, output, stdout, error);
         var world = E3dWorld.Compile(text, Path.GetFileName(source));
         if (!world.Success)
         {
@@ -34,6 +35,22 @@ public static class WorldCommand
         File.WriteAllBytes(output, world.Image!);
         stdout.WriteLine($"{Path.GetFileName(output)}: {world.Rooms.Count} rooms, {world.Doors.Count} doors, {world.Vertices} corners, " +
             $"{world.Faces} faces, {world.Image!.Length} bytes");
+        return 0;
+    }
+
+    /// <summary>A game's sound bank: the source lists the sounds by name, one a line (# comments), in the bank's order;
+    /// today the FRAGHOLD bank (Hc2000.Asm.Fraghold.FragholdSounds), whose names it must list.</summary>
+    private static int Sounds(string source, string text, string output, TextWriter stdout, TextWriter error)
+    {
+        var names = text.Split('\n').Select(l => l.Split('#')[0].Trim()).Where(l => l.Length > 0).ToArray();
+        if (!names.SequenceEqual(Hc2000.Asm.Fraghold.FragholdSounds.Names))
+        {
+            error.WriteLine($"hc world: {source}: the sounds must be {string.Join(", ", Hc2000.Asm.Fraghold.FragholdSounds.Names)}, in that order");
+            return 1;
+        }
+        var bank = Hc2000.Asm.Fraghold.FragholdSounds.Bank();
+        File.WriteAllBytes(output, bank);
+        stdout.WriteLine($"{Path.GetFileName(output)}: {names.Length} sounds, {bank.Length} bytes");
         return 0;
     }
 

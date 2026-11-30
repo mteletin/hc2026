@@ -19,18 +19,21 @@ internal readonly record struct X2Command(X2CommandKind Kind, int X = 0, int Y =
 // before it, which restores the console fresh, as it did then.
 // ModeBack and ModeFront (the metadata, hc2000-x2-snapshot-modes): MODE 1 and 2's back and front planes, which are not in
 // the arena (only MODE 0's are, in the RAM asset); null in MODE 0.
+// Cursor (hc2000-mouse-cursor-driver): the pointer, written only when not at power-on.
 internal sealed record X2EngineState(int Version, X2CommandState State, X2Command Active, uint Tag,
     long DueTick, long Token, bool PresentPending, ExpansionX2SurfaceState Back, byte[] Front, ExpansionX2SurfaceState Display,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool ShowsUla = false,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int ConsoleFont = 0,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] X2ConsoleState? Console = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] X2ConsoleState? Console = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] X2CursorState? Cursor = null);
 internal sealed record X2EngineMetadata(int Version, X2CommandState State, X2Command Active, uint Tag,
     long DueTick, long Token, bool PresentPending, uint[] BackPalette, ExpansionX2SurfaceState Display,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool ShowsUla = false,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int ConsoleFont = 0,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] X2ConsoleState? Console = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] byte[]? ModeBack = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] byte[]? ModeFront = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] byte[]? ModeFront = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] X2CursorState? Cursor = null);
 
 /// <summary>
 /// Internal bounded X2 command engine. V1 timing is a deterministic software policy, not a
@@ -76,9 +79,13 @@ internal sealed class ExpansionX2Engine
         displayed = new(front.ToArray(), initial.Palette, 0);
         scheduler.RegisterDevice(deviceId, Complete);
         Console = new ExpansionX2Console(this);
+        Cursor = new ExpansionX2Cursor(this);
     }
 
     public ExpansionX2Console Console { get; }
+
+    /// <summary>The pointer the card lays over its output (hc2000-mouse-cursor-driver).</summary>
+    public ExpansionX2Cursor Cursor { get; }
     public int Mode => surface.Mode;
 
     /// <summary>The mode number of the ULA picture (BDOS 115 and the 0xB2 receipt): 4, so 3 stays the invalid value programs
@@ -216,7 +223,10 @@ internal sealed class ExpansionX2Engine
             for (var index = 0; index < raw.Length && index < count; index++)
                 pixels[index] = displayed.Palette[raw[index]];
         }
-        return Buffers.Lend(new VideoFrame(masterTick, width, height, pixels));
+        var published = new VideoFrame(masterTick, width, height, pixels);
+        Console.DrawCursorOver(published, masterTick, displayed.Palette);
+        Cursor.DrawOver(published);
+        return Buffers.Lend(published);
     }
 
     internal void ConsoleDrawGlyph(int x, int y, int fontW, int fontH, ReadOnlySpan<byte> bitmap, byte fg, byte bg)
@@ -323,8 +333,8 @@ internal sealed class ExpansionX2Engine
         }
     }
 
-    // Rows are copied from the far end first when the copy moves down, so an overlapping copy (a line inserted, ESC ^Z)
-    // does not copy a row it has already written (hc2000-v2-vga-card: it smeared the cursor's line down the screen).
+    // Rows are copied from the far end first when the copy moves down, so an overlapping copy (a line inserted, ESC ^Z
+    // and ESC L) does not copy a row it has already written (hc2000-x2-console-terminal: it smeared the first line down).
     private void CopyFront(int sx, int sy, int dx, int dy, int w, int h)
     {
         var dispPixels = displayed.Pixels;
@@ -367,14 +377,14 @@ internal sealed class ExpansionX2Engine
     internal FrameBuffers Buffers { get; } = new();
 
     internal X2EngineState CaptureState() => new(1, State, active, Tag, DueTick, token, presentPending,
-        surface.Capture(), activeFront.ToArray(), CaptureDisplay(), showsUla, Console.FontChoice + 1, Console.CaptureState());
+        surface.Capture(), activeFront.ToArray(), CaptureDisplay(), showsUla, Console.FontChoice + 1, Console.CaptureState(), Cursor.CaptureState());
 
     // MODE 0's two live planes belong to the RAM asset. Only palette and the detached displayed frame need their own
     // metadata there; restoring these must not create a second authority for RAM bytes. MODE 1 and 2's planes are the
     // card's own memory, not the arena's, so the metadata carries them (hc2000-x2-snapshot-modes).
     internal X2EngineMetadata CaptureMetadata() => new(1, State, active, Tag, DueTick, token, presentPending,
         surface.CapturePalette(), CaptureDisplay(), showsUla, Console.FontChoice + 1, Console.CaptureState(),
-        Mode == 0 ? null : surface.CurrentPixels.ToArray(), Mode == 0 ? null : activeFront.ToArray());
+        Mode == 0 ? null : surface.CurrentPixels.ToArray(), Mode == 0 ? null : activeFront.ToArray(), Cursor.CaptureState());
 
     // The full state the metadata stands for: MODE 0's planes from the arena (restored with the RAM), MODE 1 and 2's from
     // the metadata (or blank, for a snapshot that has none). The placeholders are sized by the metadata's mode.
@@ -390,7 +400,7 @@ internal sealed class ExpansionX2Engine
         var back = mode == 0 ? arena ? surface.Mode0Plane.ToArray() : new byte[bytes] : state.ModeBack ?? new byte[bytes];
         var shown = mode == 0 ? arena ? front.ToArray() : new byte[bytes] : state.ModeFront ?? new byte[bytes];
         return new(state.Version, state.State, state.Active, state.Tag, state.DueTick, state.Token, state.PresentPending,
-            new(back, state.BackPalette, mode), shown, state.Display, state.ShowsUla, state.ConsoleFont, state.Console);
+            new(back, state.BackPalette, mode), shown, state.Display, state.ShowsUla, state.ConsoleFont, state.Console, state.Cursor);
     }
 
     internal void ValidateMetadata(X2EngineMetadata state, long now, IReadOnlyList<DeviceEvent> events) =>
@@ -418,6 +428,7 @@ internal sealed class ExpansionX2Engine
         ArgumentNullException.ThrowIfNull(state);
         ArgumentNullException.ThrowIfNull(events);
         if (state.Version != 1 || now < 0 || !Enum.IsDefined(state.State) || state.ConsoleFont is < 0 or > 3 ||
+            !ExpansionX2Cursor.Valid(state.Cursor) ||
             !ExpansionX2Surface.ValidState(state.Back) || !ExpansionX2Surface.ValidState(state.Display) ||
             state.Back.Mode != state.Display.Mode ||
             state.Front is null || state.Front.Length != ExpansionX2Surface.PlaneBytes(state.Display.Mode) ||
@@ -476,6 +487,7 @@ internal sealed class ExpansionX2Engine
         token = state.Token;
         presentPending = state.PresentPending;
         showsUla = state.ShowsUla;
+        Cursor.AdoptState(state.Cursor);
     }
 
     private void Complete(DeviceEvent item)

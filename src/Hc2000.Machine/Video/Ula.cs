@@ -171,6 +171,9 @@ public sealed class Ula : IPortDevice
                 raster[RasterWidth * RasterHeight + offset + x] = (bits & (0x80 >> x)) != 0 ? ink : 0;
     }
 
+    /// <summary>Where the 256 by 192 picture starts in the frames published (the X2's pointer is laid over it there).</summary>
+    public (int Left, int Top) PictureOrigin { get; private set; } = (48, 40);
+
     private void Publish(long tick)
     {
         var width = fullRaster ? RasterWidth : 352;
@@ -180,6 +183,7 @@ public sealed class Ula : IPortDevice
         // display has a 48-pixel left border. Retain lines16..311 (eight blank,32 top,192 display,64 bottom).
         var displayX = (int)(frameClock.Timing.FirstPixelTick % FrameTiming.LineTicks / FrameTiming.CharacterTicks) * 8;
         var left = (displayX - 48 + RasterWidth) % RasterWidth;
+        PictureOrigin = fullRaster ? (displayX, 16 + 40) : (48, 40);
         for (var y = 0; y < height; y++)
             for (var x = 0; x < width; x++)
                 pixels[y * width + x] = raster[(y + (fullRaster ? 0 : 16)) * RasterWidth +

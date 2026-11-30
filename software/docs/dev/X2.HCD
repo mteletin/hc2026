@@ -36,6 +36,7 @@ From a program, BDOS call 115 does all this:
 - E = 0, 1 or 2 switches to that mode, E = 4 to the ULA mode.
 - E = 10h, 11h or 12h picks FONT 0, 1 or 2.
 - E = FFh returns the mode in A (4 for the ULA mode), E = FEh the font.
+- E = 20h to 24h run the pointer: the mouse driver (below).
 - A = FFh when there is no card.
 
 The console is on the card when the IOBYTE's console bits (address 3, bits 0-1) are 3.
@@ -48,7 +49,7 @@ that finds mode 4 in the B2h receipt knows the HC screen is the one in front of 
 - 759Dh: a read is the status (below); a write of 1 opens a command frame and 2 sends it.
 - 769Dh: a read is the last frame's result; a write is a frame's next byte, or, with no frame open,
 a character for the console.
-- 779Dh: a write of B1h, B2h, B3h or B4h chooses a receipt; a read is the receipt's next byte.
+- 779Dh: a write of B1h to B5h chooses a receipt; a read is the receipt's next byte.
 
 Use IN A,(C) and OUT (C),A with BC set to the whole port number.
 
@@ -65,9 +66,25 @@ and paper, ESC B and ESC Y to clear, CR, LF (which scrolls at the bottom), CAN t
 Frame 32 sends several characters at once, frame 33 sets the console's attribute and frame 34 its
 font.
 
+**Terminal codes.** The console also does what a full-screen remote program needs, so SSH can
+give it the whole console. Counts and rows are two digits each, as in ESC W below:
+- ESC T top bottom: the scroll region; LF at its bottom scrolls it. A bottom not below the top
+gives back the whole screen.
+- ESC L n, ESC M n: n lines in or out at the cursor, inside the region.
+- ESC S n, ESC D n: the region up or down n lines.
+- ESC N n, ESC K n, ESC X n: n characters in, out, or blanked at the cursor.
+- ESC V, ESC v: to the alternate screen, the main one kept, and back.
+- ESC H, ESC h: the cursor stops at the right edge (for a program that wraps by itself), and
+goes on past it again.
+
 **The wide cursor code** reaches every cell of the biggest console, FONT 2 in MODE 2's 320 x 128:
 ESC W, then the row and the column as two digits each, high digit first, each digit 20h plus 0 to
 63. Row 120, column 300 is ESC W 21h 58h 24h 4Ch (120 = 1 x 64 + 56, 300 = 4 x 64 + 44).
+
+**The cursor** shows where the next character goes: the card inverts its cell, 16 frames shown
+and 16 hidden, and keeps it shown while text arrives. ESC u hides it, ESC t shows it again. A
+drawing frame (commands 1-15) takes it off the screen until the console takes text again. The
+card lays it over the picture as the picture leaves, so what is drawn is never changed.
 
 ## Drawing: command frames
 1. Read 759Dh until bit 0 (busy) is clear.
@@ -114,7 +131,55 @@ attribute, cursor shown, inverse, alternate shapes, font, cell width, cell heigh
 - B1h, the picture load: B1h, 1, the load's phase, its result, progress (4), total (4), tag (4), DMA
 state, DMA refusal.
 
+- B5h, the pointer: see the pointer, below.
+
 (2) and (4) are numbers of two and four bytes, low byte first.
+
+## The pointer
+The card lays a pointer over whatever it shows, the ULA mode included, as the picture leaves it:
+the picture underneath is never written. It is hidden at power-on. From the mouse's first report
+it follows the mouse by itself, with no program and no wait: a program only asks where it is.
+
+- The shape is 16 x 16, two bits a pixel, four bytes a row, the leftmost pixel in a byte's top
+two bits: 0 shows the picture through, 1 is black, 2 white, 3 the picture's colour inverted.
+- Five shapes are built in: 0 the arrow (at power-on), 1 the hand, 2 the text beam, 3 the cross,
+4 busy. A program may load its own.
+- The hot spot is the shape's pixel that marks the pointer's place.
+- The place is a pixel of the picture shown: 256 x 192 in the ULA mode, else the mode's own.
+- A shape pixel covers 1 pixel in the ULA mode and MODE 0, 2 x 2 in MODE 1 and 4 x 4 in MODE 2,
+so the pointer looks the same size in each.
+- Following the mouse, a count moves it half a pixel in the ULA mode and MODE 0, one in MODE 1
+and two in MODE 2: it crosses the screen at the same pace in each. A change of mode keeps its
+place on the screen.
+
+Its frames leave the ULA mode as it is:
+- 40 Pointer (flags): bit 0 shown, bit 1 follows the mouse.
+- 41 Place (x, y): the pointer to a pixel, held inside the picture.
+- 42 Shape (n): a built-in shape, with its hot spot.
+- 43 Rows (first row, count, the rows): 1 to 5 rows of a program's own shape, 4 bytes each.
+- 44 Hot spot (x, y): 0 to 15 each.
+
+**Receipt B5h:** B5h, 1, then:
+- x (2) and y (2);
+- the console column (2) and row (2) under it (in the ULA mode the HC console's 4 x 8 cells);
+- the buttons: bit 0 left, 1 right, 2 middle;
+- the wheel's notches since the last B5h, signed;
+- the flags, as frame 40 sets them;
+- the shape (FFh: a program's own), the hot spot's x and y;
+- the picture's width (2) and height (2).
+
+**The mouse driver.** BDOS call 115 runs the pointer for a program, from the paged BDOS, so the
+driver costs the TPA nothing. Blocks cross through the program's DMA (BDOS 26), wherever it is:
+- E = 20h: the state, 18 bytes to the DMA (the B5h receipt from x on); A = the buttons.
+- E = 21h, D = the flags: 3 shows the pointer following the mouse, 2 hides it.
+- E = 22h, D = a built-in shape.
+- E = 23h: a program's own shape, 66 bytes at the DMA: the 64 bytes of rows, then the hot spot's
+x and y.
+- E = 24h: the pointer to x, y, two numbers of two bytes at the DMA.
+- A = 0 when done; FFh without the card, or for a shape the driver does not have.
+
+MOUSE in C:/bin shows it (see [the mouse](dev/MOUSE)). SYSINFO names it X2 POINTER: capability bit
+24 of the identity record.
 
 ## Example: the mode, in colour
 ```

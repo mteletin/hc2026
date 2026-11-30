@@ -1362,10 +1362,16 @@ CopyText:
 SendSize:
     LD A,7
     LD (Request+4),A
-    LD A,(ScrCols)
-    LD (Request+5),A
-    LD A,X6_PARAM
+; The columns: a byte, or a word past 255 (the card's 320).
+    LD HL,(ScrCols)
+    LD (Request+5),HL
+    LD A,H
+    OR A
     LD B,2
+    JR Z,SendSizeCols
+    INC B
+SendSizeCols:
+    LD A,X6_PARAM
     CALL Ask
     RET NZ
     LD A,8
@@ -1379,12 +1385,20 @@ SendSize:
 ; SendResize: report the active geometry to the connected SSH peer.
 ; Clobbers everything.
 SendResize:
-    LD A,(ScrCols)
-    LD (Request+4),A
+    LD HL,(ScrCols)
+    LD (Request+4),HL
     LD A,(ScrRows)
+    LD B,2
+    INC H
+    DEC H
+    JR Z,SendResizeRows
+    LD (Request+6),A
+    LD A,X6_RESIZE
+    LD B,3
+    JP Ask
+SendResizeRows:
     LD (Request+5),A
     LD A,X6_RESIZE
-    LD B,2
     JP Ask
 
 ; ConnectDefault: the host's default connection. USE DEFAULT stages its
@@ -1821,14 +1835,7 @@ TermModePoll:
     LD A,(PreviousMode)
     CP B
     RET Z
-    XOR A
-    LD (VgaCursorShown),A
-    LD (Row),A
-    LD (Col),A
-    LD (Top),A
-    LD (WrapNext),A
-    LD A,(LastRow)
-    LD (Bot),A
+    CALL HomeTerm
 ; The card's console starts a new mode black on white with its cursor home:
 ; the session's colours are set again and nothing is taken as already sent.
     LD A,(CardCon)
@@ -1838,8 +1845,12 @@ TermModePoll:
     LD (HcAttrOk),A
     LD (HcRow),A
     LD (HcCol),A
+    LD (InAlt),A
     LD A,0x07
     CALL CardSetAttr
+    LD A,(Direct)
+    OR A
+    CALL NZ,DirectStart
 TermModeClear:
     CALL ClearAll
     JP SendResize
@@ -1864,12 +1875,21 @@ TermQuit:
 
 ; TermReset: a fresh terminal: defaults, the whole screen cleared in the
 ; session's colours. Clobbers everything.
-TermReset:
+; HomeTerm: the cursor home, the whole screen the region, no wrap pending.
+; Out: A = 0. Clobbers nothing else.
+HomeTerm:
+    LD A,(LastRow)
+    LD (Bot),A
     XOR A
+    LD (VgaCursorShown),A
     LD (Row),A
     LD (Col),A
+    LD (Col+1),A
     LD (Top),A
     LD (WrapNext),A
+    RET
+TermReset:
+    CALL HomeTerm
     LD (Decckm),A
     LD (G0),A
     LD (G1),A
@@ -1882,13 +1902,11 @@ TermReset:
     LD (HcAttrOk),A
     LD (SavRow),A
     LD (SavCol),A
+    LD (SavCol+1),A
     LD (Bold),A
-    LD (VgaCursorShown),A
     LD (VgaCursorOff),A
     LD (VgaBatches),A
     LD (InAlt),A
-    LD A,(LastRow)
-    LD (Bot),A
     LD A,1
     LD (AutoWrap),A
     LD A,SessAttr
@@ -1911,6 +1929,9 @@ TermResetHc:
     LD (CardSaved),A
     LD A,0x07
     CALL CardSetAttr
+    LD A,(Direct)
+    OR A
+    CALL NZ,DirectStart
     JR TermResetScreen
 TermResetHcBorder:
     CALL BorderSession
@@ -1964,6 +1985,9 @@ TermRestoreEnd:
 ; On the card: normal glyphs, not inverse (EmitAttr with no colour change),
 ; then CP/M's attribute exactly as it was (bright included).
 TermRestoreCard:
+    LD A,(Direct)
+    OR A
+    CALL NZ,DirectEnd
     LD A,(HcAttr)
     AND 0x3F
     CALL EmitAttr
@@ -2156,6 +2180,21 @@ SendDecUnits:
     ADD A,'0'
     JP SendAdd
 
+; SendDecW: HL in decimal (DecWrite's digits). Clobbers everything.
+SendDecW:
+    LD DE,DecText
+    CALL DecWrite
+    LD HL,DecText
+SendDecWNext:
+    LD A,(HL)
+    OR A
+    RET Z
+    PUSH HL
+    CALL SendAdd
+    POP HL
+    INC HL
+    JR SendDecWNext
+
 ; ===========================================================================
 ; Feed: one byte of the remote's output, through the parser. Clobbers
 ; everything.
@@ -2295,16 +2334,18 @@ ControlEsc:
 ControlCr:
     XOR A
     LD (Col),A
+    LD (Col+1),A
     LD (WrapNext),A
     RET
 ControlBs:
     XOR A
     LD (WrapNext),A
-    LD A,(Col)
-    OR A
+    LD HL,(Col)
+    LD A,H
+    OR L
     RET Z
-    DEC A
-    LD (Col),A
+    DEC HL
+    LD (Col),HL
     RET
 
 ; FeedEsc: the byte after ESC.
@@ -2392,6 +2433,7 @@ EscSkip:
 EscNel:
     XOR A
     LD (Col),A
+    LD (Col+1),A
     JP LineFeed
 
 ; FeedCharset: ESC ( x or ESC ) x: '0' is DEC line drawing, anything else
@@ -2561,6 +2603,17 @@ StoreParam:
     ADD A,247-0x17
 StoreParamPut:
     LD (HL),A
+    LD A,(NParam)
+    ADD A,A
+    LD L,A
+    LD H,0
+    PUSH DE
+    LD DE,ParamsW-2
+    ADD HL,DE
+    POP DE
+    LD (HL),E
+    INC HL
+    LD (HL),D
 StoreParamDone:
     LD HL,0
     LD (ParamCur),HL
@@ -2594,6 +2647,27 @@ P1Def:
     OR A
     RET NZ
     INC A
+    RET
+; P0DefW / P1DefW: the first / second parameter whole, in HL, 1 for 0 or
+; absent. Clobbers A.
+P0DefW:
+    LD HL,0
+    LD A,(NParam)
+    OR A
+    JR Z,PDefWOne
+    LD HL,(ParamsW)
+    JR PDefWOne
+P1DefW:
+    LD HL,0
+    LD A,(NParam)
+    CP 2
+    JR C,PDefWOne
+    LD HL,(ParamsW+2)
+PDefWOne:
+    LD A,H
+    OR L
+    RET NZ
+    INC HL
     RET
 
 ; The CSI finals: the byte, then the handler.
@@ -2711,24 +2785,31 @@ CursorDownClamp:
     JR CursorUpSet
 CsiCuf:
     CALL P0Def
-    LD B,A
-    LD A,(Col)
-    ADD A,B
-    JR NC,CsiCufFits
-    LD A,255
-CsiCufFits:
-    CALL ClampCol
+    LD E,A
+    LD D,0
+    LD HL,(Col)
+    ADD HL,DE
+; ColClampSet: HL at most the last column, then ColSetHL.
+ColClampSet:
+    CALL ClampColHL
+    JR ColSetHL
+; ColSet: A = the column; ColSetHL: HL = the column. Both end a pending wrap.
 ColSet:
-    LD (Col),A
+    LD L,A
+    LD H,0
+ColSetHL:
+    LD (Col),HL
     XOR A
     LD (WrapNext),A
     RET
 CsiCub:
     CALL P0Def
-    LD B,A
-    LD A,(Col)
-    SUB B
-    JR NC,ColSet
+    LD E,A
+    LD D,0
+    LD HL,(Col)
+    OR A
+    SBC HL,DE
+    JR NC,ColSetHL
     XOR A
     JR ColSet
 CsiCnl:
@@ -2740,10 +2821,9 @@ CsiCpl:
     XOR A
     JR ColSet
 CsiCha:
-    CALL P0Def
-    DEC A
-    CALL ClampCol
-    JR ColSet
+    CALL P0DefW
+    DEC HL
+    JR ColClampSet
 CsiVpa:
     CALL P0Def
     DEC A
@@ -2754,19 +2834,26 @@ CsiCup:
     DEC A
     CALL ClampRow
     LD (Row),A
-    CALL P1Def
-    DEC A
-    CALL ClampCol
-    JR ColSet
+    CALL P1DefW
+    DEC HL
+    JR ColClampSet
 
-; ClampCol / ClampRow: A at most the screen's last column / row. Keeps
-; everything else.
-ClampCol:
+; ClampColHL: HL at most the screen's last column. Keeps everything else.
+ClampColHL:
+    PUSH DE
     PUSH HL
-    LD HL,LastCol
-    CP (HL)
-    JR C,ClampDone
-    LD A,(HL)
+    LD DE,(LastCol)
+    EX DE,HL
+    OR A
+    SBC HL,DE
+    POP HL
+    JR NC,ClampColHLDone
+    LD HL,(LastCol)
+ClampColHLDone:
+    POP DE
+    RET
+
+; ClampRow: A at most the screen's last row. Keeps everything else.
 ClampDone:
     POP HL
     RET
@@ -2781,11 +2868,12 @@ ClampRow:
 
 ; Tabs every 8 columns.
 TabForward:
-    LD A,(Col)
+    LD HL,(Col)
+    LD A,L
     OR 7
-    INC A
-    CALL ClampCol
-    JP ColSet
+    LD L,A
+    INC HL
+    JP ColClampSet
 CsiCht:
     CALL P0Def
     LD B,A
@@ -2799,12 +2887,15 @@ CsiCbt:
     CALL P0Def
     LD B,A
 CsiCbtLoop:
-    LD A,(Col)
-    OR A
-    JR Z,ColSet
-    DEC A
+    LD HL,(Col)
+    LD A,H
+    OR L
+    JP Z,ColSetHL
+    DEC HL
+    LD A,L
     AND 0xF8
-    LD (Col),A
+    LD L,A
+    LD (Col),HL
     DJNZ CsiCbtLoop
     XOR A
     LD (WrapNext),A
@@ -2815,6 +2906,8 @@ CsiEd:
     XOR A
     LD (WrapNext),A
     CALL Param0
+    CALL IfDirect
+    DW DirectEd
     CALL RowCol
     OR A
     JP Z,EraseBelow
@@ -2826,6 +2919,8 @@ CsiEl:
     XOR A
     LD (WrapNext),A
     CALL Param0
+    CALL IfDirect
+    DW DirectEl
     CALL RowCol
     OR A
     JP Z,EraseRight
@@ -2839,6 +2934,8 @@ CsiEch:
     XOR A
     LD (WrapNext),A
     CALL P0Def
+    CALL IfDirect
+    DW DirectEch
     CALL RowColClamp
     PUSH DE
     PUSH BC
@@ -2857,6 +2954,8 @@ CsiIch:
     XOR A
     LD (WrapNext),A
     CALL P0Def
+    CALL IfDirect
+    DW DirectIch
     CALL RowColClamp
     LD A,B
     LD (ShiftBy),A
@@ -2911,6 +3010,8 @@ CsiDch:
     XOR A
     LD (WrapNext),A
     CALL P0Def
+    CALL IfDirect
+    DW DirectDch
     CALL RowColClamp
     LD A,B
     LD (ShiftBy),A
@@ -2966,6 +3067,8 @@ CsiDchFill:
 ; the cursor goes to the line's start.
 CsiIl:
     CALL P0Def
+    CALL IfDirect
+    DW DirectIl
     LD B,A
 CsiIlLoop:
     PUSH BC
@@ -2984,6 +3087,8 @@ CsiIlOut:
     RET
 CsiDl:
     CALL P0Def
+    CALL IfDirect
+    DW DirectDl
     LD B,A
 CsiDlLoop:
     PUSH BC
@@ -2999,6 +3104,7 @@ CsiDlLoop:
 CsiLineHome:
     XOR A
     LD (Col),A
+    LD (Col+1),A
     LD (WrapNext),A
     RET
 
@@ -3017,6 +3123,8 @@ InRegion:
 ; SU / SD: the scroll region n lines up / down.
 CsiSu:
     CALL P0Def
+    CALL IfDirect
+    DW DirectSu
     LD B,A
 CsiSuLoop:
     PUSH BC
@@ -3033,6 +3141,8 @@ CsiSd:
     CP 2
     RET NC
     CALL P0Def
+    CALL IfDirect
+    DW DirectSd
     LD B,A
 CsiSdLoop:
     PUSH BC
@@ -3086,9 +3196,9 @@ CsiDsrCursor:
     CALL SendDec
     LD A,';'
     CALL SendAdd
-    LD A,(Col)
-    INC A
-    CALL SendDec
+    LD HL,(Col)
+    INC HL
+    CALL SendDecW
     LD A,'R'
     JP SendAdd
 
@@ -3199,13 +3309,31 @@ AltEnter:
     RET NZ
     INC A
     LD (InAlt),A
-    JP ClearAll
+    LD A,(Direct)
+    OR A
+    JP Z,ClearAll
+; Direct: the card keeps the main screen (ESC V) and shows a clear one, its
+; cursor home.
+    LD A,'V'
+    CALL EscOut
+    JP DirectHomed
 AltLeave:
     LD A,(InAlt)
     OR A
     RET Z
     XOR A
     LD (InAlt),A
+    LD A,(Direct)
+    OR A
+    RET Z
+; Direct: the main screen back as it was (ESC v): its cursor and colours are
+; the card's own again, so both are set anew before the next character.
+    LD A,'v'
+    CALL EscOut
+    XOR A
+    LD (HcAttrOk),A
+    DEC A
+    LD (CardRow),A
     RET
 
 DecCursorKeys:
@@ -3229,10 +3357,8 @@ DecCursor:
     LD (VgaCursorOff),A
     JP VgaHideCursor
 DecCursorHc:
-    LD A,Esc
-    CALL Out
     LD A,'u'
-    JP Out
+    JP EscOut
 
 ; CursorShow: the cursor on: the HC console's blinking one (ESC t), or the
 ; VGA's drawn one. Clobbers A.
@@ -3244,17 +3370,15 @@ CursorShow:
     LD (VgaCursorOff),A
     RET
 CursorShowHc:
-    LD A,Esc
-    CALL Out
     LD A,'t'
-    JP Out
+    JP EscOut
 
 ; SaveCursor / RestoreCursor: position, attribute and character sets.
 SaveCursor:
     LD A,(Row)
     LD (SavRow),A
-    LD A,(Col)
-    LD (SavCol),A
+    LD HL,(Col)
+    LD (SavCol),HL
     LD A,(CurAttr)
     LD (SavAttr),A
     LD A,(G0)
@@ -3269,8 +3393,8 @@ SaveCursor:
 RestoreCursor:
     LD A,(SavRow)
     LD (Row),A
-    LD A,(SavCol)
-    LD (Col),A
+    LD HL,(SavCol)
+    LD (Col),HL
     LD A,(SavAttr)
     LD (CurAttr),A
     LD A,(SavG0)
@@ -3623,6 +3747,8 @@ FindCharSkip1:
 ; PutGlyph: one glyph (A) at the cursor, with the pending wrap of the last
 ; column, as an xterm does. Clobbers everything.
 PutGlyph:
+    CALL IfDirect
+    DW PutGlyphDirect
     LD (LastGlyph),A
     PUSH AF
     LD A,(WrapNext)
@@ -3631,6 +3757,7 @@ PutGlyph:
     XOR A
     LD (WrapNext),A
     LD (Col),A
+    LD (Col+1),A
     CALL LineFeed
 PutGlyphAt:
     CALL RowCol
@@ -3950,10 +4077,8 @@ MoveHcGo:
     LD (HcRow),A
     LD A,E
     LD (HcCol),A
-    LD A,Esc
-    CALL Out
     LD A,'A'
-    CALL Out
+    CALL EscOut
     LD A,D
     ADD A,0x20
     CALL Out
@@ -3967,6 +4092,8 @@ SyncCursor:
     LD A,(VgaMode)
     OR A
     JP NZ,VgaShowCursor
+    CALL IfDirect
+    DW DirectHere
     CALL RowCol
     JP MoveHc
 
@@ -3991,10 +4118,8 @@ EmitAttrDiff:
     LD A,B
     AND 0x07
     JR Z,EmitPaper
-    LD A,Esc
-    CALL Out
     LD A,'I'
-    CALL Out
+    CALL EscOut
     LD A,C
     AND 0x07
     ADD A,'0'
@@ -4003,10 +4128,8 @@ EmitPaper:
     LD A,B
     AND 0x38
     JR Z,EmitInverse
-    LD A,Esc
-    CALL Out
     LD A,'P'
-    CALL Out
+    CALL EscOut
     LD A,C
     RRCA
     RRCA
@@ -4017,25 +4140,21 @@ EmitPaper:
 EmitInverse:
     BIT 6,B
     JR Z,EmitSemi
-    LD A,Esc
-    CALL Out
     LD A,'k'
     BIT 6,C
     JR Z,EmitInverseOut
     LD A,'j'
 EmitInverseOut:
-    CALL Out
+    CALL EscOut
 EmitSemi:
     BIT 7,B
     RET Z
-    LD A,Esc
-    CALL Out
     LD A,'q'
     BIT 7,C
     JR Z,EmitSemiOut
     LD A,'p'
 EmitSemiOut:
-    JP Out
+    JP EscOut
 
 ; EmitErase: the erase state on the HC console (the current colours, normal
 ; glyphs, not inverse); nothing on the VGA. Keeps DE, HL.
@@ -4062,6 +4181,8 @@ EscOut:
 ; below it back. On the VGA: ScrollUp of the region's pixels. Clobbers
 ; everything.
 ScrollUp:
+    CALL IfDirect
+    DW DirectScrollUp
     LD A,B
     LD (STop),A
     LD A,C
@@ -4133,6 +4254,8 @@ ScrollUpBlank:
 ; VGA: copy the region's pixels down a text row and blank the top one.
 ; Clobbers everything.
 ScrollDown:
+    CALL IfDirect
+    DW DirectScrollDown
     LD A,B
     LD (STop),A
     LD A,C
@@ -4211,6 +4334,9 @@ ScrollDownBlank:
 ; ClearAll: every cell blank; the HC console cleared (0x1A, cursor home) or
 ; the VGA cleared to the background. Clobbers everything.
 ClearAll:
+    LD A,(Direct)
+    OR A
+    JR NZ,DeviceClear
     LD HL,ScrGlyphs
     LD BC,(ModelCells)
     CALL FillCells
@@ -4225,11 +4351,17 @@ DeviceClear:
     XOR A
     LD (HcRow),A
     LD (HcCol),A
+    LD (CardRow),A
+    LD (CardCol),A
+    LD (CardCol+1),A
     RET
 
 ; RepaintAll: the screen cleared to the session's background, then every
 ; cell that is not a blank in those colours drawn again. Clobbers everything.
 RepaintAll:
+    LD A,(Direct)
+    OR A
+    RET NZ
     LD A,(CurAttr)
     PUSH AF
     LD A,SessAttr
@@ -4375,6 +4507,353 @@ EraseAboveVga:
     JP EraseLeft
 
 ; ---------------------------------------------------------------------------
+; Direct (hc2000-x2-console-terminal): the session on the card's console with
+; no screen model, the card doing the terminal work through hc-term's VGA
+; codes (the hc-term codes, X2.HCD): ESC W r r c c places its cursor, ESC T t t b b
+; sets its scroll region, ESC L / M / S / D n n move lines, ESC N / K / X n n
+; characters, ESC V / v the alternate screen, ESC H keeps the cursor at the
+; right edge so SSH does the wrapping, as a terminal does. Counts and rows are
+; two digits each, 20h + 0..63.
+
+; IfDirect: CALL IfDirect, then a handler's address: in Direct the handler
+; runs in the caller's place (as if jumped to); otherwise the caller goes on
+; after the address. Keeps every register and the flags.
+IfDirect:
+    EX (SP),HL
+    PUSH AF
+    LD A,(Direct)
+    OR A
+    JR Z,IfDirectNot
+    LD A,(HL)
+    INC HL
+    LD H,(HL)
+    LD L,A
+    DEC HL
+    DEC HL
+IfDirectNot:
+    INC HL
+    INC HL
+    POP AF
+    EX (SP),HL
+    RET
+
+; DirectStart: the session takes the card's console: the cursor held at the
+; edge, the card's region and cursor not known yet. Clobbers A.
+DirectStart:
+    LD A,'H'
+    CALL EscOut
+    LD A,0xFF
+    LD (CardTop),A
+    LD (CardRow),A
+    RET
+
+; DirectEnd: the console back as a CP/M console: the main screen, the whole
+; screen as the region, its own wrap; the HC-console path places the cursor
+; afterwards. Clobbers A, HL.
+DirectEnd:
+    LD A,'v'
+    CALL EscOut
+    LD A,'T'
+    CALL EscOut
+    LD HL,0
+    CALL OutDigits
+    LD HL,0
+    CALL OutDigits
+    LD A,'h'
+    CALL EscOut
+    LD A,0xFF
+    LD (HcRow),A
+    RET
+
+; OutDigits: HL (0-4095) as two digits, 20h + HL / 64 and 20h + HL mod 64.
+; Keeps BC, DE. Clobbers A, HL.
+OutDigits:
+    LD A,L
+    AND 0x3F
+    PUSH AF
+    ADD HL,HL
+    ADD HL,HL
+    LD A,H
+    ADD A,0x20
+    CALL Out
+    POP AF
+    ADD A,0x20
+    JP Out
+
+; DirectHere: the card's cursor to the session's (Row, Col). DirectAt: to row
+; D, column HL. Nothing is sent when it is there already. Keeps BC, DE.
+DirectHere:
+    LD A,(Row)
+    LD D,A
+    LD HL,(Col)
+DirectAt:
+    LD A,(CardRow)
+    CP D
+    JR NZ,DirectAtGo
+    PUSH DE
+    LD DE,(CardCol)
+    OR A
+    SBC HL,DE
+    ADD HL,DE
+    POP DE
+    RET Z
+DirectAtGo:
+    LD A,D
+    LD (CardRow),A
+    LD (CardCol),HL
+    LD A,'W'
+    CALL EscOut
+    PUSH HL
+    LD L,D
+    LD H,0
+    CALL OutDigits
+    POP HL
+    JP OutDigits
+
+; DirectHomed: ESC T, ESC V and CAN leave the card's cursor home.
+DirectHomed:
+    XOR A
+    LD (CardRow),A
+    LD (CardCol),A
+    LD (CardCol+1),A
+    RET
+
+; DirectRegion: B = top, C = bottom: the card's scroll region, unless it is
+; that already (ESC T homes the card's cursor). Keeps BC, DE.
+DirectRegion:
+    LD A,(CardTop)
+    CP B
+    JR NZ,DirectRegionSet
+    LD A,(CardBot)
+    CP C
+    RET Z
+DirectRegionSet:
+    LD A,B
+    LD (CardTop),A
+    LD A,C
+    LD (CardBot),A
+    LD A,'T'
+    CALL EscOut
+    LD L,B
+    LD H,0
+    CALL OutDigits
+    LD L,C
+    LD H,0
+    CALL OutDigits
+    JR DirectHomed
+
+; DirectCode: E = the letter, A = n (1..): ESC letter n n, in the erase
+; colours (blanks come in the current colours). Clobbers everything.
+DirectCode:
+    PUSH AF
+    PUSH DE
+    CALL EmitErase
+    POP DE
+    LD A,E
+    CALL EscOut
+    POP AF
+    LD L,A
+    LD H,0
+    JP OutDigits
+
+; DirectScrollUp / DirectScrollDown: B = top, C = bottom: the region one line
+; up (LF at its bottom) or down (reverse index at its top).
+DirectScrollUp:
+    CALL DirectRegion
+    LD A,1
+    LD E,'S'
+    JR DirectCode
+DirectScrollDown:
+    CALL DirectRegion
+    LD A,1
+    LD E,'D'
+    JR DirectCode
+
+; SU / SD: the session's region n lines up / down.
+DirectSu:
+    LD E,'S'
+    JR DirectRegionCode
+DirectSd:
+    LD E,'D'
+DirectRegionCode:
+    PUSH AF
+    LD A,(Top)
+    LD B,A
+    LD A,(Bot)
+    LD C,A
+    CALL DirectRegion
+    POP AF
+    JR DirectCode
+
+; IL / DL: n lines in / out at the cursor's row, inside the session's
+; region; the cursor to the line's start.
+DirectIl:
+    LD E,'L'
+    JR DirectLines
+DirectDl:
+    LD E,'M'
+DirectLines:
+    PUSH AF
+    PUSH DE
+    CALL InRegion
+    POP DE
+    JR C,DirectLinesOut
+    LD A,(Top)
+    LD B,A
+    LD A,(Bot)
+    LD C,A
+    CALL DirectRegion
+    PUSH DE
+    CALL CsiLineHome
+    CALL DirectHere
+    POP DE
+    POP AF
+    JR DirectCode
+DirectLinesOut:
+    POP AF
+    RET
+
+; ICH / DCH / ECH: n characters in / out / blanked at the cursor.
+DirectIch:
+    LD E,'N'
+    JR DirectChars
+DirectDch:
+    LD E,'K'
+    JR DirectChars
+DirectEch:
+    LD E,'X'
+DirectChars:
+    PUSH AF
+    PUSH DE
+    XOR A
+    LD (WrapNext),A
+    CALL DirectHere
+    POP DE
+    POP AF
+    JR DirectCode
+
+; ED: 0 below (ESC Y from the cursor), 1 above (the rows above with ESC B,
+; then the line up to the cursor), 2 and 3 all.
+DirectEd:
+    OR A
+    JR Z,DirectEdBelow
+    DEC A
+    JP NZ,ClearAll
+    LD A,(Row)
+    OR A
+    JR Z,DirectElLeft
+    LD B,A
+    LD D,0
+DirectEdRow:
+    PUSH BC
+    PUSH DE
+    LD HL,0
+    CALL DirectAt
+    CALL EmitErase
+    LD A,'B'
+    CALL EscOut
+    POP DE
+    POP BC
+    INC D
+    DJNZ DirectEdRow
+    JR DirectElLeft
+DirectEdBelow:
+    CALL DirectHere
+    CALL EmitErase
+    LD A,'Y'
+    JP EscOut
+
+; EL: 0 right (ESC B), 1 left (ESC X col + 1 from the line's start), 2 the
+; line.
+DirectEl:
+    OR A
+    JR Z,DirectElRight
+    DEC A
+    JR Z,DirectElLeft
+    LD A,(Row)
+    LD D,A
+    LD HL,0
+    CALL DirectAt
+    JR DirectElB
+DirectElRight:
+    CALL DirectHere
+DirectElB:
+    CALL EmitErase
+    LD A,'B'
+    JP EscOut
+DirectElLeft:
+    LD A,(Row)
+    LD D,A
+    LD HL,0
+    CALL DirectAt
+    CALL EmitErase
+    LD A,'X'
+    CALL EscOut
+    LD HL,(Col)
+    INC HL
+    JP OutDigits
+
+; PutGlyphDirect: A = a glyph (as the model would hold it): drawn at the
+; cursor on the card, the cursor on; at the right edge a wrap is pending, as
+; on a terminal, and the card's cursor stays there (ESC H).
+PutGlyphDirect:
+    LD (LastGlyph),A
+    PUSH AF
+    LD A,(WrapNext)
+    OR A
+    JR Z,PutGlyphDirectAt
+    XOR A
+    LD (WrapNext),A
+    LD (Col),A
+    LD (Col+1),A
+    CALL LineFeed
+PutGlyphDirectAt:
+    CALL DirectHere
+    POP AF
+    CP 0xB0
+    JR C,PutGlyphDirectGlyph
+    SUB 0xB0
+    LD HL,HcBlocks
+    ADD A,L
+    LD L,A
+    JR NC,PutGlyphDirectBlock
+    INC H
+PutGlyphDirectBlock:
+    LD A,(HL)
+PutGlyphDirectGlyph:
+    PUSH AF
+    LD A,(Bold)
+    OR A
+    LD A,(CurAttr)
+    JR Z,PutGlyphDirectAttr
+    OR 0x08
+PutGlyphDirectAttr:
+    CALL HcAttrOf
+    LD B,A
+    POP AF
+    PUSH AF
+    AND 0x80
+    OR B
+    CALL EmitAttr
+    POP AF
+    AND 0x7F
+    CALL Out
+    LD HL,(Col)
+    LD DE,(LastCol)
+    OR A
+    SBC HL,DE
+    JR NC,PutGlyphDirectEdge
+    ADD HL,DE
+    INC HL
+    LD (Col),HL
+    LD (CardCol),HL
+    RET
+PutGlyphDirectEdge:
+    LD A,(AutoWrap)
+    LD (WrapNext),A
+    RET
+
+; ---------------------------------------------------------------------------
 ; The X2 VGA back end.
 ;
 ; ChooseScreen: after HELLO (so x6_record holds the machine's identity
@@ -4515,9 +4994,11 @@ ReadVgaModeUnknown:
     LD (LastMode),A
 ModeGeometry:
 ; On the card's own console (CardCon) the session is the console's size, as
-; FONT makes it (hc2000-x2-font): its columns and rows from the 0xB3 receipt
-; (a byte each here, 255 past it), clamped to the screen model below (at most
-; 160 x 64: in FONT 2's 320 x 128 the session is the top left 160 x 64).
+; FONT makes it (hc2000-x2-font): its columns and rows from the 0xB3 receipt.
+; Within the screen model (160 x 64 at most) SSH keeps the model, as before;
+; past it (FONT 2's 320 x 128, MODE 2's 160 x 128) the session is the whole
+; console with no model, the card doing the terminal work (Direct,
+; hc2000-x2-console-terminal).
     LD A,(CardCon)
     OR A
     JR Z,ModeByMode
@@ -4529,20 +5010,32 @@ ModeCardSkip:
     IN A,(C)
     DEC D
     JR NZ,ModeCardSkip
-    CALL ModeCardWord
-    LD E,A
-    CALL ModeCardWord
-    LD B,A
-    LD A,E
-    JR ModeClamp
-; ModeCardWord: the receipt's next 16-bit word as a byte, 255 when larger.
-ModeCardWord:
-    IN A,(C)
+    IN E,(C)
     IN D,(C)
-    INC D
-    DEC D
-    RET Z
-    LD A,0xFF
+    IN L,(C)
+    IN H,(C)
+    LD A,H
+    OR D
+    JR NZ,ModeDirect
+    LD A,(ModelStride)
+    CP E
+    JR C,ModeDirect
+    LD A,(ModelRows)
+    CP L
+    JR C,ModeDirect
+    LD A,E
+    LD B,L
+    JR ModeClamp
+ModeDirect:
+    LD A,1
+    LD (Direct),A
+    LD (ScrCols),DE
+    DEC DE
+    LD (LastCol),DE
+    LD A,L
+    LD (ScrRows),A
+    DEC A
+    LD (LastRow),A
     RET
 ModeByMode:
     LD A,(LastMode)
@@ -4581,9 +5074,13 @@ ModeColsReady:
 ModeRowsReady:
     LD A,C
 ChooseSet:
-    LD (ScrCols),A
-    DEC A
-    LD (LastCol),A
+    LD L,A
+    LD H,0
+    LD (ScrCols),HL
+    DEC HL
+    LD (LastCol),HL
+    XOR A
+    LD (Direct),A
     LD A,B
     LD (ScrRows),A
     DEC A
@@ -6565,7 +7062,8 @@ LineOut:    DS 160
 Request:    DS 64
 ; The terminal.
 Row:        DB 0
-Col:        DB 0
+; The column is a word (hc2000-x2-console-terminal): FONT 2 in MODE 2 has 320.
+Col:        DW 0
 Top:        DB 0
 Bot:        DB 0
 WrapNext:   DB 0
@@ -6579,7 +7077,7 @@ HcAttrOk:   DB 0
 CpmState:   DB CpmAttr
 CpmBorder:  DB 7
 SavRow:     DB 0
-SavCol:     DB 0
+SavCol:     DW 0
 SavAttr:    DB 0
 SavG0:      DB 0
 SavG1:      DB 0
@@ -6599,6 +7097,9 @@ CsiDigit:   DB 0
 NParam:     DB 0
 ParamCur:   DW 0
 Params:     DS 16
+; The parameters whole (Params keeps them as bytes, 255 past it): the cursor
+; codes' columns past 255 on the card's biggest console.
+ParamsW:    DS 32
 SgrIndex:   DB 0
 SgrCube:    DB 0
 DecSet:     DB 0
@@ -6635,10 +7136,20 @@ DefText:    DS 60
 VgaMode:    DB 0
 LastMode:   DB 0
 PreviousMode: DB 0
-ScrCols:    DB HcCols
+ScrCols:    DW HcCols
 ScrRows:    DB HcRows
-LastCol:    DB HcCols-1
+LastCol:    DW HcCols-1
 LastRow:    DB HcRows-1
+; Direct (hc2000-x2-console-terminal): the session is on the card's console
+; and bigger than the screen model, so there is no model: the card does the
+; terminal work (its scroll region, lines and characters in and out, the
+; alternate screen; hc-term's VGA codes) and SSH tells it what to do. The
+; card's cursor and scroll region as SSH last set them (0xFF: not known).
+Direct:     DB 0
+CardRow:    DB 0xFF
+CardCol:    DW 0
+CardTop:    DB 0xFF
+CardBot:    DB 0xFF
 ModelStride: DW HcModelStride
 ModelCells:  DW HcModelCells
 ModelRows:   DB MaxModelRows

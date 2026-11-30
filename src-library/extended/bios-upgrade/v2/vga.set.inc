@@ -39,13 +39,16 @@ VgaConsole:
 
 ; VgaSend: the 9-byte command frame at HL, once the card is idle (command
 ; port bits 0-1: the engine busy, a frame open); returns when it has run.
+; VgaSendD: the D-byte frame at HL (the pointer's frames). Both clobber A,
+; BC, D, HL.
 VgaSend:
+    LD D,9
+VgaSendD:
     LD BC,VgaCommand
     CALL VgaIdle
     LD A,1
     OUT (C),A
     LD B,VgaData >> 8
-    LD D,9
 VgaSendNext:
     LD A,(HL)
     OUT (C),A

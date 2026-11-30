@@ -64,7 +64,13 @@ public sealed class Machine : IDisposable
         {
             // In its ULA mode the card shows the ULA's picture: it only passes its video boundary (a Present ends there).
             if (expansion?.X2?.Engine is not { } card) pending.Enqueue((frame, null, false));
-            else if (card.ShowsUla) { card.VideoBoundary(); pending.Enqueue((frame, null, true)); }
+            else if (card.ShowsUla)
+            {
+                card.VideoBoundary();
+                // The card's pointer over the ULA's picture as it passes through the card (hc2000-mouse-cursor-driver).
+                card.Cursor.DrawOver(frame, ula.PictureOrigin.Left, ula.PictureOrigin.Top);
+                pending.Enqueue((frame, null, true));
+            }
             else pending.Enqueue((frame, card.PublishFrame(frame.MasterTick), false));
         };
         ula.BeeperChanged += edges.Add;
@@ -273,6 +279,47 @@ public sealed class Machine : IDisposable
     /// <summary>The mouse on the expansion row (hc2000-mouse), or null on a machine without the row. The host reports
     /// to it on the emulation owner, at an instruction boundary, as it does keys.</summary>
     public ExpansionMouse? Mouse { get { VerifyOwner(); return expansion?.Mouse; } }
+
+    /// <summary>The X2 card's text console: its columns and rows and one cell (character, attribute, inverse, alternate
+    /// set), as the card holds them (hc2000-x2-console-terminal); null without the card. Reading changes nothing.</summary>
+    public (int Columns, int Rows)? X2ConsoleSize
+    {
+        get { VerifyOwner(); return expansion?.X2?.Engine.Console is { } console ? (console.Columns, console.Rows) : null; }
+    }
+
+    /// <summary>One cell of the X2 card's text console; default outside it or without the card.</summary>
+    public TextCell X2ConsoleCell(int row, int column)
+    {
+        VerifyOwner();
+        return expansion?.X2?.Engine.Console.GetCell(row, column) ?? default;
+    }
+
+    /// <summary>The X2 console's text cursor (hc2000-x2-text-cursor): its row and column, and whether the card lays it
+    /// over its picture (shown by ESC t, and console text since the last drawing); null without the card.</summary>
+    public (int Row, int Column, bool Shown)? X2TextCursor
+    {
+        get
+        {
+            VerifyOwner();
+            return expansion?.X2?.Engine.Console is { } console
+                ? (console.CursorRow, console.CursorCol, console.CursorVisible && console.TextLive)
+                : null;
+        }
+    }
+
+    /// <summary>The X2 card's pointer (hc2000-mouse-cursor-driver) as the card lays it over its output: shown or not, its
+    /// position (a pixel of the picture shown) and its shape (0-4 built in, 0xFF a program's own); null without the
+    /// card. Reading it changes nothing (the card's 0xB5 receipt also takes the wheel's notches).</summary>
+    public (bool Shown, int X, int Y, byte Shape)? X2Pointer
+    {
+        get
+        {
+            VerifyOwner();
+            return expansion?.X2?.Engine.Cursor is { } pointer
+                ? (pointer.IsShown, pointer.Position.X, pointer.Position.Y, pointer.ShapeNumber)
+                : null;
+        }
+    }
     private void VerifyOwner()
     {
         if (owner != Environment.CurrentManagedThreadId)

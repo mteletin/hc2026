@@ -1,0 +1,774 @@
+; ===========================================================================
+; FHBOT.ASM -- FRAGHOLD's bots: each tick a bot writes its own input record,
+; as a person's keys and mouse would, from what it sees.
+; How:         every few ticks it looks round: the nearest enemy the world
+;              does not hide (and not an invisible one farther than 128)
+;              becomes its target. With a target it turns toward it at a
+;              limited rate, with a small error, keeps its distance, strafes
+;              from side to side, picks the weapon that suits the range and
+;              fires once it has had time to react. Without one it walks to
+;              a pickup it chooses at random, and when it is stuck it jumps
+;              and turns. The bots use the match's random numbers, so every
+;              machine computes the same bots.
+; Provenance:  house code (hc2000-emu), hc2000-3d-game.
+; ===========================================================================
+
+BOT_EVERY   EQU 6             ; ticks between looks round
+BOT_REACT   EQU 9             ; ticks before it fires at a new target
+BOT_TURN    EQU 40            ; the most it turns a tick (quarter steps)
+
+; bot_think: bot IY's input for this tick.
+bot_think:
+    XOR A
+    LD (IY+PL_IN+IN_B),A
+    LD (IY+PL_IN+IN_W),A
+    LD (IY+PL_IN+IN_TURN),A
+    LD (IY+PL_IN+IN_LOOK),A
+    LD HL,(G_TICK)
+    LD (IY+PL_IN+IN_TICK),L
+    LD (IY+PL_IN+IN_TICK+1),H
+    LD A,(IY+PL_ST)
+    CP 1
+    RET NZ
+    ; its target still there?
+    LD A,(IY+PL_BTGT)
+    CP 0xFF
+    JR Z,bt_look
+    CALL pl_at
+    LD A,(IX+PL_ST)
+    CP 1
+    JR Z,bt_look
+    LD (IY+PL_BTGT),0xFF
+bt_look:
+    DEC (IY+PL_BSEE)
+    JP P,bt_go
+    LD (IY+PL_BSEE),BOT_EVERY
+    CALL bot_look
+bt_go:
+    LD A,(IY+PL_BREACT)
+    OR A
+    JR Z,bt_react
+    DEC (IY+PL_BREACT)
+bt_react:
+    LD A,(IY+PL_BTGT)
+    CP 0xFF
+    JR Z,bt_roam
+    CALL bot_fight
+    JR bt_stuck
+bt_roam:
+    CALL bot_roam
+bt_stuck:
+    ; every 8 ticks: has it moved since?
+    LD A,(G_TICK)
+    ADD A,(IY+PL_NUM)
+    AND 7
+    RET NZ
+    LD L,(IY+PL_X)
+    LD H,(IY+PL_X+1)
+    LD E,(IY+PL_BOX)
+    LD D,(IY+PL_BOX+1)
+    OR A
+    SBC HL,DE
+    CALL abs_hl
+    PUSH HL
+    LD L,(IY+PL_Z)
+    LD H,(IY+PL_Z+1)
+    LD E,(IY+PL_BOZ)
+    LD D,(IY+PL_BOZ+1)
+    OR A
+    SBC HL,DE
+    CALL abs_hl
+    POP DE
+    ADD HL,DE
+    LD DE,6
+    OR A
+    SBC HL,DE
+    LD L,(IY+PL_X)
+    LD H,(IY+PL_X+1)
+    LD (IY+PL_BOX),L
+    LD (IY+PL_BOX+1),H
+    LD L,(IY+PL_Z)
+    LD H,(IY+PL_Z+1)
+    LD (IY+PL_BOZ),L
+    LD (IY+PL_BOZ+1),H
+    JR NC,bt_moved
+    ; it meant to move and did not: jump, turn, and go somewhere else
+    LD A,(IY+PL_IN+IN_B)
+    AND 0x0F
+    RET Z
+    INC (IY+PL_BSTK)
+    LD A,(IY+PL_BSTK)
+    CP 2
+    RET C
+    LD (IY+PL_BSTK),0
+    LD A,(IY+PL_IN+IN_B)
+    OR 1 << B_JUMP
+    LD (IY+PL_IN+IN_B),A
+    CALL rand
+    AND 0x7F
+    SUB 64
+    LD (IY+PL_IN+IN_TURN),A
+    LD (IY+PL_BGOAL),0xFE ; choose another goal
+    RET
+bt_moved:
+    LD (IY+PL_BSTK),0
+    RET
+
+; bot_look: bot IY's target: the nearest living enemy it can see.
+bot_look:
+    CALL rand
+    AND 7
+    SUB 3
+    LD (IY+PL_BAIM),A     ; its aim's error for a while: -3..4 quarter steps
+    LD A,0xFF
+    LD (G_SEEN),A
+    LD HL,1600
+    LD (G_SEEND),HL
+    LD IX,PLAYERS
+    LD B,NPL
+bl_one:
+    PUSH BC
+    LD A,(IX+PL_ST)
+    CP 1
+    JR NZ,bl_next
+    LD A,(IX+PL_NUM)
+    CP (IY+PL_NUM)
+    JR Z,bl_next
+    CALL bot_dist         ; HL = how far
+    LD DE,(G_SEEND)
+    OR A
+    SBC HL,DE
+    JR NC,bl_next
+    ADD HL,DE
+    ; invisible: not seen beyond 128
+    LD A,(IX+PL_INV)
+    OR (IX+PL_INV+1)
+    JR Z,bl_vis
+    PUSH HL
+    LD DE,129
+    OR A
+    SBC HL,DE
+    POP HL
+    JR NC,bl_next
+bl_vis:
+    PUSH HL
+    PUSH IX
+    CALL bot_sees
+    POP IX
+    POP HL
+    JR C,bl_next          ; hidden
+    LD (G_SEEND),HL
+    LD A,(IX+PL_NUM)
+    LD (G_SEEN),A
+bl_next:
+    LD DE,PL_SIZE
+    ADD IX,DE
+    POP BC
+    DJNZ bl_one
+    LD A,(G_SEEN)
+    CP (IY+PL_BTGT)
+    RET Z
+    CP 0xFF
+    JR NZ,bl_new
+    ; it lost sight of its target: it goes where it saw it last
+    LD A,(IY+PL_BTGT)
+    CALL pl_at
+    LD A,(IX+PL_ST)
+    CP 1
+    JR NZ,bl_lost         ; dead: nothing to chase
+    LD L,(IX+PL_X)
+    LD H,(IX+PL_X+1)
+    LD (IY+PL_BGX),L
+    LD (IY+PL_BGX+1),H
+    LD L,(IX+PL_Y)
+    LD H,(IX+PL_Y+1)
+    LD DE,-E3D_EYE2       ; (the goal is kept as a point under the eye)
+    ADD HL,DE
+    LD (IY+PL_BGY),L
+    LD (IY+PL_BGY+1),H
+    LD L,(IX+PL_Z)
+    LD H,(IX+PL_Z+1)
+    LD (IY+PL_BGZ),L
+    LD (IY+PL_BGZ+1),H
+    LD (IY+PL_BGOAL),0xFC ; a chase: a path to there next
+bl_lost:
+    LD A,0xFF
+bl_new:
+    LD (IY+PL_BTGT),A
+    LD (IY+PL_BREACT),BOT_REACT
+    RET
+
+; bot_dist: HL = how far player IX is from bot IY.
+bot_dist:
+    LD L,(IX+PL_X)
+    LD H,(IX+PL_X+1)
+    LD E,(IY+PL_X)
+    LD D,(IY+PL_X+1)
+    OR A
+    SBC HL,DE
+    PUSH HL
+    LD L,(IX+PL_Y)
+    LD H,(IX+PL_Y+1)
+    LD E,(IY+PL_Y)
+    LD D,(IY+PL_Y+1)
+    OR A
+    SBC HL,DE
+    PUSH HL
+    LD L,(IX+PL_Z)
+    LD H,(IX+PL_Z+1)
+    LD E,(IY+PL_Z)
+    LD D,(IY+PL_Z+1)
+    OR A
+    SBC HL,DE
+    POP BC
+    POP DE
+    PUSH IX
+    CALL dist3
+    POP IX
+    RET
+
+; bot_sees: CF = 1 when the world hides player IX's eye from bot IY's.
+bot_sees:
+    CALL wp_eye
+    LD L,(IX+PL_X)
+    LD H,(IX+PL_X+1)
+    LD (G_EX),HL
+    LD L,(IX+PL_Y)
+    LD H,(IX+PL_Y+1)
+    LD DE,-8
+    ADD HL,DE
+    LD (G_EY),HL
+    LD L,(IX+PL_Z)
+    LD H,(IX+PL_Z+1)
+    LD (G_EZ),HL
+    JP fh_los
+
+; bot_fight: bot IY against its target: it turns to it, keeps its distance,
+; strafes, takes the weapon for the range and fires when it is on target.
+bot_fight:
+    LD (IY+PL_BGOAL),0xFE ; after the fight: a new goal, a new path
+    LD A,(IY+PL_BTGT)
+    CALL pl_at
+    CALL bot_dist
+    LD (G_T+16),HL        ; the distance
+    ; where to aim: its centre, 12 under its eye
+    LD L,(IX+PL_X)
+    LD H,(IX+PL_X+1)
+    LD E,(IY+PL_X)
+    LD D,(IY+PL_X+1)
+    OR A
+    SBC HL,DE
+    LD (G_T+18),HL        ; dx
+    LD L,(IX+PL_Z)
+    LD H,(IX+PL_Z+1)
+    LD E,(IY+PL_Z)
+    LD D,(IY+PL_Z+1)
+    OR A
+    SBC HL,DE
+    LD (G_T+20),HL        ; dz
+    LD L,(IX+PL_Y)
+    LD H,(IX+PL_Y+1)
+    LD DE,-12
+    ADD HL,DE
+    LD E,(IY+PL_Y)
+    LD D,(IY+PL_Y+1)
+    OR A
+    SBC HL,DE
+    LD (G_T+22),HL        ; dy
+    LD DE,(G_T+18)
+    LD HL,(G_T+20)
+    CALL yaw_of
+    ADD A,(IY+PL_BAIM)
+    CALL bot_turn_to      ; A = how far off it still is
+    LD (G_T+24),A
+    ; the pitch
+    LD HL,(G_T+18)
+    CALL abs_hl
+    PUSH HL
+    LD HL,(G_T+20)
+    CALL abs_hl
+    POP DE
+    ADD HL,DE             ; about the run
+    EX DE,HL
+    LD HL,(G_T+22)
+    CALL pitch_of
+    CALL bot_look_to
+    ; the distance it likes: 160-400
+    LD HL,(G_T+16)
+    LD DE,400
+    OR A
+    SBC HL,DE
+    JR C,bf_near
+    LD A,1 << B_FWD
+    JR bf_moves
+bf_near:
+    LD HL,(G_T+16)
+    LD DE,160
+    OR A
+    SBC HL,DE
+    LD A,0
+    JR NC,bf_moves
+    LD A,1 << B_BACK
+bf_moves:
+    LD B,A
+    ; the strafe: a side for a while, then the other
+    LD A,(IY+PL_BSTR)
+    OR A
+    JR NZ,bf_strafing
+    CALL rand
+    AND 31
+    ADD A,12
+    BIT 7,H
+    JR Z,bf_side
+    NEG
+bf_side:
+    LD (IY+PL_BSTR),A
+bf_strafing:
+    LD A,(IY+PL_BSTR)
+    BIT 7,A
+    JR NZ,bf_left
+    DEC (IY+PL_BSTR)
+    LD A,B
+    OR 1 << B_RIGHT
+    JR bf_keys
+bf_left:
+    INC (IY+PL_BSTR)
+    LD A,B
+    OR 1 << B_LEFT
+bf_keys:
+    LD B,A
+    ; now and then a jump
+    CALL rand
+    CP 6
+    LD A,B
+    JR NC,bf_nojump
+    OR 1 << B_JUMP
+bf_nojump:
+    LD B,A
+    ; fire: reacted, and on target within 3 steps
+    LD A,(IY+PL_BREACT)
+    OR A
+    JR NZ,bf_hold
+    LD A,(G_T+24)
+    ADD A,3
+    CP 7
+    JR NC,bf_hold
+    SET B_FIRE,B
+bf_hold:
+    LD (IY+PL_IN+IN_B),B
+    JP bot_weapon
+
+; bot_turn_to: bot IY turns toward yaw A, at most BOT_TURN quarter steps a
+; tick: A = how far off it was (s8, steps).
+bot_turn_to:
+    SUB (IY+PL_YAW+1)
+    PUSH AF
+    ; quarter steps: x 4, held to the most
+    CP 10
+    JR C,btt_pos
+    CP -10
+    JR NC,btt_neg
+    BIT 7,A
+    LD A,BOT_TURN
+    JR Z,btt_put
+    LD A,-BOT_TURN
+    JR btt_put
+btt_pos:
+btt_neg:
+    ADD A,A
+    ADD A,A
+btt_put:
+    LD (IY+PL_IN+IN_TURN),A
+    POP AF
+    RET
+
+; bot_look_to: bot IY's pitch toward A (steps, up positive).
+bot_look_to:
+    CP 31
+    JR C,blt_in
+    CP -30
+    JR NC,blt_in
+    BIT 7,A
+    LD A,30
+    JR Z,blt_in
+    LD A,-30
+blt_in:
+    ADD A,A
+    ADD A,A               ; quarter steps
+    SUB (IY+PL_PIT)
+    CP 17
+    JR C,blt_put
+    CP -16
+    JR NC,blt_put
+    BIT 7,A
+    LD A,16
+    JR Z,blt_put
+    LD A,-16
+blt_put:
+    LD (IY+PL_IN+IN_LOOK),A
+    RET
+
+; bot_roam: bot IY walks to a pickup (or a spawn point) it chose: along the
+; arena's graph when it has one, else straight.
+bot_roam:
+    LD HL,(G_NAVN)
+    LD A,H
+    OR L
+    JR Z,br_straight
+    LD A,(IY+PL_BGOAL)
+    CP 0xFE
+    JR NC,brg_new         ; none yet
+    CP 0xFC
+    JR Z,brg_chase        ; where an enemy was last seen
+    CALL bot_follow
+    JR NC,brg_done        ; on its way
+    ; its path walked: the whole way (a short path), or only its first part
+    LD A,(IY+PL_PATHN)
+    CP NPATH
+    JR C,brg_new
+    LD E,(IY+PL_PGOAL)
+    LD D,(IY+PL_PGOAL+1)
+    CALL nav_plan
+    JR C,brg_lost
+    CALL bot_follow
+    JR brg_done
+brg_new:
+    CALL br_new_goal
+brg_chase:
+    LD (IY+PL_BGOAL),0xFB ; (a goal with a path now)
+    LD L,(IY+PL_BGX)
+    LD H,(IY+PL_BGX+1)
+    LD (G_SX),HL
+    LD L,(IY+PL_BGY)
+    LD H,(IY+PL_BGY+1)
+    LD DE,E3D_EYE2        ; a pickup's centre or a spawn point: the eye above it
+    ADD HL,DE
+    LD (G_SY),HL
+    LD L,(IY+PL_BGZ)
+    LD H,(IY+PL_BGZ+1)
+    LD (G_SZ),HL
+    CALL nav_nearest
+    EX DE,HL
+    CALL nav_plan
+    JR C,brg_lost
+    CALL bot_follow
+brg_done:
+    JP bot_weapon_best
+brg_lost:
+    LD (IY+PL_BGOAL),0xFE
+    JP bot_weapon_best
+br_straight:
+    LD A,(IY+PL_BGOAL)
+    CP 0xFE
+    JR NC,br_choose       ; none yet (0xFE, 0xFF)
+    ; there yet?
+    CALL br_goal_d
+    LD DE,40
+    OR A
+    SBC HL,DE
+    JR NC,br_walk
+br_choose:
+    CALL br_new_goal
+br_walk:
+    LD L,(IY+PL_BGX)
+    LD H,(IY+PL_BGX+1)
+    LD E,(IY+PL_X)
+    LD D,(IY+PL_X+1)
+    OR A
+    SBC HL,DE
+    EX DE,HL
+    LD L,(IY+PL_BGZ)
+    LD H,(IY+PL_BGZ+1)
+    LD C,(IY+PL_Z)
+    LD B,(IY+PL_Z+1)
+    OR A
+    SBC HL,BC
+    CALL yaw_of
+    CALL bot_turn_to
+    ; forward when it faces the goal within 24 steps
+    ADD A,24
+    CP 49
+    LD A,0
+    JR NC,br_keys
+    LD A,1 << B_FWD
+br_keys:
+    LD (IY+PL_IN+IN_B),A
+    XOR A
+    CALL bot_look_to      ; level
+    JP bot_weapon_best
+
+; br_goal_d: HL = about how far bot IY is from its goal (across).
+br_goal_d:
+    LD L,(IY+PL_BGX)
+    LD H,(IY+PL_BGX+1)
+    LD E,(IY+PL_X)
+    LD D,(IY+PL_X+1)
+    OR A
+    SBC HL,DE
+    CALL abs_hl
+    PUSH HL
+    LD L,(IY+PL_BGZ)
+    LD H,(IY+PL_BGZ+1)
+    LD E,(IY+PL_Z)
+    LD D,(IY+PL_Z+1)
+    OR A
+    SBC HL,DE
+    CALL abs_hl
+    POP DE
+    ADD HL,DE
+    RET
+
+; br_new_goal: bot IY's next goal: a pickup it wants (a weapon it does not
+; hold, ammunition for one it does, health when hurt, armor when it has
+; little, a power-up), from a random one on; else a spawn point.
+br_new_goal:
+    LD A,(G_NPK)
+    OR A
+    JR Z,bng_spawn
+    LD B,A
+    CALL rand
+    AND 0x7F
+bng_mod:
+    CP B
+    JR C,bng_try
+    SUB B
+    JR bng_mod
+bng_try:
+    LD C,A                ; the first tried
+    LD A,(G_NPK)
+    LD B,A
+bng_look:
+    PUSH BC
+    LD A,C
+    CALL bng_pick         ; HL = its record
+    PUSH HL
+    POP IX
+    LD A,(IX+PK_T)
+    OR (IX+PK_T+1)
+    JR NZ,bng_no          ; taken
+    LD A,(IX+PK_ITEM)
+    CALL bot_wants
+    JR Z,bng_yes
+bng_no:
+    POP BC
+    INC C
+    LD A,(G_NPK)
+    CP C
+    JR NZ,bng_on
+    LD C,0                ; round to the first
+bng_on:
+    DJNZ bng_look
+    JR bng_spawn
+bng_yes:
+    POP BC
+    LD A,C
+bng_got:
+    LD (IY+PL_BGOAL),A
+    LD L,A
+    LD H,0
+    LD D,H
+    LD E,L
+    ADD HL,HL
+    ADD HL,HL
+    ADD HL,HL
+    ADD HL,DE             ; 9 x
+    LD DE,PICKS
+    ADD HL,DE
+    JR bng_put
+bng_spawn:
+    LD A,(G_NSP)
+    OR A
+    RET Z
+    LD B,A
+    CALL rand
+    AND 0x7F
+bng_smod:
+    CP B
+    JR C,bng_sgot
+    SUB B
+    JR bng_smod
+bng_sgot:
+    LD (IY+PL_BGOAL),0xFD
+    LD L,A
+    LD H,0
+    LD D,H
+    LD E,L
+    ADD HL,HL
+    ADD HL,HL
+    ADD HL,HL
+    OR A
+    SBC HL,DE             ; 7 x
+    LD DE,(G_SPAWNP)
+    ADD HL,DE
+bng_put:
+    LD E,(HL)
+    INC HL
+    LD D,(HL)
+    INC HL
+    LD (IY+PL_BGX),E
+    LD (IY+PL_BGX+1),D
+    LD E,(HL)
+    INC HL
+    LD D,(HL)
+    INC HL
+    LD (IY+PL_BGY),E
+    LD (IY+PL_BGY+1),D
+    LD E,(HL)
+    INC HL
+    LD D,(HL)
+    LD (IY+PL_BGZ),E
+    LD (IY+PL_BGZ+1),D
+    RET
+
+; bng_pick: HL = pickup A's record.
+bng_pick:
+    LD L,A
+    LD H,0
+    LD D,H
+    LD E,L
+    ADD HL,HL
+    ADD HL,HL
+    ADD HL,HL
+    ADD HL,DE             ; 9 x
+    LD DE,PICKS
+    ADD HL,DE
+    RET
+
+; bot_wants: Z when bot IY wants item A: a weapon it does not hold,
+; ammunition for one it holds and is short of, health under 80 (the big one
+; under 150), armor under 100, a power-up.
+bot_wants:
+    CP 6
+    JR NC,bwn_other
+    LD B,A
+    LD C,1
+bwn_bit:
+    SLA C
+    DEC B
+    JR NZ,bwn_bit
+    LD A,(IY+PL_HAVE)
+    AND C
+    JR NZ,bwn_no
+bwn_yes:
+    XOR A
+    RET
+bwn_no:
+    OR 1
+    RET
+bwn_other:
+    CP 11
+    JR C,bwn_power
+    SUB 10                ; ammunition 1-5: for a weapon it holds, under half its most
+    LD B,A
+    LD C,1
+bwn_abit:
+    SLA C
+    DEC B
+    JR NZ,bwn_abit
+    LD B,A
+    LD A,(IY+PL_HAVE)
+    AND C
+    JR Z,bwn_no
+    LD A,B
+    CALL wp_ammo_at
+    LD C,(HL)
+    LD A,B
+    DEC A
+    LD E,A
+    LD D,0
+    LD HL,ammo_most
+    ADD HL,DE
+    LD A,(HL)
+    SRL A
+    CP C
+    JR Z,bwn_no
+    JR C,bwn_no
+    JR bwn_yes
+bwn_power:
+    CP 9
+    JR NC,bwn_yes         ; the shield, invisibility
+    LD C,A
+    LD A,(IY+PL_HP+1)
+    OR A
+    JR NZ,bwn_no
+    LD A,C
+    CP 8
+    JR Z,bwn_armor
+    LD B,80
+    CP 6
+    JR Z,bwn_hp
+    LD B,150
+bwn_hp:
+    LD A,(IY+PL_HP)
+    CP B
+    JR NC,bwn_no
+    JR bwn_yes
+bwn_armor:
+    LD A,(IY+PL_AR)
+    CP 100
+    JR NC,bwn_no
+    JR bwn_yes
+
+; bot_weapon: bot IY asks for the weapon that suits the distance G_T+16.
+bot_weapon:
+    LD HL,(G_T+16)
+    ; the lightning gun within 550
+    LD DE,550
+    OR A
+    SBC HL,DE
+    JR NC,bw_far
+    LD B,5
+    CALL bw_try
+    RET Z
+bw_far:
+    ; the rockets beyond 130
+    LD HL,(G_T+16)
+    LD DE,130
+    OR A
+    SBC HL,DE
+    JR C,bw_close
+    LD B,4
+    CALL bw_try
+    RET Z
+bw_close:
+    ; the shotgun within 300
+    LD HL,(G_T+16)
+    LD DE,300
+    OR A
+    SBC HL,DE
+    JR NC,bw_nails
+    LD B,1
+    CALL bw_try
+    RET Z
+bw_nails:
+    LD B,2
+    CALL bw_try
+    RET Z
+    LD B,1
+    CALL bw_try
+    RET Z
+    LD B,3
+    CALL bw_try
+    RET Z
+    LD (IY+PL_IN+IN_W),1  ; the pistol
+    RET
+; bw_try: Z when bot IY holds weapon B with ammunition; then it asks for it.
+bw_try:
+    PUSH BC
+    CALL wc_has
+    POP BC
+    JR Z,bwt_no
+    LD A,B
+    INC A
+    LD (IY+PL_IN+IN_W),A
+    XOR A
+    RET
+bwt_no:
+    OR 1
+    RET
+
+; bot_weapon_best: roaming, bot IY holds its best weapon.
+bot_weapon_best:
+    LD HL,1000
+    LD (G_T+16),HL
+    JP bot_weapon

@@ -35,6 +35,8 @@ public sealed class X6NetRuntime : IDisposable
 {
     // One session per card in v1 (decision hc2000-x6-net-device-v1); the slot is in every frame, so more are additive.
     public const int Slots = 1, MaximumData = ExpansionX6NetCard.MaximumFrame - 4, ReceiveLimit = 64 * 1024;
+    /// <summary>The widest terminal a session reports (the X2 console's 320, with room).</summary>
+    public const int MaximumColumns = 1024;
     public const byte Hello = 0x00, Default = 0x01, UseDefault = 0x17, Share = 0x18, Param = 0x10, Open = 0x11, Status = 0x12, Send = 0x13, Recv = 0x14, Resize = 0x15, Close = 0x16;
     private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(20);
     private readonly OutboundGateway gateway;
@@ -112,8 +114,11 @@ public sealed class X6NetRuntime : IDisposable
             {
                 var session = Live(index);
                 if (session is null) return Reply(op, X6NetResult.NoSession);
-                if (payload.Length != 2 || payload[0] == 0 || payload[1] == 0) return Reply(op, X6NetResult.Invalid);
-                session.Resize(payload[0], payload[1]);
+                // The columns are a byte, or a word past 255 (hc2000-x2-console-terminal: the X2 console's 320).
+                var columns = payload.Length == 3 ? payload[0] | payload[1] << 8 : payload.Length == 2 ? payload[0] : 0;
+                var rows = payload.Length is 2 or 3 ? payload[^1] : 0;
+                if (columns is 0 or > MaximumColumns || rows == 0) return Reply(op, X6NetResult.Invalid);
+                session.Resize(columns, rows);
                 return Reply(op, X6NetResult.Ok);
             }
             case Close:
@@ -328,7 +333,7 @@ public sealed class X6NetRuntime : IDisposable
             }
         }
 
-        public void Resize(byte columns, byte rows) => channel?.Resize(columns, rows);
+        public void Resize(int columns, int rows) => channel?.Resize(columns, rows);
 
         public (X6SessionState State, int Waiting, string Reason) Observe()
         {
@@ -439,7 +444,7 @@ public sealed class X6SessionParameters
     public string Shares { get; private set; } = "";
     /// <summary>The live state of this session's share; set at OPEN when <see cref="Shares"/> names drives.</summary>
     public DriveShareState? ShareState { get; internal set; }
-    public byte Columns { get; private set; } = 80;
+    public int Columns { get; private set; } = 80;
     public byte Rows { get; private set; } = 24;
     /// <summary>What the gateway's log calls a connection of this kind.</summary>
     public string Purpose => Kind switch { 1 => "ssh", 2 => "tls", _ => "tcp" };
@@ -474,7 +479,14 @@ public sealed class X6SessionParameters
                 case 4: User = Text(User, 64); return true;
                 case 5: Password = Text(Password, 128); return true;
                 case 6: KeyName = Text(KeyName, 64); return true;
-                case 7: if (value.Length != 1 || value[0] == 0) return false; Columns = value[0]; return true;
+                // A byte, or a word past 255 (the X2 console's 320 columns, hc2000-x2-console-terminal).
+                case 7:
+                {
+                    var columns = value.Length == 2 ? value[0] | value[1] << 8 : value.Length == 1 ? value[0] : 0;
+                    if (columns is 0 or > X6NetRuntime.MaximumColumns) return false;
+                    Columns = columns;
+                    return true;
+                }
                 case 8: if (value.Length != 1 || value[0] == 0) return false; Rows = value[0]; return true;
                 case 9: Shares = Text(Shares, 64); return true;
                 default: return false;

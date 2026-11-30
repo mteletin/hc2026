@@ -19,12 +19,14 @@ var sw,sh,ph,tw            :integer;  {console columns and rows, rows of a page,
     buf                    :array[0..127]of byte;
     {the source line loaded: its text, where it starts, where the next starts}
     sl                     :strl;
+    sll                    :integer;  {its length, kept: Turbo Pascal 3 pushes the whole line to take its length}
     slr,slo,snr,sno        :integer;
     seof                   :boolean;
     {a display line's start, and the state emit works on}
     sr,so,scl,sk,sfl       :integer;
     incode                 :boolean;
     tl                     :strl;     {a display line the layout makes and drops}
+    meas                   :boolean;  {the layout only measures: emit builds no text}
     tcw                    :array[1..48,1..8]of byte;  {each table's column widths}
     ntab                   :integer;
     {the display lines of the document}
@@ -173,9 +175,19 @@ if (r<>slr)or(o<>slo) then begin
     end;
     if b=26 then begin r:=nrec;o:=0;end;
   end;
-  sl[0]:=chr(n);
+  sl[0]:=chr(n);sll:=n;
   snr:=r;sno:=o;
 end;
+end;
+
+function starts(t:str16):boolean;
+{the loaded line starts with t: compared in place, as copy(sl,...) would push the whole line (Turbo Pascal 3
+ evaluates every operand of a condition, so each copy in a test costs a line's copy every time)}
+var h:integer;ok:boolean;
+begin
+ok:=sll>=ord(t[0]);h:=1;
+while ok and (h<=ord(t[0])) do begin ok:=sl[h]=t[h];h:=h+1;end;
+starts:=ok;
 end;
 
 function kindof:integer;
@@ -183,21 +195,23 @@ function kindof:integer;
  4-6 headings, 7 code fence, 8 table row, 9 note, 10 rule}
 var h,r:integer;
 begin
-h:=1;while (h<=length(sl))and(sl[h]=' ') do h:=h+1;
+h:=1;while (h<=sll)and(sl[h]=' ') do h:=h+1;
 r:=1;
-if h>length(sl) then r:=0
-else if copy(sl,1,3)='```' then r:=7
-else if copy(sl,1,2)='# ' then r:=4
-else if copy(sl,1,3)='## ' then r:=5
-else if copy(sl,1,4)='### ' then r:=6
+if h>sll then r:=0
+else if starts('```') then r:=7
+else if starts('# ') then r:=4
+else if starts('## ') then r:=5
+else if starts('### ') then r:=6
 else if sl[1]='|' then r:=8
-else if (copy(sl,1,2)='- ')or(copy(sl,1,2)='* ') then r:=2
-else if (copy(sl,1,2)='> ')or(sl='>') then r:=9
-else if copy(sl,1,3)='---' then begin
-  r:=10;for h:=1 to length(sl) do if sl[h]<>'-' then r:=1;end
+else if starts('- ') then r:=2
+else if starts('* ') then r:=2
+else if starts('> ') then r:=9
+else if sl='>' then r:=9
+else if starts('---') then begin
+  r:=10;for h:=1 to sll do if sl[h]<>'-' then r:=1;end
 else if sl[1] in ['0'..'9'] then begin
-  h:=1;while (h<length(sl))and(sl[h] in ['0'..'9']) do h:=h+1;
-  if (copy(sl,h,2)='. ') then r:=3;
+  h:=1;while (h<sll)and(sl[h] in ['0'..'9']) do h:=h+1;
+  if h<sll then if (sl[h]='.')and(sl[h+1]=' ') then r:=3;
 end;
 kindof:=r;
 end;
@@ -215,7 +229,7 @@ function issep:boolean;
 var h:integer;b,d:boolean;
 begin
 b:=true;d:=false;
-for h:=1 to length(sl) do begin
+for h:=1 to sll do begin
   if not (sl[h] in ['|','-',':',' ']) then b:=false;
   if sl[h]='-' then d:=true;
 end;
@@ -226,8 +240,8 @@ function ncells:integer;
 {the cells of the loaded table row: '| a | b |' has two}
 var h,n:integer;
 begin
-n:=0;for h:=1 to length(sl) do if sl[h]='|' then n:=n+1;
-if sl[length(sl)]='|' then n:=n-1;
+n:=0;for h:=1 to sll do if sl[h]='|' then n:=n+1;
+if sl[sll]='|' then n:=n-1;
 if n>8 then n:=8;
 ncells:=n;
 end;
@@ -236,11 +250,11 @@ function cell(i:integer):strl;
 {cell i of the loaded table row, without its spaces and backquotes}
 var h,n,a,b:integer;t:strl;
 begin
-n:=0;a:=0;b:=length(sl)+1;
-for h:=1 to length(sl) do if sl[h]='|' then begin
+n:=0;a:=0;b:=sll+1;
+for h:=1 to sll do if sl[h]='|' then begin
   n:=n+1;
   if n=i then a:=h;
-  if (n=i+1)and(b>length(sl)) then b:=h;
+  if (n=i+1)and(b>sll) then b:=h;
 end;
 t:='';
 for h:=a+1 to b-1 do if sl[h]<>'`' then t:=t+sl[h];
@@ -302,14 +316,27 @@ repeat
 until done;
 end;
 
+procedure app(var s:strl;ch:char);
+{ch onto the end of s, in place (s keeps at most 255)}
+begin if ord(s[0])<255 then begin s[0]:=succ(s[0]);s[ord(s[0])]:=ch;end;end;
+
+procedure apps(var s,t:strl);
+{t onto the end of s, in place: no copy of s, as s:=s+t makes}
+var n:integer;
+begin
+n:=ord(t[0]);if ord(s[0])+n>255 then n:=255-ord(s[0]);
+if n>0 then begin move(t[1],s[ord(s[0])+1],n);s[0]:=chr(ord(s[0])+n);end;
+end;
+
 procedure emit(var ln:strl);
 {the display line that starts at sr,so,scl (kind sk, flags sfl: 1 bold, 2 code,
  4 link, the indent times 16) as text with style codes, and the state of the
  next one. Codes: 1/2 bold on/off, 3/4 code on/off, 5 link on, 6 link end
- followed by its target and 7.}
+ followed by its target and 7. While the layout measures (meas) it only
+ finds where the next display line starts, and builds no text.}
 var w,ind,st,vis,h,j,wv,ws,mk:integer;
     wd:strl;
-    fin,ok,full:boolean;
+    fin,ok,full,lk:boolean;
 begin
 ln:='';
 if sk=0 then begin
@@ -317,38 +344,44 @@ if sk=0 then begin
 end else if sk=8 then begin
   {a table row: its cells padded to the table's column widths; the header in the bold colour}
   loadline(sr,so);
-  st:=sfl mod 64;wd:='';ws:=0;
-  for h:=1 to ncells do begin
-    if h>1 then begin wd:=wd+'  ';ws:=ws+2;end;
-    ws:=ws+tcw[st,h];
-    wd:=wd+cell(h);
-    if h<ncells then while length(wd)<ws do wd:=wd+' ';
+  if not meas then begin
+    st:=sfl mod 64;wd:='';ws:=0;
+    for h:=1 to ncells do begin
+      if h>1 then begin wd:=wd+'  ';ws:=ws+2;end;
+      ws:=ws+tcw[st,h];
+      wd:=wd+cell(h);
+      if h<ncells then while length(wd)<ws do wd:=wd+' ';
+    end;
+    if length(wd)>tw then wd:=copy(wd,1,tw-1)+'>';
+    if sfl>=64 then ln:=chr(1);
+    ln:=ln+wd;
   end;
-  if length(wd)>tw then wd:=copy(wd,1,tw-1)+'>';
-  if sfl>=64 then ln:=chr(1);
-  ln:=ln+wd;
   sr:=snr;so:=sno;settle;
 end else if sk in [7,10] then begin
   loadline(sr,so);
-  if sk=10 then begin for h:=1 to tw do ln:=ln+'-';end
-  else if length(sl)>tw then ln:=copy(sl,1,tw-1)+'>'
-  else ln:=sl;
+  if not meas then begin
+    if sk=10 then begin for h:=1 to tw do app(ln,'-');end
+    else if sll>tw then ln:=copy(sl,1,tw-1)+'>'
+    else ln:=sl;
+  end;
   sr:=snr;so:=sno;settle;
 end else begin
   ind:=sfl div 16;st:=sfl mod 16;
   {a continuation line's indent: the item's marker when this is its first line}
   loadline(sr,so);mk:=ind;
   if (ind=0)and(sk in [2,3]) then mk:=marker;
-  for h:=1 to ind do ln:=ln+' ';
-  if (st and 1)<>0 then ln:=ln+chr(1);
-  if (st and 2)<>0 then ln:=ln+chr(3);
-  if (st and 4)<>0 then ln:=ln+chr(5);
+  if not meas then begin
+    for h:=1 to ind do app(ln,' ');
+    if (st and 1)<>0 then app(ln,chr(1));
+    if (st and 2)<>0 then app(ln,chr(3));
+    if (st and 4)<>0 then app(ln,chr(5));
+  end;
   vis:=ind;w:=tw;
   fin:=false;full:=false;
   repeat
     loadline(sr,so);
-    while (scl<=length(sl))and(sl[scl]=' ') do scl:=scl+1;
-    if scl>length(sl) then begin
+    while (scl<=sll)and(sl[scl]=' ') do scl:=scl+1;
+    if scl>sll then begin
       {the source line is done: the next one goes on with this block, or the block ends}
       sr:=snr;so:=sno;loadline(sr,so);
       ok:=false;
@@ -361,34 +394,41 @@ end else begin
     end else begin
       {one wd: its text with codes, and its width on the screen}
       wd:='';wv:=0;ws:=scl;
-      while (scl<=length(sl))and(sl[scl]<>' ') do begin
-        if (sl[scl]='\')and(scl<length(sl)) then begin
-          wd:=wd+sl[scl+1];wv:=wv+1;scl:=scl+2;end
-        else if copy(sl,scl,2)='**' then begin
-          st:=st xor 1;if (st and 1)<>0 then wd:=wd+chr(1) else wd:=wd+chr(2);scl:=scl+2;end
+      while (scl<=sll)and(sl[scl]<>' ') do begin
+        if (sl[scl]='\')and(scl<sll) then begin
+          if not meas then app(wd,sl[scl+1]);wv:=wv+1;scl:=scl+2;end
+        else if (sl[scl]='*')and(scl<sll)and(sl[scl+1]='*') then begin
+          st:=st xor 1;if not meas then if (st and 1)<>0 then app(wd,chr(1)) else app(wd,chr(2));scl:=scl+2;end
         else if sl[scl]='`' then begin
-          st:=st xor 2;if (st and 2)<>0 then wd:=wd+chr(3) else wd:=wd+chr(4);scl:=scl+1;end
-        else if (sl[scl]='[')and((st and 4)=0)and(pos('](',copy(sl,scl,255))>0) then begin
-          st:=st or 4;wd:=wd+chr(5);scl:=scl+1;end
-        else if (copy(sl,scl,2)='](')and((st and 4)<>0) then begin
-          st:=st and 3;wd:=wd+chr(6);scl:=scl+2;
-          while (scl<=length(sl))and(sl[scl]<>')') do begin wd:=wd+sl[scl];scl:=scl+1;end;
-          wd:=wd+chr(7);scl:=scl+1;end
-        else begin wd:=wd+sl[scl];wv:=wv+1;scl:=scl+1;end;
+          st:=st xor 2;if not meas then if (st and 2)<>0 then app(wd,chr(3)) else app(wd,chr(4));scl:=scl+1;end
+        else begin
+          {a link starts at a '[' with a '](' after it: the search only there}
+          lk:=false;
+          if (sl[scl]='[')and((st and 4)=0) then lk:=pos('](',copy(sl,scl,255))>0;
+          if lk then begin
+            st:=st or 4;if not meas then app(wd,chr(5));scl:=scl+1;end
+          else if (sl[scl]=']')and(scl<sll)and(sl[scl+1]='(')and((st and 4)<>0) then begin
+            st:=st and 3;if not meas then app(wd,chr(6));scl:=scl+2;
+            while (scl<=sll)and(sl[scl]<>')') do begin if not meas then app(wd,sl[scl]);scl:=scl+1;end;
+            if not meas then app(wd,chr(7));scl:=scl+1;end
+          else begin if not meas then app(wd,sl[scl]);wv:=wv+1;scl:=scl+1;end;
+        end;
       end;
       if (vis>ind)and(vis+1+wv>w) then begin
         {the line is full: the next one starts at this wd, with the style the wd starts in}
         scl:=ws;st:=sfl mod 16;   {the style before the wd}
         full:=true;fin:=true;
       end else begin
-        if vis>ind then begin ln:=ln+' ';vis:=vis+1;end;
+        if vis>ind then begin if not meas then app(ln,' ');vis:=vis+1;end;
         if wv>w-vis then begin
           {a wd longer than the line: cut}
-          j:=0;h:=1;
-          while (h<=length(wd))and(j<w-vis) do begin
-            if wd[h]>=' ' then j:=j+1;ln:=ln+wd[h];h:=h+1;end;
+          if not meas then begin
+            j:=0;h:=1;
+            while (h<=ord(wd[0]))and(j<w-vis) do begin
+              if wd[h]>=' ' then j:=j+1;app(ln,wd[h]);h:=h+1;end;
+          end;
           vis:=w;
-        end else begin ln:=ln+wd;vis:=vis+wv;end;
+        end else begin if not meas then apps(ln,wd);vis:=vis+wv;end;
         sfl:=st+16*ind;
       end;
     end;
@@ -400,7 +440,7 @@ end;
 procedure layout;
 {the display lines of the open document, and its title (its first heading)}
 begin
-sr:=0;so:=0;incode:=false;slr:=-1;brec:=-1;
+sr:=0;so:=0;incode:=false;slr:=-1;brec:=-1;meas:=true;
 skipblank;settle;
 nl:=0;dtitle:='';
 ntab:=0;
@@ -418,6 +458,7 @@ while (sk>=0)and(nl<maxl) do begin
     loadline(sr,so);dtitle:=copy(sl,3,80);end;
   emit(tl);
 end;
+meas:=false;
 end;
 
 procedure lineat(n:integer;var ln:strl);

@@ -1,0 +1,25 @@
+# house.world -- two rooms joined by a doorway (hc2000-3d-engine)
+#
+# The hall (the study's room) and, east of it through a door in the wall they
+# share at x = 1024, the den. Build: hc world house.world -o HOUSE.W3D
+
+colour wood     110  80  50
+colour plaster  170 170 190
+colour red      190  60  60
+colour green     60 160  70
+colour blue      70  90 200
+colour yellow   200 180  60
+colour rug      150  40  90
+colour cream    200 200 140
+colour teal      40 140 160
+colour orange   220 120  40
+colour mint     120 200 120
+colour grey     100 100 100
+
+room hall x 0 1024    z 0 768   y 0 256 floor wood ceiling plaster south red north green west blue east yellow
+room den  x 1024 1792 z 128 640 y 0 256 floor rug ceiling cream south mint north grey west teal east orange
+
+# The door: z 320..448 along the shared wall, from the floor to 192.
+door hall den 320 448 y 0 192
+
+start hall 512 384 yaw 64

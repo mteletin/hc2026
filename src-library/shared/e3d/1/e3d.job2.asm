@@ -427,6 +427,9 @@ e4j_run_port:
     AND 1
     CALL NZ,e4j_clear_band
     CALL e4j_camera
+    IF E3D_THINGS
+    CALL e4j_th_load      ; the frame's things
+    ENDIF
     ; the draw round with the shared caches: the three from the share page
     LD A,(E4J_FLAGS)
     AND 32
@@ -500,6 +503,9 @@ e4j_win0:
     CP B
     JR C,e4j_win0
     CALL e4j_draw_cells
+    IF E3D_THINGS
+    CALL e4j_th_weapon    ; the weapon in view, over everything
+    ENDIF
     LD A,(E4J_FLAGS)
     AND 8
     RET Z
@@ -629,7 +635,11 @@ e4j_detail:
     LD IX,(E4J_CORN)
     LD A,(IX-1)           ; its detail nodes
     OR A
+    IF E3D_THINGS
+    JP Z,e4j_th_nodetail  ; none: its things alone
+    ELSE
     RET Z
+    ENDIF
     PUSH AF
     CALL e4j_copy_window  ; the window it was drawn in, from its row heads at HL
     CALL e4j_window_box
@@ -698,12 +708,19 @@ e4j_dt_rec:
     LD D,0
     ADD HL,DE
     LD (E4J_DFACE0),HL
+    IF E3D_THINGS
+    CALL e4j_th_cell      ; its things, placed as the nodes are walked
+    ENDIF
     XOR A
 ; e4j_dnode: node A of the cell's detail BSP (0xFF none): the side of its plane
 ; the eye is not on, its faces, then the side the eye is on.
 e4j_dnode:
     CP 0xFF
+    IF E3D_THINGS
+    JP Z,e4j_th_leaf      ; a leaf: the things that came down to it
+    ELSE
     RET Z
+    ENDIF
     LD L,A
     LD H,0
     ADD HL,HL
@@ -730,6 +747,31 @@ e4j_dnode:
     JR Z,e4j_dn_side
     INC C
 e4j_dn_side:
+    IF E3D_THINGS
+    ; the things on the far side go down first, those on the near side after
+    CALL e4j_th_split     ; THF in front of the plane, THB the others
+    LD A,C
+    OR A
+    LD HL,E4J_THB         ; the eye in front: the far side is behind
+    JR NZ,e4j_dn_tfar
+    LD HL,E4J_THF
+e4j_dn_tfar:
+    LD DE,E4J_THMASK
+    PUSH BC
+    LD BC,4
+    LDIR
+    POP BC
+    LD A,C
+    OR A
+    LD HL,(E4J_THF)
+    LD DE,(E4J_THF+2)
+    JR NZ,e4j_dn_tnear
+    LD HL,(E4J_THB)
+    LD DE,(E4J_THB+2)
+e4j_dn_tnear:
+    PUSH DE
+    PUSH HL               ; the near side's, for after the far side and the faces
+    ENDIF
     PUSH IX
     PUSH BC
     LD A,(IX+9)           ; in front: the back first
@@ -774,11 +816,23 @@ e4j_dn_face:
 e4j_dn_near:
     POP BC
     POP IX
+    IF E3D_THINGS
+    POP HL
+    LD (E4J_THMASK),HL
+    POP HL
+    LD (E4J_THMASK+2),HL
+    ENDIF
     LD A,(IX+8)           ; in front: the front last
     DEC C
+    IF E3D_THINGS
+    JP Z,e4j_dnode
+    LD A,(IX+9)
+    JP e4j_dnode
+    ELSE
     JR Z,e4j_dnode
     LD A,(IX+9)
     JR e4j_dnode
+    ENDIF
 
 ; e4j_share: the share round (doc spec-sharing): the frame's caches for the
 ; corners, faces and portals whose number in the level is this unit's ordinal
@@ -1608,12 +1662,14 @@ e4j_slot2_own:
     OUT (C),A
     RET
 
+    IF E3D_THINGS == 0
 ; e4j_slot2_cmap: slot 2 on the colormap.
 e4j_slot2_cmap:
     LD A,(E4J_CMAP)
     LD BC,E4J_PORT2
     OUT (C),A
     RET
+    ENDIF
 
 ; e4j_plane_side: E4J_SIDE = n . eye - (d << 14) for the plane at HL (nx, ny, nz,
 ; d: s16 each). Returns HL past it.
@@ -1759,9 +1815,11 @@ e4j_fc_go:
     INC HL
     CALL e4j_plane_side   ; SIDE, for dc
     CALL e4j_setup
+    IF E3D_THINGS == 0
     LD A,(E4J_FLAGS)
     AND 8
     JR Z,e4j_fc_pixels
+    ENDIF
     ; the X2 draws it: FACE (opcode, then the set-up from NCX to LV0 as it lies), its spans
     LD HL,(E4J_SPP)
     LD (HL),3
@@ -1773,9 +1831,11 @@ e4j_fc_go:
     LD (E4J_SPP),DE
     LD A,5
     CALL e4j_emit_spans
+    IF E3D_THINGS == 0
     JR e4j_fc_back
 e4j_fc_pixels:
     CALL e4j_textured
+    ENDIF
 e4j_fc_back:
     ; slot 1 back on the cell's block
     LD A,(E4J_BPAGE)
@@ -1982,9 +2042,11 @@ e4j_fcl_low:
 
 ; e4j_draw_flat: the face's rows in its flat colour, in the window.
 e4j_draw_flat:
+    IF E3D_THINGS == 0
     LD A,(E4J_FLAGS)
     AND 8
     JR Z,e4j_fl_pixels
+    ENDIF
     LD HL,(E4J_SPP)
     LD (HL),1             ; FLAT, its colour
     INC HL
@@ -1994,6 +2056,7 @@ e4j_draw_flat:
     LD (E4J_SPP),HL
     LD A,4
     JP e4j_emit_spans
+    IF E3D_THINGS == 0
 e4j_fl_pixels:
     XOR A
 e4j_fl_row:
@@ -2053,6 +2116,7 @@ e4j_band_at:
     LD BC,E4J_BAND
     ADD HL,BC
     RET
+    ENDIF
 
 ; e4j_row_spans: band row ROW's spans in the window being drawn, met against
 ; the polygon's row (PLO, PHI): SPC and SPN for e4j_next_span (none when the
@@ -4594,6 +4658,7 @@ e4j_su_k:
     CALL e4j_add32_ix
     JP e4j_st32
 
+    IF E3D_THINGS == 0
 ; e4j_textured: the face's rows in the window, its texture, light and the
 ; colormap: exact every 16 pixels from its own span start, linear between.
 e4j_textured:
@@ -5189,6 +5254,7 @@ e4j_px_end:
     JR NZ,e4j_px
     LD SP,(E4J_SPSAVE)
     RET
+    ENDIF
 
 ; e4j_draw_sky: a sky face's rows: the texel at row (R0 + row + 2 pitch) and 63,
 ; column (x >> 1) + 2 yaw, as drawn (no light).
@@ -5197,10 +5263,14 @@ e4j_draw_sky:
     LD A,(E4J_TEX0)
     ADD A,(IX+10)
     LD B,A
+    IF E3D_THINGS == 0
     LD A,(E4J_FLAGS)
     AND 8
     LD A,B
     JR Z,e4j_sk_pixels
+    ELSE
+    LD A,B
+    ENDIF
     LD HL,(E4J_SPP)
     LD (HL),2             ; SKY, its texture's page
     INC HL
@@ -5209,6 +5279,7 @@ e4j_draw_sky:
     LD (E4J_SPP),HL
     LD A,4
     JP e4j_emit_spans
+    IF E3D_THINGS == 0
 e4j_sk_pixels:
     CALL e4j_map1
     XOR A
@@ -5270,12 +5341,960 @@ e4j_sk_next:
     JR C,e4j_sk_row
     LD A,(E4J_BPAGE)
     JP e4j_map1
+    ENDIF
+
+    IF E3D_THINGS
+; --- Things (hc2000-3d-game, doc plan-things): pictures upright, facing the eye ---
+; The frame's things are on the share page (store page 255) at 0x3A00: u8 how
+; many (24 at most are drawn), then 14 bytes a thing: x, y, z (s16, its
+; centre), picture, colormap level, flags, its cells' count, its cells (4).
+; Each is drawn in each of its cells' windows in the detail pass, placed in
+; the cell's detail BSP by its centre's side of each node's plane, far to
+; near at a leaf, as FLAT runs of its picture's rows: exactly as
+; E3dUnitModel.DrawThing.
+
+E4J_THMAX  EQU 24         ; the things a unit draws at most
+E4J_THNEAR EQU 64         ; nearer (camera z, quarter units) is not drawn
+E4J_THOFF  EQU 8192       ; nor a centre farther off the screen's (16ths)
+E4J_THMOST EQU 16384      ; nor wider or higher (16ths)
+E4J_THTAB  EQU 0xBE00     ; (slot 2's own RAM, above the corners) u8 how many, then 14 bytes a thing
+E4J_THZ    EQU 0xBF51     ; each one's depth (s16)
+E4J_THV    EQU 0xBF81
+E4J_THMASK EQU E4J_THV+0  ; u32 the things being placed: a bit each
+E4J_THF    EQU E4J_THV+4  ; u32 those in front of a node's plane
+E4J_THB    EQU E4J_THV+8  ; u32 the others
+E4J_THSAVE EQU E4J_THV+12 ; the eye, kept (6)
+E4J_THI    EQU E4J_THV+18 ; a thing
+E4J_THBI   EQU E4J_THV+19 ; the farthest left
+E4J_THBZ   EQU E4J_THV+20 ; s16 its depth
+E4J_THPN   EQU E4J_THV+22 ; the level's pictures
+E4J_THPP   EQU E4J_THV+23 ; their table's page
+E4J_THPO   EQU E4J_THV+24 ; u16 and offset
+E4J_THPIC  EQU E4J_THV+26 ; the thing's picture
+E4J_THLEV  EQU E4J_THV+27 ; its colormap level
+E4J_THZC   EQU E4J_THV+28 ; s16 its depth
+E4J_THSX   EQU E4J_THV+30 ; s16 its centre on the screen (16ths)
+E4J_THSY   EQU E4J_THV+32
+E4J_THPG   EQU E4J_THV+34 ; its picture's page
+E4J_THREC  EQU E4J_THV+35 ; u16 its record (in slot 1)
+E4J_THPW   EQU E4J_THV+37 ; its width and height (texels)
+E4J_THPH   EQU E4J_THV+38
+E4J_THWD   EQU E4J_THV+39 ; u16 its width and height on the screen (16ths)
+E4J_THHT   EQU E4J_THV+41
+E4J_THLF   EQU E4J_THV+43 ; s16 its left and top (16ths)
+E4J_THTP   EQU E4J_THV+45
+E4J_THR    EQU E4J_THV+47 ; the band row
+E4J_THN    EQU E4J_THV+48 ; its runs left
+E4J_THRUN  EQU E4J_THV+49 ; u16 the run
+E4J_THLO   EQU E4J_THV+51 ; u16 its pixels
+E4J_THHI   EQU E4J_THV+53
+E4J_THFLG  EQU E4J_THV+55 ; its flags (E3D_TF_*: a ramp for ramp 1, every fourth column)
+E4J_THWP   EQU 0xBFC0     ; the weapon in view: picture (0xFF none), x, y (u16, its bottom centre, pixels), scale (16ths of a
+                          ; pixel a texel, 1-64), level, 0
+
+; e4j_th_load: the frame's things to THTAB, each one's depth to THZ, where
+; the level keeps its pictures. Slot 1 back on the level's first page.
+e4j_th_load:
+    LD A,255
+    CALL e4j_map1
+    LD HL,E4J_W1+0x3A00
+    LD A,(HL)
+    CP E4J_THMAX+1
+    JR C,e4j_tl_n
+    LD A,E4J_THMAX
+e4j_tl_n:
+    LD (E4J_THTAB),A
+    OR A
+    JR Z,e4j_tl_pics
+    LD B,A
+    LD DE,14
+    LD HL,0
+e4j_tl_len:
+    ADD HL,DE
+    DJNZ e4j_tl_len
+    LD B,H
+    LD C,L
+    LD HL,E4J_W1+0x3A01
+    LD DE,E4J_THTAB+1
+    LDIR
+    ; each one's depth: its centre less the eye, onto the forward axis
+    XOR A
+e4j_tl_z:
+    LD (E4J_THI),A
+    CALL e4j_th_entry
+    CALL e4j_th_dvec
+    LD IX,E4J_FWD
+    CALL e4j_dot12
+    LD A,(E4J_THI)
+    LD L,A
+    LD H,0
+    ADD HL,HL
+    LD BC,E4J_THZ
+    ADD HL,BC
+    LD (HL),E
+    INC HL
+    LD (HL),D
+    LD A,(E4J_THTAB)
+    LD B,A
+    LD A,(E4J_THI)
+    INC A
+    CP B
+    JR C,e4j_tl_z
+e4j_tl_pics:
+    LD HL,E4J_W1+0x3B51
+    LD DE,E4J_THWP
+    LD BC,8
+    LDIR                  ; the weapon in view, after the things' 24
+    ; the pictures: the level's directory, bytes 20-23
+    CALL e4j_map_page0
+    LD A,(E4J_W1+20)
+    LD (E4J_THPN),A
+    LD A,(E4J_BASE)
+    LD HL,E4J_W1+21
+    ADD A,(HL)
+    LD (E4J_THPP),A
+    LD HL,(E4J_W1+22)
+    LD (E4J_THPO),HL
+    RET
+
+; e4j_th_entry: IX = thing THI's entry.
+e4j_th_entry:
+    LD A,(E4J_THI)
+    LD L,A
+    LD H,0
+    ADD HL,HL
+    LD D,H
+    LD E,L
+    ADD HL,HL
+    ADD HL,HL
+    ADD HL,HL             ; 16 i
+    OR A
+    SBC HL,DE             ; 14 i
+    LD DE,E4J_THTAB+1
+    ADD HL,DE
+    PUSH HL
+    POP IX
+    RET
+
+; e4j_th_dvec: DVEC = the thing at IX less the eye.
+e4j_th_dvec:
+    PUSH IX
+    POP HL
+    LD DE,E4J_DVEC
+    LD IY,E4J_EX
+    LD B,3
+e4j_td_axis:
+    LD A,(HL)
+    SUB (IY+0)
+    LD (DE),A
+    INC HL
+    INC DE
+    LD A,(HL)
+    SBC A,(IY+1)
+    LD (DE),A
+    INC HL
+    INC DE
+    INC IY
+    INC IY
+    DJNZ e4j_td_axis
+    RET
+
+; e4j_th_cell: THMASK = the things in cell CUR.
+e4j_th_cell:
+    LD HL,0
+    LD (E4J_THMASK),HL
+    LD (E4J_THMASK+2),HL
+    LD A,(E4J_THTAB)
+    OR A
+    RET Z
+    XOR A
+e4j_tc_thing:
+    LD (E4J_THI),A
+    CALL e4j_th_entry
+    LD B,(IX+9)
+    LD A,(E4J_CUR)
+e4j_tc_cell:
+    CP (IX+10)
+    JR Z,e4j_tc_in
+    INC IX
+    DJNZ e4j_tc_cell
+    JR e4j_tc_next
+e4j_tc_in:
+    LD A,(E4J_THI)
+    LD HL,E4J_THMASK
+    CALL e4j_th_bit
+    OR (HL)
+    LD (HL),A
+e4j_tc_next:
+    LD A,(E4J_THTAB)
+    LD B,A
+    LD A,(E4J_THI)
+    INC A
+    CP B
+    JR C,e4j_tc_thing
+    RET
+
+; e4j_th_bit: HL += A >> 3 (the mask's byte), A = its bit (1 << (A and 7)).
+e4j_th_bit:
+    LD B,A
+    RRCA
+    RRCA
+    RRCA
+    AND 31
+    ADD A,L
+    LD L,A
+    JR NC,e4j_tb_h
+    INC H
+e4j_tb_h:
+    LD A,B
+    AND 7
+    LD B,A
+    LD A,1
+    RET Z
+e4j_tb_shift:
+    ADD A,A
+    DJNZ e4j_tb_shift
+    RET
+
+; e4j_th_split: THMASK's things in front of the plane at IX (the node's)
+; into THF, the others into THB. Keeps IX and BC.
+e4j_th_split:
+    PUSH BC
+    PUSH IX
+    LD HL,0
+    LD (E4J_THF),HL
+    LD (E4J_THF+2),HL
+    LD (E4J_THB),HL
+    LD (E4J_THB+2),HL
+    LD HL,E4J_EX
+    LD DE,E4J_THSAVE
+    LD BC,6
+    LDIR                  ; the eye kept
+    XOR A
+e4j_ts_thing:
+    LD (E4J_THI),A
+    LD HL,E4J_THMASK
+    CALL e4j_th_bit
+    AND (HL)
+    JR Z,e4j_ts_next
+    CALL e4j_th_entry
+    PUSH IX
+    POP HL
+    LD DE,E4J_EX
+    LD BC,6
+    LDIR                  ; its centre as the eye
+    POP IX
+    PUSH IX
+    PUSH IX
+    POP HL
+    CALL e4j_plane_side
+    LD HL,(E4J_SIDE+2)
+    BIT 7,H
+    JR NZ,e4j_ts_back     ; behind
+    LD A,H
+    OR L
+    LD HL,(E4J_SIDE)
+    OR H
+    OR L
+    JR Z,e4j_ts_back      ; on it
+    LD HL,E4J_THF
+    JR e4j_ts_put
+e4j_ts_back:
+    LD HL,E4J_THB
+e4j_ts_put:
+    LD A,(E4J_THI)
+    CALL e4j_th_bit
+    OR (HL)
+    LD (HL),A
+e4j_ts_next:
+    LD A,(E4J_THTAB)
+    LD B,A
+    LD A,(E4J_THI)
+    INC A
+    CP B
+    JR C,e4j_ts_thing
+    LD HL,E4J_THSAVE
+    LD DE,E4J_EX
+    LD BC,6
+    LDIR                  ; the eye back
+    POP IX
+    POP BC
+    RET
+
+; e4j_th_nodetail: a cell without detail (HL its window's row heads): its
+; things, after its walls.
+e4j_th_nodetail:
+    PUSH HL
+    CALL e4j_th_cell
+    POP HL
+    LD A,(E4J_THMASK)
+    LD B,A
+    LD A,(E4J_THMASK+1)
+    OR B
+    LD B,A
+    LD A,(E4J_THMASK+2)
+    OR B
+    RET Z                 ; (a unit draws 24 at most: the mask's fourth byte is 0)
+    CALL e4j_copy_window
+    JP e4j_th_leaf
+
+; e4j_th_leaf: a leaf of the detail BSP (or a cell without detail): its
+; things (THMASK), far to near (by depth, then their order), each drawn.
+e4j_th_leaf:
+    LD HL,(E4J_THMASK)
+    LD A,H
+    OR L
+    LD HL,(E4J_THMASK+2)
+    OR H
+    OR L
+    RET Z
+    ; the farthest left: the largest depth, the first on a tie
+    LD HL,-32768
+    LD (E4J_THBZ),HL
+    LD A,0xFF
+    LD (E4J_THBI),A
+    XOR A
+e4j_tf_thing:
+    LD (E4J_THI),A
+    LD HL,E4J_THMASK
+    CALL e4j_th_bit
+    AND (HL)
+    JR Z,e4j_tf_next
+    LD A,(E4J_THI)
+    LD L,A
+    LD H,0
+    ADD HL,HL
+    LD DE,E4J_THZ
+    ADD HL,DE
+    LD E,(HL)
+    INC HL
+    LD D,(HL)
+    LD HL,(E4J_THBZ)
+    CALL e4j_cmp16        ; best < this?
+    JR NC,e4j_tf_next
+    LD (E4J_THBZ),DE
+    LD A,(E4J_THI)
+    LD (E4J_THBI),A
+e4j_tf_next:
+    LD A,(E4J_THTAB)
+    LD B,A
+    LD A,(E4J_THI)
+    INC A
+    CP B
+    JR C,e4j_tf_thing
+    ; off the mask, and drawn
+    LD A,(E4J_THBI)
+    LD (E4J_THI),A
+    LD HL,E4J_THMASK
+    CALL e4j_th_bit
+    CPL
+    AND (HL)
+    LD (HL),A
+    CALL e4j_th_one
+    LD A,(E4J_BPAGE)
+    CALL e4j_map1         ; slot 1 back on the cell's block
+    JR e4j_th_leaf
+
+; e4j_th_one: thing THI in the window being drawn (THBZ its depth).
+e4j_th_one:
+    LD HL,(E4J_THBZ)
+    LD DE,E4J_THNEAR+1
+    CALL e4j_cmp16        ; depth < 65?
+    RET C
+    LD (E4J_THZC),HL
+    CALL e4j_th_entry
+    LD A,(IX+6)
+    LD HL,E4J_THPN
+    CP (HL)
+    RET NC                ; no such picture
+    LD (E4J_THPIC),A
+    LD A,(IX+7)
+    LD (E4J_THLEV),A
+    LD A,(IX+8)
+    LD (E4J_THFLG),A
+    CALL e4j_th_dvec
+    LD IX,E4J_RIGHT
+    CALL e4j_dot12
+    CALL e4j_th_q         ; 2560 X / Z
+    RET C
+    LD DE,2560
+    ADD HL,DE
+    LD (E4J_THSX),HL
+    LD IX,E4J_UP
+    CALL e4j_dot12
+    CALL e4j_th_q
+    RET C
+    EX DE,HL
+    LD HL,1920
+    OR A
+    SBC HL,DE
+    LD (E4J_THSY),HL
+    CALL e4j_th_pic
+    ; its size on the screen: 10240 w / Z, 10240 h / Z (16ths), 1 to THMOST
+    JR e4j_to_size
+
+; e4j_th_pic: picture THPIC's record into slot 1: THPG its page, THREC it,
+; THPW and THPH its width and height.
+e4j_th_pic:
+    LD A,(E4J_THPP)
+    CALL e4j_map1
+    LD A,(E4J_THPIC)
+    LD L,A
+    LD H,0
+    ADD HL,HL
+    ADD HL,HL
+    LD DE,(E4J_THPO)
+    ADD HL,DE
+    LD DE,E4J_W1
+    ADD HL,DE
+    LD A,(E4J_BASE)
+    ADD A,(HL)
+    LD (E4J_THPG),A
+    INC HL
+    LD E,(HL)
+    INC HL
+    LD D,(HL)
+    LD HL,E4J_W1
+    ADD HL,DE
+    LD (E4J_THREC),HL
+    LD A,(E4J_THPG)
+    CALL e4j_map1
+    LD HL,(E4J_THREC)
+    LD A,(HL)
+    LD (E4J_THPW),A
+    INC HL
+    LD A,(HL)
+    LD (E4J_THPH),A
+    RET
+e4j_to_size:
+    LD A,(E4J_THPW)
+    CALL e4j_th_size
+    RET C
+    LD (E4J_THWD),HL
+    LD A,(E4J_THPH)
+    CALL e4j_th_size
+    RET C
+    LD (E4J_THHT),HL
+    ; left = sx - width / 2, top = sy - height / 2
+    LD DE,(E4J_THWD)
+    SRL D
+    RR E
+    LD HL,(E4J_THSX)
+    OR A
+    SBC HL,DE
+    LD (E4J_THLF),HL
+    LD DE,(E4J_THHT)
+    SRL D
+    RR E
+    LD HL,(E4J_THSY)
+    OR A
+    SBC HL,DE
+    LD (E4J_THTP),HL
+    ; each band row: c = 16 (R0 + r) + 8 - top, within 0..height-1
+    XOR A
+e4j_to_row:
+    LD (E4J_THR),A
+    LD HL,(E4J_R0)
+    LD E,A
+    LD D,0
+    ADD HL,DE
+    ADD HL,HL
+    ADD HL,HL
+    ADD HL,HL
+    ADD HL,HL
+    LD DE,8
+    ADD HL,DE
+    LD DE,(E4J_THTP)
+    OR A
+    SBC HL,DE
+    JP M,e4j_to_next      ; above it
+    LD DE,(E4J_THHT)
+    PUSH HL
+    OR A
+    SBC HL,DE
+    POP HL
+    JP NC,e4j_to_next     ; below it
+    ; v = c h / height
+    LD A,(E4J_THPH)
+    LD E,A
+    LD D,0
+    CALL e4j_mulu
+    LD BC,(E4J_THHT)
+    CALL e4j_divs
+    ; its row's runs
+    ADD HL,HL
+    LD DE,(E4J_THREC)
+    ADD HL,DE
+    INC HL
+    INC HL
+    LD E,(HL)
+    INC HL
+    LD D,(HL)
+    LD HL,(E4J_THREC)
+    ADD HL,DE
+    LD A,(HL)
+    OR A
+    JP Z,e4j_to_next
+    LD (E4J_THN),A
+    INC HL
+    LD (E4J_THRUN),HL
+e4j_to_run:
+    LD HL,(E4J_THRUN)
+    LD A,(HL)
+    CALL e4j_th_x         ; lo
+    LD (E4J_THLO),HL
+    LD HL,(E4J_THRUN)
+    INC HL
+    LD A,(HL)
+    CALL e4j_th_x         ; hi
+    LD (E4J_THHI),HL
+    LD DE,(E4J_THLO)
+    OR A
+    SBC HL,DE
+    JR Z,e4j_to_more
+    JR C,e4j_to_more
+    ; its colour at the thing's level: the colormap's (level, colour)
+    LD HL,(E4J_THRUN)
+    INC HL
+    INC HL
+    LD A,(HL)             ; the run's colour (the picture's page still in slot 1)
+    CALL e4j_th_swap
+    PUSH AF
+    LD A,(E4J_CMAP)
+    CALL e4j_map1
+    POP AF
+    LD L,A
+    LD A,(E4J_THLEV)
+    ADD A,0x40
+    LD H,A
+    LD A,(HL)
+    PUSH AF
+    LD A,(E4J_THPG)
+    CALL e4j_map1         ; (clobbers BC)
+    POP AF
+    LD HL,(E4J_SPP)
+    LD (HL),1             ; FLAT, its colour
+    INC HL
+    LD (HL),A
+    INC HL
+    LD (E4J_SPP),HL
+    ; its spans in the window
+    LD A,(E4J_THR)
+    LD (E4J_ROW),A
+    LD (E4J_PR0),A
+    INC A
+    LD (E4J_PR1),A
+    DEC A
+    LD L,A
+    LD H,0
+    ADD HL,HL
+    PUSH HL
+    LD DE,E4J_PLO
+    ADD HL,DE
+    LD DE,(E4J_THLO)
+    LD (HL),E
+    INC HL
+    LD (HL),D
+    POP HL
+    LD DE,E4J_PHI
+    ADD HL,DE
+    LD DE,(E4J_THHI)
+    LD (HL),E
+    INC HL
+    LD (HL),D
+    CALL e4j_th_spans
+e4j_to_more:
+    LD HL,(E4J_THRUN)
+    INC HL
+    INC HL
+    INC HL
+    LD (E4J_THRUN),HL
+    LD HL,E4J_THN
+    DEC (HL)
+    JP NZ,e4j_to_run
+e4j_to_next:
+    LD A,(E4J_ROWS)
+    LD B,A
+    LD A,(E4J_THR)
+    INC A
+    CP B
+    JP C,e4j_to_row
+    RET
+
+; e4j_th_spans: row ROW's spans in the window met with the run (PLO, PHI)
+; as SPAN records.
+e4j_th_spans:
+    CALL e4j_row_spans
+e4j_tsp_next:
+    CALL e4j_next_span
+    RET C
+    LD A,(E4J_THFLG)
+    BIT 7,A
+    JR NZ,e4j_tsp_shim
+    PUSH DE
+    PUSH HL
+    LD HL,(E4J_SPP)
+    LD (HL),4             ; SPAN: row, from, to
+    INC HL
+    LD A,(E4J_ROW)
+    LD (HL),A
+    INC HL
+    POP DE
+    LD (HL),E
+    INC HL
+    LD (HL),D
+    INC HL
+    POP DE
+    LD (HL),E
+    INC HL
+    LD (HL),D
+    INC HL
+    LD (E4J_SPP),HL
+    LD DE,E4J_SPANEND-60
+    OR A
+    SBC HL,DE
+    JP NC,e4j_bad
+    JR e4j_tsp_next
+    ; a shimmer: one pixel of every four, x & 3 = the flags' bits 5-6, while
+    ; the span program has room to spare (a whole frame's worth of them
+    ; would fill it: past that they are left out)
+e4j_tsp_shim:
+    RLCA
+    RLCA
+    RLCA
+    AND 3
+    SUB L
+    AND 3
+    LD C,A
+    LD B,0
+    ADD HL,BC             ; the first such x at or after from
+e4j_tsh_x:
+    PUSH HL
+    OR A
+    SBC HL,DE
+    POP HL
+    JR NC,e4j_tsp_next    ; past to
+    PUSH DE
+    PUSH HL
+    LD HL,(E4J_SPP)
+    LD DE,E4J_SPANEND-0x800
+    OR A
+    SBC HL,DE
+    ADD HL,DE
+    POP DE                ; x
+    JR NC,e4j_tsh_full
+    LD (HL),4             ; SPAN: row, x, x + 1
+    INC HL
+    LD A,(E4J_ROW)
+    LD (HL),A
+    INC HL
+    LD (HL),E
+    INC HL
+    LD (HL),D
+    INC HL
+    INC DE
+    LD (HL),E
+    INC HL
+    LD (HL),D
+    INC HL
+    LD (E4J_SPP),HL
+    EX DE,HL
+    INC HL
+    INC HL
+    INC HL                ; x + 4
+    POP DE
+    JR e4j_tsh_x
+e4j_tsh_full:
+    POP DE
+    JR e4j_tsp_next
+
+; e4j_th_swap: A = colour A as the thing's flags draw it: of ramp 1 (16-31),
+; in the ramp of their bits 0-3 instead (0: as it is). Keeps HL.
+e4j_th_swap:
+    LD C,A
+    LD A,(E4J_THFLG)
+    AND 0x0F
+    LD B,A
+    LD A,C
+    RET Z
+    AND 0xF0
+    CP 0x10
+    LD A,C
+    RET NZ
+    AND 0x0F
+    LD C,A
+    LD A,B
+    RLCA
+    RLCA
+    RLCA
+    RLCA
+    OR C
+    RET
+
+; e4j_th_q: HL = 2560 DE / THZC (toward zero); CF = 1 past +-THOFF.
+e4j_th_q:
+    EX DE,HL
+    LD DE,2560
+    CALL e4j_muls
+    LD BC,(E4J_THZC)
+    CALL e4j_divs
+    RET C
+    PUSH HL
+    LD DE,E4J_THOFF
+    ADD HL,DE             ; within: 0..2 THOFF
+    LD DE,2*E4J_THOFF+1
+    OR A
+    SBC HL,DE             ; CF = 1 when within (unsigned)
+    CCF
+    POP HL
+    RET
+
+; e4j_th_size: HL = 10240 A / THZC; CF = 1 when 0 or past THMOST.
+e4j_th_size:
+    LD L,A
+    LD H,0
+    LD DE,10240
+    CALL e4j_mulu
+    LD BC,(E4J_THZC)
+    CALL e4j_divs
+    RET C
+    LD A,H
+    OR L
+    SCF
+    RET Z
+    PUSH HL
+    LD DE,E4J_THMOST+1
+    OR A
+    SBC HL,DE
+    CCF                   ; CF = 1 when past it
+    POP HL
+    RET
+
+; e4j_th_x: HL = clamp((left + A width / w + 7) >> 4, 0, 320).
+e4j_th_x:
+    LD L,A
+    LD H,0
+    LD DE,(E4J_THWD)
+    CALL e4j_mulu
+    LD A,(E4J_THPW)
+    LD C,A
+    LD B,0
+    CALL e4j_divs
+    LD DE,(E4J_THLF)
+    ADD HL,DE
+e4j_tx_round:
+    LD DE,7
+    ADD HL,DE
+    SRA H
+    RR L
+    SRA H
+    RR L
+    SRA H
+    RR L
+    SRA H
+    RR L
+    BIT 7,H
+    JR Z,e4j_tx_pos
+    LD HL,0
+    RET
+e4j_tx_pos:
+    LD DE,321
+    PUSH HL
+    OR A
+    SBC HL,DE
+    POP HL
+    RET C
+    LD HL,320
+    RET
+
+; e4j_th_weapon: the weapon in view (THWP), its picture's runs over the whole
+; row after everything else: w s wide, h s high (16ths) from its bottom
+; centre; a row's texel row (16 r + 8 - top) / s (E3dUnitModel.DrawWeapon).
+e4j_th_weapon:
+    XOR A
+    LD (E4J_THFLG),A
+    LD A,(E4J_THWP)
+    LD HL,E4J_THPN
+    CP (HL)
+    RET NC                ; none
+    LD (E4J_THPIC),A
+    LD A,(E4J_THWP+5)
+    OR A
+    RET Z
+    CP 65
+    RET NC                ; a scale of 1-64
+    LD A,(E4J_THWP+6)
+    LD (E4J_THLEV),A
+    CALL e4j_th_pic
+    LD A,(E4J_THPW)
+    CALL e4j_tw_scale
+    LD (E4J_THWD),HL
+    LD A,(E4J_THPH)
+    CALL e4j_tw_scale
+    LD (E4J_THHT),HL
+    ; left = 16 x - width / 2, top = 16 y - height
+    LD HL,(E4J_THWP+1)
+    CALL e4j_tw_x16
+    LD DE,(E4J_THWD)
+    SRL D
+    RR E
+    OR A
+    SBC HL,DE
+    LD (E4J_THLF),HL
+    LD HL,(E4J_THWP+3)
+    CALL e4j_tw_x16
+    LD DE,(E4J_THHT)
+    OR A
+    SBC HL,DE
+    LD (E4J_THTP),HL
+    XOR A
+e4j_tw_row:
+    LD (E4J_THR),A
+    LD HL,(E4J_R0)
+    LD E,A
+    LD D,0
+    ADD HL,DE
+    CALL e4j_tw_x16
+    LD DE,8
+    ADD HL,DE
+    LD DE,(E4J_THTP)
+    OR A
+    SBC HL,DE             ; c
+    JP M,e4j_tw_next
+    LD DE,(E4J_THHT)
+    PUSH HL
+    OR A
+    SBC HL,DE
+    POP HL
+    JP NC,e4j_tw_next
+    LD DE,0
+    LD A,(E4J_THWP+5)
+    LD C,A
+    LD B,0
+    CALL e4j_divs         ; v = c / s
+    ADD HL,HL
+    LD DE,(E4J_THREC)
+    ADD HL,DE
+    INC HL
+    INC HL
+    LD E,(HL)
+    INC HL
+    LD D,(HL)
+    LD HL,(E4J_THREC)
+    ADD HL,DE
+    LD A,(HL)
+    OR A
+    JP Z,e4j_tw_next
+    LD (E4J_THN),A
+    INC HL
+    LD (E4J_THRUN),HL
+e4j_tw_run:
+    LD HL,(E4J_THRUN)
+    LD A,(HL)
+    CALL e4j_tw_x
+    LD (E4J_THLO),HL
+    LD HL,(E4J_THRUN)
+    INC HL
+    LD A,(HL)
+    CALL e4j_tw_x
+    LD (E4J_THHI),HL
+    LD DE,(E4J_THLO)
+    OR A
+    SBC HL,DE
+    JR Z,e4j_tw_more
+    JR C,e4j_tw_more
+    LD HL,(E4J_THRUN)
+    INC HL
+    INC HL
+    LD A,(HL)             ; its colour
+    PUSH AF
+    LD A,(E4J_CMAP)
+    CALL e4j_map1
+    POP AF
+    LD L,A
+    LD A,(E4J_THLEV)
+    ADD A,0x40
+    LD H,A
+    LD A,(HL)             ; at the weapon's level
+    PUSH AF
+    LD A,(E4J_THPG)
+    CALL e4j_map1
+    POP AF
+    LD HL,(E4J_SPP)
+    LD (HL),1             ; FLAT, its colour
+    INC HL
+    LD (HL),A
+    INC HL
+    LD (HL),4             ; SPAN: the row, lo, hi
+    INC HL
+    LD A,(E4J_THR)
+    LD (HL),A
+    INC HL
+    LD DE,(E4J_THLO)
+    LD (HL),E
+    INC HL
+    LD (HL),D
+    INC HL
+    LD DE,(E4J_THHI)
+    LD (HL),E
+    INC HL
+    LD (HL),D
+    INC HL
+    LD (E4J_SPP),HL
+    LD DE,E4J_SPANEND-60
+    OR A
+    SBC HL,DE
+    JP NC,e4j_bad
+e4j_tw_more:
+    LD HL,(E4J_THRUN)
+    INC HL
+    INC HL
+    INC HL
+    LD (E4J_THRUN),HL
+    LD HL,E4J_THN
+    DEC (HL)
+    JR NZ,e4j_tw_run
+e4j_tw_next:
+    LD A,(E4J_ROWS)
+    LD B,A
+    LD A,(E4J_THR)
+    INC A
+    CP B
+    JP C,e4j_tw_row
+    RET
+
+; e4j_tw_scale: HL = A x the weapon's scale.
+e4j_tw_scale:
+    LD L,A
+    LD H,0
+    LD A,(E4J_THWP+5)
+    LD E,A
+    LD D,0
+    JP e4j_mulu
+
+; e4j_tw_x16: HL = 16 HL.
+e4j_tw_x16:
+    ADD HL,HL
+    ADD HL,HL
+    ADD HL,HL
+    ADD HL,HL
+    RET
+
+; e4j_tw_x: HL = clamp((left + A s + 7) >> 4, 0, 320).
+e4j_tw_x:
+    CALL e4j_tw_scale
+    LD DE,(E4J_THLF)
+    ADD HL,DE
+    JP e4j_tx_round
+    ENDIF
 
 ; --- Tables ---
 e4j_sines:
     INCLUDE "e3d.sine.inc"
+    IF E3D_THINGS == 0
 e4j_fog:
     INCLUDE "e3d.fog.inc"
+    ENDIF
 e4j_end:
     DEPHASE
 e3d_job2_end:

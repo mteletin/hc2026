@@ -307,8 +307,8 @@
       "path": "src-library/extended/tools/sysinfo/sysinfo.asm",
       "provenance": "house",
       "publish": "house",
-      "originalBytes": 2425,
-      "originalSha256": "c7d76593ba50b4a51ca6debc5d46cc3eb853df4a09751cd2db3bb96bd01d4c3e",
+      "originalBytes": 2435,
+      "originalSha256": "32ca8989cd837776c78c69ddbd5c6326e8952d09f15b4926b31f6f2416c5c8f2",
       "description": "SYSINFO.COM, say what this machine is (HC2000 original or extended, COBRA), by reads only",
       "targets": [
         "original",
@@ -477,8 +477,8 @@
       "path": "src-library/extended/bios-upgrade/x6/ssh.asm",
       "provenance": "house",
       "publish": "house",
-      "originalBytes": 16845,
-      "originalSha256": "5ed02d533ed65edb681ec050631826345c8d9e2d6577be7bca2106f1c709b794",
+      "originalBytes": 17634,
+      "originalSha256": "fd4f58914070b7062c55c2793531e09ecd6aa0282aae874d85b7718988e4a72e",
       "description": "SSH.COM, an SSH terminal through the X6 card: profiles in SSH.CFG, xterm output on the 64x24 HC console or the X2 VGA in each of its modes (40x30, 80x30, 160x64)",
       "targets": [
         "extended-cpm22"

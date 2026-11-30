@@ -22,6 +22,10 @@ public sealed class LookFace
     public byte[] Light { get; set; } = [];
 }
 
+/// <summary>A picture for a thing (hc2000-3d-game: players, projectiles, pickups drawn by the units): its texels as
+/// palette indexes, -1 where it is see-through.</summary>
+public sealed record LookPicture(string Name, int Width, int Height, int[] Pixels);
+
 /// <summary>A compiled look world: faces, 64 x 64 textures as palette indexes, the palette (16 ramps of 16 shades from
 /// dark to bright), the lights, the brushes (for traces).</summary>
 public sealed class LookWorld
@@ -33,9 +37,25 @@ public sealed class LookWorld
     public required List<(V3 Origin, double Value)> Lights { get; init; }
     public required List<MapBrush> Brushes { get; init; }
     public V3 Start { get; init; }
+    /// <summary>The things' pictures (worldspawn's "pictures"), their colours in the palette.</summary>
+    public List<LookPicture> Pictures { get; init; } = [];
     /// <summary>The least light anywhere (worldspawn's "light", Quake's minlight).</summary>
     public double MinimumLight { get; init; } = 8;
+    /// <summary>A game's entities (the arena maps'): spawn points, pickups, volumes, rocket jumps.</summary>
+    public LookGame Game { get; init; } = new([], [], [], []);
     public int LightSamples => Faces.Sum(f => f.Light.Length);
+}
+
+/// <summary>A game's entities in a map (map axes): <c>spawn</c> (origin: the player's centre; angle: degrees from east,
+/// counter-clockwise), <c>pickup</c> (origin: its centre; item), <c>airlift</c> and <c>hazard</c> volumes (a brush each,
+/// its box; an airlift's speed), <c>rocketjump</c> (origin: the takeoff; to: the ledge).</summary>
+public sealed record LookGame(List<(V3 Origin, double Angle)> Spawns, List<(V3 Origin, string Item)> Pickups,
+    List<(V3 Min, V3 Max, string Kind, int Value)> Volumes, List<(V3 From, V3 To)> Jumps)
+{
+    /// <summary>A pickup's item as the level file numbers it (1-15).</summary>
+    public static readonly string[] Items = ["", "shotgun", "nailgun", "grenades", "rockets", "lightning", "health", "health_big",
+        "armor", "shield", "invisible", "ammo_shells", "ammo_nails", "ammo_grenades", "ammo_rockets", "ammo_cells"];
+    public bool Any => Spawns.Count + Pickups.Count + Volumes.Count + Jumps.Count > 0;
 }
 
 /// <summary>
@@ -55,14 +75,38 @@ public static class E3dLookCompiler
         var brushes = entities.Where(e => e.Class == "worldspawn").SelectMany(e => e.Brushes)
             .Concat(entities.Where(e => e.Class == "func_detail").SelectMany(e => e.Brushes).Select(b => b with { Detail = true })).ToList();
         var lights = entities.Where(e => e.Class == "light").Select(e => (e.Origin, MapEntity.Num(e.Keys.GetValueOrDefault("light", "300")))).ToList();
-        var start = entities.FirstOrDefault(e => e.Class == "info_player_start")?.Origin ?? new V3(0, 0, 0);
+        // the start: info_player_start, or a game map's first spawn point (the arena maps' own class)
+        var start = (entities.FirstOrDefault(e => e.Class == "info_player_start") ?? entities.FirstOrDefault(e => e.Class == "spawn"))?.Origin
+            ?? new V3(0, 0, 0);
         var minimum = MapEntity.Num(entities.FirstOrDefault(e => e.Class == "worldspawn")?.Keys.GetValueOrDefault("light", "8") ?? "8");
 
         // Textures: every name a face uses, its PNG made 64 x 64.
         var names = brushes.SelectMany(b => b.Planes).Select(p => p.Texture.ToLowerInvariant()).Distinct().Order(StringComparer.Ordinal).ToList();
         var rgb = names.Select(n => LoadTexture(n, texturePng)).ToList();
-        var palette = BuildPalette(rgb);
+        // Pictures (things): worldspawn's "pictures", a NAME.png beside the map each, at its own size (up to 255 x 255);
+        // a texel with alpha under 128, or pure magenta, is see-through. Their colours go into the palette with the
+        // textures', so they have ramps of their own.
+        var pictureNames = (entities.FirstOrDefault(e => e.Class == "worldspawn")?.Keys.GetValueOrDefault("pictures", "") ?? "")
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(n => n.ToLowerInvariant()).ToList();
+        var pictureRgb = pictureNames.Select(n =>
+        {
+            var file = texturePng(n) ?? throw new FileNotFoundException($"No picture '{n}' (a {n}.png beside the map).");
+            var (w, h, pixels) = E3dPng.Read(file);
+            if (w is < 1 or > 255 || h is < 1 or > 255) throw new InvalidDataException($"The picture '{n}' is {w} x {h} (at most 255 x 255).");
+            return (Name: n, W: w, H: h, Pixels: pixels);
+        }).ToList();
+        static bool Opaque(uint argb) => argb >> 24 >= 128 && (argb & 0xFFFFFF) != 0xFF00FF;
+        // a picture's pixels weigh as much as a texture's (a picture is small, a texture 64 x 64): sixteen times over
+        // worldspawn's "colours" (hex RGB, space-separated): hues that take ramps 1, 2, ... before the others, so a game
+        // knows its colours' ramps (a thing's flags recolour ramp 1, a player's colour)
+        var colours = (entities.FirstOrDefault(e => e.Class == "worldspawn")?.Keys.GetValueOrDefault("colours", "") ?? "")
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(c => Convert.ToUInt32(c, 16) & 0xFFFFFF).ToList();
+        if (colours.Count > Ramps - 1) throw new InvalidDataException($"{colours.Count} colours (at most {Ramps - 1}).");
+        var palette = BuildPalette([.. rgb, .. pictureRgb.Select(p => Enumerable.Repeat(p.Pixels.Where(Opaque).Select(c => c & 0xFFFFFF), 16)
+            .SelectMany(x => x).ToArray())], colours);
         var textures = rgb.Select(t => t.Select(p => Nearest(palette, p)).ToArray()).ToList();
+        var pictures = pictureRgb.Select(p => new LookPicture(p.Name, p.W, p.H,
+            p.Pixels.Select(c => Opaque(c) ? Nearest(palette, c & 0xFFFFFF) : -1).ToArray())).ToList();
 
         var faces = new List<LookFace>();
         for (var a = 0; a < brushes.Count; a++)
@@ -90,7 +134,32 @@ public static class E3dLookCompiler
                     });
             }
         }
-        var world = new LookWorld { Faces = faces, TextureNames = names, Textures = textures, Palette = palette, Lights = lights, Brushes = brushes, Start = start, MinimumLight = minimum };
+        static V3 Point(string text)
+        {
+            var parts = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            return new(MapEntity.Num(parts[0]), MapEntity.Num(parts[1]), MapEntity.Num(parts[2]));
+        }
+        (V3 Min, V3 Max) Box(MapBrush b)
+        {
+            var points = Enumerable.Range(0, b.Planes.Count).Select(i => BrushFace(b, i)).Where(w => w is not null).SelectMany(w => w!).ToList();
+            return (new V3(points.Min(p => p.X), points.Min(p => p.Y), points.Min(p => p.Z)),
+                new V3(points.Max(p => p.X), points.Max(p => p.Y), points.Max(p => p.Z)));
+        }
+        var game = new LookGame(
+            entities.Where(e => e.Class == "spawn").Select(e => (e.Origin, MapEntity.Num(e.Keys.GetValueOrDefault("angle", "0")))).ToList(),
+            entities.Where(e => e.Class == "pickup").Select(e =>
+            {
+                var item = e.Keys.GetValueOrDefault("item", "");
+                if (Array.IndexOf(LookGame.Items, item) < 1) throw new InvalidDataException($"A pickup at {e.Origin} has no item one knows ('{item}').");
+                return (e.Origin, item);
+            }).ToList(),
+            entities.Where(e => e.Class is "airlift" or "hazard").SelectMany(e => e.Brushes.Select(b =>
+            {
+                var (min, max) = Box(b);
+                return (min, max, e.Class, (int)MapEntity.Num(e.Keys.GetValueOrDefault("speed", "0")));
+            })).ToList(),
+            entities.Where(e => e.Class == "rocketjump").Select(e => (e.Origin, Point(e.Keys.GetValueOrDefault("to", "0 0 0")))).ToList());
+        var world = new LookWorld { Faces = faces, TextureNames = names, Textures = textures, Palette = palette, Lights = lights, Brushes = brushes, Start = start, MinimumLight = minimum, Pictures = pictures, Game = game };
         foreach (var face in faces.Where(f => !f.Sky)) Bake(world, face);
         return world;
     }
@@ -108,8 +177,16 @@ public static class E3dLookCompiler
 
     // --- The palette: 16 ramps of 16 shades. Ramp 0 grey; the others the textures' 15 main hues (k-means on colour
     // --- with the brightness taken out); shade s of a ramp is its hue at brightness 8 + 16 s.
-    public static uint[] BuildPalette(IReadOnlyList<uint[]> textures)
+    public static uint[] BuildPalette(IReadOnlyList<uint[]> textures, IReadOnlyList<uint>? colours = null)
     {
+        static (double R, double G, double B) Hue(uint p)
+        {
+            double r = p >> 16 & 255, g = p >> 8 & 255, b = p & 255, l = Math.Max(1, (r + g + b) / 3);
+            return (r / l, g / l, b / l);
+        }
+        static double Apart((double R, double G, double B) a, (double R, double G, double B) b) =>
+            Math.Abs(a.R - b.R) + Math.Abs(a.G - b.G) + Math.Abs(a.B - b.B);
+        var reserved = (colours ?? []).Select(Hue).ToList();
         var hues = new List<(double R, double G, double B)>();
         foreach (var t in textures)
             foreach (var p in t)
@@ -118,9 +195,10 @@ public static class E3dLookCompiler
                 if (l < 24) continue;
                 var c = (r / l, g / l, b / l);
                 if (Math.Abs(c.Item1 - 1) + Math.Abs(c.Item2 - 1) + Math.Abs(c.Item3 - 1) < 0.08) continue;   // greys: ramp 0
+                if (reserved.Any(h => Apart(h, c) < 0.15)) continue;                                           // a colour's own
                 hues.Add(c);
             }
-        var centres = KMeans(hues, Ramps - 1);
+        var centres = reserved.Concat(KMeans(hues, Ramps - 1 - reserved.Count)).ToList();
         var palette = new uint[256];
         for (var ramp = 0; ramp < Ramps; ramp++)
         {
@@ -188,7 +266,7 @@ public static class E3dLookCompiler
 
     // --- Brushes into faces ---
 
-    private static List<V3>? BrushFace(MapBrush brush, int index)
+    internal static List<V3>? BrushFace(MapBrush brush, int index)
     {
         var plane = brush.Planes[index];
         var w = BaseWinding(plane.Normal, plane.Dist);
@@ -376,6 +454,56 @@ public static class E3dLookRenderer
 
     public static (byte[] Pixels, LookStats Stats) Render(LookWorld world, V3 eye, double yawDegrees, double pitchDegrees, double fogStart = 512, double fogEnd = 3200)
     {
+        var (pixels, _, stats) = Core(world, eye, yawDegrees, pitchDegrees, fogStart, fogEnd);
+        return (pixels, stats);
+    }
+
+    /// <summary>The reference with things (hc2000-3d-game): after the faces, each thing's picture upright in camera space
+    /// (facing the eye) at its centre's depth, a texel a unit, see-through where the picture is, depth-tested per pixel
+    /// against the faces and the things before it. Its colour is the picture's own (unlit); which thing each pixel
+    /// shows, -1 none.</summary>
+    public static (byte[] Pixels, int[] ThingAt) RenderWithThings(LookWorld world, V3 eye, double yawDegrees, double pitchDegrees,
+        IReadOnlyList<(V3 Centre, int Picture)> things)
+    {
+        var (pixels, depth, _) = Core(world, eye, yawDegrees, pitchDegrees, 512, 3200);
+        var (right, up, forward) = Axes(yawDegrees, pitchDegrees);
+        var thingAt = Enumerable.Repeat(-1, Width * Height).ToArray();
+        for (var i = 0; i < things.Count; i++)
+        {
+            var picture = world.Pictures[things[i].Picture];
+            var d = things[i].Centre - eye;
+            double x = d.Dot(right), y = d.Dot(up), z = d.Dot(forward);
+            if (z <= 1) continue;
+            double left = Width / 2.0 + (x - picture.Width / 2.0) / z * Focal, rightX = Width / 2.0 + (x + picture.Width / 2.0) / z * Focal;
+            double top = Height / 2.0 - (y + picture.Height / 2.0) / z * Focal, bottom = Height / 2.0 - (y - picture.Height / 2.0) / z * Focal;
+            for (var py = Math.Max(0, (int)Math.Floor(top)); py < Math.Min(Height, (int)Math.Ceiling(bottom)); py++)
+                for (var px = Math.Max(0, (int)Math.Floor(left)); px < Math.Min(Width, (int)Math.Ceiling(rightX)); px++)
+                {
+                    double cx = px + 0.5, cy = py + 0.5;
+                    if (cx < left || cx >= rightX || cy < top || cy >= bottom) continue;
+                    int u = Math.Min(picture.Width - 1, (int)((cx - left) / (rightX - left) * picture.Width));
+                    int v = Math.Min(picture.Height - 1, (int)((cy - top) / (bottom - top) * picture.Height));
+                    var texel = picture.Pixels[v * picture.Width + u];
+                    var at = py * Width + px;
+                    if (texel < 0 || 1 / z <= depth[at]) continue;
+                    depth[at] = 1 / z;
+                    pixels[at] = (byte)texel;
+                    thingAt[at] = i;
+                }
+        }
+        return (pixels, thingAt);
+    }
+
+    private static (V3 Right, V3 Up, V3 Forward) Axes(double yawDegrees, double pitchDegrees)
+    {
+        double yaw = yawDegrees * Math.PI / 180, pitch = pitchDegrees * Math.PI / 180;
+        var forward = new V3(Math.Cos(pitch) * Math.Cos(yaw), Math.Cos(pitch) * Math.Sin(yaw), Math.Sin(pitch));
+        var right = new V3(Math.Sin(yaw), -Math.Cos(yaw), 0);
+        return (right, right.Cross(forward), forward);
+    }
+
+    private static (byte[] Pixels, double[] Depth, LookStats Stats) Core(LookWorld world, V3 eye, double yawDegrees, double pitchDegrees, double fogStart, double fogEnd)
+    {
         double yaw = yawDegrees * Math.PI / 180, pitch = pitchDegrees * Math.PI / 180;
         var forward = new V3(Math.Cos(pitch) * Math.Cos(yaw), Math.Cos(pitch) * Math.Sin(yaw), Math.Sin(pitch));
         var right = new V3(Math.Sin(yaw), -Math.Cos(yaw), 0);
@@ -451,7 +579,7 @@ public static class E3dLookRenderer
                 }
             }
         }
-        return (pixels, new LookStats(faces, drawn, spans, divisions / 2, depth.Count(d => d == 0)));
+        return (pixels, depth, new LookStats(faces, drawn, spans, divisions / 2, depth.Count(d => d == 0)));
     }
 
     internal static byte LitTexel(LookWorld world, LookFace face, double u, double v, double z, double fogStart, double fogEnd)

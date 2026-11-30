@@ -33,6 +33,8 @@
 ; ===========================================================================
 
     INCLUDE "targets.inc"
+E3D_RAM   EQU 0xC000      ; the engine's 2 KB, under the TPA's end (0xC9FF)
+E3D_THINGS EQU 0          ; the units draw no things (and keep their own pixels)
     INCLUDE "e3d/e3d.inc"
 
 ORG 0x0100
@@ -48,8 +50,9 @@ CFG_MOUSE:  DB 4          ; a turn is 1024 counts
 
 FCB       EQU 0x005C      ; the command line's first name, parsed by the CCP
 FCB2NAME  EQU 0x006D      ; and its second
-STACK     EQU E3D_RAM_END+256 ; 256 bytes just above the engine's RAM (the TPA ends at 0xC9FF)
+STACK     EQU E3D_RAM_END+512 ; 512 bytes just above the engine's RAM, to the TPA's end
 TOP       EQU E3D_RAM     ; the worlds end below the engine's RAM
+    ASSERT STACK <= 0xCA00
 
 start:
     LD SP,STACK

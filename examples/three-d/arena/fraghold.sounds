@@ -1,0 +1,18 @@
+# fraghold.sounds -- FRAGHOLD's sounds, in the bank's order (the game's SND_* numbers): hc world fraghold.sounds -o FRAGHOLD.SND
+# Every one is synthesized by the house tools (FragholdSounds): tones, sweeps, noise and decays, nothing sampled.
+pistol
+shotgun
+nail
+grenade
+rocket
+lightning
+explosion
+bounce
+jump
+pain
+death
+item
+weapon
+power
+respawn
+frag

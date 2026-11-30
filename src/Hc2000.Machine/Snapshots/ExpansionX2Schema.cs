@@ -38,6 +38,18 @@ internal static class ExpansionX2Schema
             blob.AddRange(console.Characters);
             blob.AddRange(console.Attributes);
             blob.AddRange(console.Flags);
+            // The main screen the alternate one keeps (hc2000-x2-console-terminal): its cells after the console's.
+            if (console.Saved is { } main)
+            {
+                if (main.Characters.Length != console.Characters.Length) throw new ArgumentException("Invalid expansion X2 state.");
+                var mainNode = consoleNode["Saved"]!.AsObject();
+                mainNode.Remove("Characters");
+                mainNode.Remove("Attributes");
+                mainNode.Remove("Flags");
+                blob.AddRange(main.Characters);
+                blob.AddRange(main.Attributes);
+                blob.AddRange(main.Flags);
+            }
         }
         if (state.Engine.Display.Mode != 0)
         {
@@ -117,13 +129,20 @@ internal static class ExpansionX2Schema
         else if (chunks.GetArrayLength() != 0) throw Invalid();
         if (engine.TryGetProperty("ModeBack", out _) || engine.TryGetProperty("ModeFront", out _)) throw Invalid();
         var cells = 0;
+        var mainCells = 0;
         if (engine.TryGetProperty("Console", out var console) && console.ValueKind != JsonValueKind.Null)
         {
             cells = console.GetProperty("Cells").GetInt32();
             if (cells is <= 0 or > 320 * 128) throw Invalid();
+            if (console.TryGetProperty("Saved", out var main) && main.ValueKind != JsonValueKind.Null)
+            {
+                if (main.TryGetProperty("Characters", out _) || main.TryGetProperty("Attributes", out _) || main.TryGetProperty("Flags", out _))
+                    throw Invalid();
+                mainCells = cells;
+            }
         }
         var planes = mode == 0 ? 0 : ExpansionX2Surface.PlaneBytes(mode);
-        var expected = 3L * cells + 3L * planes;
+        var expected = 3L * cells + 3L * mainCells + 3L * planes;
         CheckBytes(element.GetProperty("Port").GetProperty("Staging"), 32);
         if (element.GetProperty("Port").TryGetProperty("QueryReceipt", out var receiptProp) && receiptProp.ValueKind != JsonValueKind.Null)
             CheckBytes(receiptProp, 20);
@@ -148,6 +167,13 @@ internal static class ExpansionX2Schema
             consoleNode["Characters"] = Take(cells);
             consoleNode["Attributes"] = Take(cells);
             consoleNode["Flags"] = Take(cells);
+            if (mainCells > 0)
+            {
+                var mainNode = consoleNode["Saved"]!.AsObject();
+                mainNode["Characters"] = Take(mainCells);
+                mainNode["Attributes"] = Take(mainCells);
+                mainNode["Flags"] = Take(mainCells);
+            }
         }
         if (mode == 0) engineNode["Display"]!["Pixels"] = pixels.ToString();
         else

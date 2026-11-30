@@ -72,6 +72,9 @@ public sealed class ExpansionMouse : IPortDevice
     /// <summary>Whether the guest turned the mouse's interrupt on.</summary>
     public bool InterruptEnabled => interruptOn;
 
+    /// <summary>Each report as the host gave it, for the X2's pointer that follows the mouse (hc2000-mouse-cursor-driver).</summary>
+    internal Action<int, int, int, MouseButtons>? Reported { get; set; }
+
     /// <summary>The motion not yet taken (for the host and tests; the guest reads it through TAKE).</summary>
     public (int Dx, int Dy, int Wheel) Waiting => (dx, dy, wheel);
 
@@ -103,6 +106,7 @@ public sealed class ExpansionMouse : IPortDevice
             changed = true;
         }
         if (changed) Arm();
+        Reported?.Invoke(deltaX, deltaY, deltaWheel, held);
     }
 
     public byte Read(ushort port, long masterTick) => port switch

@@ -1,4 +1,6 @@
 using System.Buffers.Binary;
+using System.Runtime.InteropServices;
+using Hc2000.Machine.Timing;
 using Hc2000.Machine.Video;
 
 namespace Hc2000.Machine.Expansion;
@@ -45,7 +47,66 @@ internal sealed class ExpansionX2Console
 
     private TextCell[] cells;
     private int escapeState; // 0 = normal, 1 = ESC received, 2 = expecting single arg (I, P, Q, R), 3 = expecting cursor row/col,
-                             // 4 = the wide cursor code's four digits
+                             // 4 = the wide cursor code's four digits, 5 = a terminal code's digits (hc2000-x2-console-terminal)
+    private int digitsNeeded;   // escapeState 5: 2 (a count) or 4 (two rows), the code in pendingEscCode
+    // The scroll region (ESC T, hc2000-x2-console-terminal): the rows LF scrolls at its bottom and the line codes work in.
+    // The whole window until a program sets one, and again after a mode or font change.
+    private int regionTop, regionBottom;
+    // The main screen while the alternate one is shown (ESC V ... ESC v): its cells, cursor and colours.
+    private X2ConsoleSaved? saved;
+    // ESC H ... ESC h: the cursor stops at the window's right edge, so a program that does its own wrapping (SSH, as a
+    // terminal does) writes the last column without the console moving on or scrolling.
+    private bool holdAtEdge;
+
+    /// <summary>Whether a character written at the window's right edge leaves the cursor there (ESC H).</summary>
+    public bool HoldsAtEdge => holdAtEdge;
+
+    /// <summary>The scroll region's top and bottom rows.</summary>
+    public (int Top, int Bottom) ScrollRegion => (regionTop, regionBottom);
+
+    /// <summary>Whether the alternate screen is shown (ESC V), the main one kept.</summary>
+    public bool AlternateScreen => saved is not null;
+
+    /// <summary>The text cursor's blink (hc2000-x2-text-cursor): shown for this many frames, then hidden as long, as the
+    /// HC2000's own console blinks it.</summary>
+    public const int BlinkFrames = 16;
+    /// <summary>Whether the console is what a program last put on the card's picture: console text makes it so, a
+    /// drawing, a bulk transfer or the span engine ends it (a program drawing graphics has no text cursor).</summary>
+    internal bool TextLive { get; set; }
+    // When the console last took text: the blink starts there, so the cursor stays shown while someone types.
+    private long textTick;
+
+    /// <summary>Console text at <paramref name="masterTick"/>: the text cursor is shown, its blink starting again.</summary>
+    internal void Touched(long masterTick)
+    {
+        TextLive = true;
+        textTick = masterTick;
+    }
+
+    /// <summary>The text cursor (hc2000-x2-text-cursor), laid over the picture as it leaves the card, so the planes are
+    /// never written: the cursor's cell in inverse video, its ink and paper swapped as the HC2000's own console blinks
+    /// its cursor (the console's colours, no new ones), while <see cref="CursorVisible"/> (ESC t, ESC u) and the console
+    /// is what a program last showed (<see cref="TextLive"/>). <paramref name="palette"/> is the palette shown.</summary>
+    internal void DrawCursorOver(VideoFrame frame, long masterTick, ReadOnlySpan<uint> palette)
+    {
+        if (!CursorVisible || !TextLive) return;
+        if (CursorRow < 0 || CursorRow >= Rows || CursorCol < 0 || CursorCol >= Columns) return;
+        var frames = (masterTick - textTick) / FrameTiming.FrameTicks;
+        if (frames > 0 && frames / BlinkFrames % 2 == 1) return;
+        var cell = cells[CursorRow * Columns + CursorCol];
+        var ink = palette[GetForegroundColour(cell.Attribute, cell.Inverse) % palette.Length];
+        var paper = palette[GetBackgroundColour(cell.Attribute, cell.Inverse) % palette.Length];
+        var pixels = MemoryMarshal.AsMemory(frame.Pixels).Span;
+        var left = CursorCol * FontWidth;
+        var top = CursorRow * FontHeight;
+        for (var y = top; y < top + FontHeight && y < frame.Height; y++)
+            for (var x = left; x < left + FontWidth && x < frame.Width; x++)
+            {
+                ref var pixel = ref pixels[y * frame.Width + x];
+                // Ink and paper the same colour (an invisible cell): the picture's colour inverted, so the cursor shows.
+                pixel = ink == paper ? pixel ^ 0x00ffffffu : pixel == paper ? ink : paper;
+            }
+    }
     private byte pendingEscCode;
     private int pendingRow = -1;
     private int wideDigits, wideValue;
@@ -92,7 +153,32 @@ internal sealed class ExpansionX2Console
         }
         return new(CursorRow, CursorCol, Attribute, CursorVisible, Inverse, Semigraphics, BorderColour,
             WindowLeft, WindowTop, WindowRight, WindowBottom, escapeState, pendingEscCode, pendingRow, wideDigits, wideValue,
-            characters, attributes, flags);
+            characters, attributes, flags, digitsNeeded, regionTop, regionBottom,
+            saved is { } main ? new(main.CursorRow, main.CursorCol, main.Attribute, main.Inverse, main.Semigraphics,
+                Split(main.Cells).Characters, Split(main.Cells).Attributes, Split(main.Cells).Flags) : null, holdAtEdge,
+            TextLive, textTick);
+    }
+
+    private static (byte[] Characters, byte[] Attributes, byte[] Flags) Split(TextCell[] from)
+    {
+        var characters = new byte[from.Length];
+        var attributes = new byte[from.Length];
+        var flags = new byte[from.Length];
+        for (var i = 0; i < from.Length; i++)
+        {
+            characters[i] = from[i].Character;
+            attributes[i] = from[i].Attribute;
+            flags[i] = (byte)((from[i].Inverse ? 1 : 0) | (from[i].Semigraphics ? 2 : 0));
+        }
+        return (characters, attributes, flags);
+    }
+
+    private static TextCell[] Join(byte[] characters, byte[] attributes, byte[] flags)
+    {
+        var joined = new TextCell[characters.Length];
+        for (var i = 0; i < joined.Length; i++)
+            joined[i] = new TextCell(characters[i], attributes[i], (flags[i] & 1) != 0, (flags[i] & 2) != 0);
+        return joined;
     }
 
     /// <summary>Whether <paramref name="state"/> fits this console as its mode and font lay it out now.</summary>
@@ -102,8 +188,15 @@ internal sealed class ExpansionX2Console
         state.WindowLeft >= 0 && state.WindowLeft <= state.WindowRight && state.WindowRight < Columns &&
         state.WindowTop >= 0 && state.WindowTop <= state.WindowBottom && state.WindowBottom < Rows &&
         state.CursorRow >= 0 && state.CursorRow < Rows && state.CursorCol >= 0 && state.CursorCol < Columns &&
-        state.EscapeState is >= 0 and <= 4 && state.PendingRow >= -1 && state.PendingRow < 4096 &&
-        state.WideDigits is >= 0 and <= 4 && state.WideValue is >= 0 and < 4096 && state.BorderColour <= 7;
+        state.EscapeState is >= 0 and <= 5 && state.PendingRow >= -1 && state.PendingRow < 4096 &&
+        state.WideDigits is >= 0 and <= 4 && state.WideValue is >= 0 and < 4096 && state.BorderColour <= 7 &&
+        state.TextTick >= 0 &&
+        (state.EscapeState == 5 ? state.DigitsNeeded is 2 or 4 : state.DigitsNeeded == 0) &&
+        (state.RegionBottom == 0 && state.RegionTop == 0 && state.Saved is null && state.EscapeState != 5 ||
+         state.RegionTop >= state.WindowTop && state.RegionTop <= state.RegionBottom && state.RegionBottom <= state.WindowBottom) &&
+        (state.Saved is not { } main || main.Characters is { } sc && sc.Length == c.Length && main.Attributes is { Length: var sa } &&
+         sa == c.Length && main.Flags is { } sf && sf.Length == c.Length && sf.All(flag => flag <= 3) &&
+         main.CursorRow >= 0 && main.CursorRow < Rows && main.CursorCol >= 0 && main.CursorCol < Columns);
 
     /// <summary>Adopts a console state laid out for this console's mode and font (checked with <see cref="Fits"/>).</summary>
     internal void AdoptState(X2ConsoleState state)
@@ -117,6 +210,15 @@ internal sealed class ExpansionX2Console
         WindowLeft = state.WindowLeft; WindowTop = state.WindowTop; WindowRight = state.WindowRight; WindowBottom = state.WindowBottom;
         escapeState = state.EscapeState; pendingEscCode = state.PendingEscCode; pendingRow = state.PendingRow;
         wideDigits = state.WideDigits; wideValue = state.WideValue;
+        digitsNeeded = state.DigitsNeeded;
+        TextLive = state.TextLive; textTick = state.TextTick;
+        // A state from before the scroll region (both 0) means the whole window.
+        (regionTop, regionBottom) = state.RegionBottom == 0 && state.RegionTop == 0
+            ? (WindowTop, WindowBottom) : (state.RegionTop, state.RegionBottom);
+        saved = state.Saved is { } main
+            ? new(main.CursorRow, main.CursorCol, main.Attribute, main.Inverse, main.Semigraphics, Join(main.Characters, main.Attributes, main.Flags))
+            : null;
+        holdAtEdge = state.HoldsAtEdge;
     }
 
     internal void AdoptFontChoice(int font)
@@ -152,6 +254,11 @@ internal sealed class ExpansionX2Console
         WindowBottom = Rows - 1;
         CursorRow = 0;
         CursorCol = 0;
+        regionTop = WindowTop;
+        regionBottom = WindowBottom;
+        saved = null;
+        digitsNeeded = 0;
+        holdAtEdge = false;
     }
 
     public TextCell GetCell(int row, int col)
@@ -187,6 +294,26 @@ internal sealed class ExpansionX2Console
                 pendingRow = -1;
                 escapeState = 0;
             }
+            return;
+        }
+        // A terminal code's digits (hc2000-x2-console-terminal): counts and rows as pairs of 6-bit digits, high first, as
+        // ESC W takes them, so every byte is printable and 7-bit, and a count reaches 4095.
+        if (escapeState == 5)
+        {
+            wideValue = wideValue * 64 + Math.Clamp(value - 0x20, 0, 63);
+            wideDigits++;
+            if (wideDigits == 2 && digitsNeeded == 4)
+            {
+                pendingRow = wideValue;
+                wideValue = 0;
+                return;
+            }
+            if (wideDigits < digitsNeeded) return;
+            escapeState = 0;
+            var first = digitsNeeded == 4 ? pendingRow : wideValue;
+            pendingRow = -1;
+            digitsNeeded = 0;
+            Terminal(pendingEscCode, first, wideValue);
             return;
         }
         // ESC A's row and column are taken whole (8 bits), so the 160-column mode is reachable: column c is sent as
@@ -307,6 +434,24 @@ internal sealed class ExpansionX2Console
                 pendingEscCode = value;
                 escapeState = 2;
                 return;
+            case (byte)'T': // The scroll region: top and bottom rows, two digits each
+                BeginDigits(value, 4);
+                return;
+            case (byte)'L' or (byte)'M' or (byte)'S' or (byte)'D' or (byte)'N' or (byte)'K' or (byte)'X': // A count, two digits
+                BeginDigits(value, 2);
+                return;
+            case (byte)'V': // To the alternate screen, the main one kept
+                EnterAlternate();
+                return;
+            case (byte)'H': // The cursor stops at the right edge
+                holdAtEdge = true;
+                return;
+            case (byte)'h': // The cursor goes on past the right edge again
+                holdAtEdge = false;
+                return;
+            case (byte)'v': // Back to the main screen
+                LeaveAlternate();
+                return;
             case 0x13: // ESC ^S: Delete current line, scroll below up
                 DeleteLine();
                 return;
@@ -340,6 +485,7 @@ internal sealed class ExpansionX2Console
 
     private void AdvanceCursor()
     {
+        if (holdAtEdge && CursorCol >= WindowRight) return;
         CursorCol++;
         if (CursorCol > WindowRight)
         {
@@ -348,56 +494,178 @@ internal sealed class ExpansionX2Console
         }
     }
 
+    // LF: at the scroll region's bottom the region scrolls up; elsewhere the cursor goes down, stopping at the window's
+    // bottom (below a region that ends above it).
     private void AdvanceLine()
     {
-        if (CursorRow < WindowBottom)
-        {
-            CursorRow++;
-        }
-        else
-        {
+        if (CursorRow == regionBottom)
             ScrollUp();
-        }
+        else if (CursorRow < WindowBottom)
+            CursorRow++;
     }
 
-    public void ScrollUp()
-    {
-        for (var r = WindowTop; r < WindowBottom; r++)
-        {
-            Array.Copy(cells, (r + 1) * Columns + WindowLeft, cells, r * Columns + WindowLeft, WindowRight - WindowLeft + 1);
-        }
-        for (var c = WindowLeft; c <= WindowRight; c++)
-        {
-            cells[WindowBottom * Columns + c] = new TextCell((byte)' ', Attribute, false, false);
-        }
-        engine.ConsoleScrollUp(WindowLeft, WindowTop, WindowRight - WindowLeft + 1, WindowBottom - WindowTop + 1, FontWidth, FontHeight, GetBackgroundColour(Attribute, Inverse));
-    }
+    /// <summary>The scroll region up one line, a blank line at its bottom.</summary>
+    public void ScrollUp() => ScrollLinesUp(regionTop, regionBottom, 1);
 
+    /// <summary>ESC ^S: the cursor's line out, the region's lines below it up, the cursor to the line's start; nothing
+    /// outside the region.</summary>
     public void DeleteLine()
     {
-        for (var r = CursorRow; r < WindowBottom; r++)
-        {
-            Array.Copy(cells, (r + 1) * Columns + WindowLeft, cells, r * Columns + WindowLeft, WindowRight - WindowLeft + 1);
-        }
-        for (var c = WindowLeft; c <= WindowRight; c++)
-        {
-            cells[WindowBottom * Columns + c] = new TextCell((byte)' ', Attribute, false, false);
-        }
+        if (CursorRow < regionTop || CursorRow > regionBottom) return;
+        ScrollLinesUp(CursorRow, regionBottom, 1);
         CursorCol = WindowLeft;
-        engine.ConsoleScrollUp(WindowLeft, CursorRow, WindowRight - WindowLeft + 1, WindowBottom - CursorRow + 1, FontWidth, FontHeight, GetBackgroundColour(Attribute, Inverse));
     }
 
+    /// <summary>ESC ^Z: a blank line in at the cursor's row, the region's lines below it down; nothing outside the
+    /// region.</summary>
     public void InsertLine()
     {
-        for (var r = WindowBottom; r > CursorRow; r--)
+        if (CursorRow < regionTop || CursorRow > regionBottom) return;
+        ScrollLinesDown(CursorRow, regionBottom, 1);
+    }
+
+    // Rows top..bottom of the window's columns up n lines, n blank lines (in the current colours) at the bottom.
+    private void ScrollLinesUp(int top, int bottom, int n)
+    {
+        n = Math.Min(n, bottom - top + 1);
+        if (n <= 0) return;
+        var width = WindowRight - WindowLeft + 1;
+        for (var r = top; r + n <= bottom; r++)
+            Array.Copy(cells, (r + n) * Columns + WindowLeft, cells, r * Columns + WindowLeft, width);
+        for (var r = bottom - n + 1; r <= bottom; r++)
+            BlankCells(r, WindowLeft, width);
+        var bg = GetBackgroundColour(Attribute, Inverse);
+        for (var i = 0; i < n; i++)
+            engine.ConsoleScrollUp(WindowLeft, top, width, bottom - top + 1, FontWidth, FontHeight, bg);
+    }
+
+    // Rows top..bottom down n lines, n blank lines at the top.
+    private void ScrollLinesDown(int top, int bottom, int n)
+    {
+        n = Math.Min(n, bottom - top + 1);
+        if (n <= 0) return;
+        var width = WindowRight - WindowLeft + 1;
+        for (var r = bottom; r - n >= top; r--)
+            Array.Copy(cells, (r - n) * Columns + WindowLeft, cells, r * Columns + WindowLeft, width);
+        for (var r = top; r < top + n; r++)
+            BlankCells(r, WindowLeft, width);
+        var bg = GetBackgroundColour(Attribute, Inverse);
+        for (var i = 0; i < n; i++)
+            engine.ConsoleInsertLine(WindowLeft, top, width, bottom - top + 1, FontWidth, FontHeight, bg);
+    }
+
+    private void BlankCells(int row, int col, int count)
+    {
+        for (var c = col; c < col + count; c++)
+            cells[row * Columns + c] = new TextCell((byte)' ', Attribute, false, false);
+    }
+
+    // Draws cells of the model again (after the model moved under them).
+    private void Redraw(int row, int col, int count)
+    {
+        for (var c = col; c < col + count; c++)
         {
-            Array.Copy(cells, (r - 1) * Columns + WindowLeft, cells, r * Columns + WindowLeft, WindowRight - WindowLeft + 1);
+            var cell = cells[row * Columns + c];
+            engine.ConsoleDrawGlyph(c * FontWidth, row * FontHeight, FontWidth, FontHeight,
+                GetGlyphBitmap(cell.Character, cell.Semigraphics), GetForegroundColour(cell.Attribute, cell.Inverse),
+                GetBackgroundColour(cell.Attribute, cell.Inverse));
         }
-        for (var c = WindowLeft; c <= WindowRight; c++)
+    }
+
+    private void BeginDigits(byte code, int digits)
+    {
+        pendingEscCode = code;
+        digitsNeeded = digits;
+        escapeState = 5;
+        wideDigits = 0;
+        wideValue = 0;
+        pendingRow = -1;
+    }
+
+    // The terminal codes (hc2000-x2-console-terminal; hc2000 doc hc-term), once their digits are in.
+    private void Terminal(byte code, int first, int count)
+    {
+        switch (code)
         {
-            cells[CursorRow * Columns + c] = new TextCell((byte)' ', Attribute, false, false);
+            case (byte)'T': // the scroll region, rows first..count (absolute); a bottom not below the top: the whole window
+                if (first >= WindowTop && count > first && count <= WindowBottom)
+                    (regionTop, regionBottom) = (first, count);
+                else
+                    (regionTop, regionBottom) = (WindowTop, WindowBottom);
+                CursorRow = WindowTop;
+                CursorCol = WindowLeft;
+                return;
+            case (byte)'L': // n lines in at the cursor, inside the region; the cursor to the line's start
+                if (CursorRow < regionTop || CursorRow > regionBottom) return;
+                ScrollLinesDown(CursorRow, regionBottom, Math.Max(count, 1));
+                CursorCol = WindowLeft;
+                return;
+            case (byte)'M': // n lines out at the cursor, inside the region; the cursor to the line's start
+                if (CursorRow < regionTop || CursorRow > regionBottom) return;
+                ScrollLinesUp(CursorRow, regionBottom, Math.Max(count, 1));
+                CursorCol = WindowLeft;
+                return;
+            case (byte)'S': // the region up n lines; the cursor stays
+                ScrollLinesUp(regionTop, regionBottom, Math.Max(count, 1));
+                return;
+            case (byte)'D': // the region down n lines; the cursor stays
+                ScrollLinesDown(regionTop, regionBottom, Math.Max(count, 1));
+                return;
+            case (byte)'N': // n blanks in at the cursor, the rest of the line right (what passes the window's edge is lost)
+            {
+                var width = WindowRight - CursorCol + 1;
+                var n = Math.Min(Math.Max(count, 1), width);
+                var row = CursorRow * Columns;
+                Array.Copy(cells, row + CursorCol, cells, row + CursorCol + n, width - n);
+                BlankCells(CursorRow, CursorCol, n);
+                Redraw(CursorRow, CursorCol, width);
+                return;
+            }
+            case (byte)'K': // n cells out at the cursor, the rest of the line left, blanks at its end
+            {
+                var width = WindowRight - CursorCol + 1;
+                var n = Math.Min(Math.Max(count, 1), width);
+                var row = CursorRow * Columns;
+                Array.Copy(cells, row + CursorCol + n, cells, row + CursorCol, width - n);
+                BlankCells(CursorRow, WindowRight - n + 1, n);
+                Redraw(CursorRow, CursorCol, width);
+                return;
+            }
+            case (byte)'X': // n blanks from the cursor, which stays
+            {
+                var n = Math.Min(Math.Max(count, 1), WindowRight - CursorCol + 1);
+                BlankCells(CursorRow, CursorCol, n);
+                engine.ConsoleClearRect(CursorCol * FontWidth, CursorRow * FontHeight, n * FontWidth, FontHeight,
+                    GetBackgroundColour(Attribute, Inverse));
+                return;
+            }
         }
-        engine.ConsoleInsertLine(WindowLeft, CursorRow, WindowRight - WindowLeft + 1, WindowBottom - CursorRow + 1, FontWidth, FontHeight, GetBackgroundColour(Attribute, Inverse));
+    }
+
+    // ESC V: the main screen kept (its cells, cursor and colours) and a clear one shown, the cursor home. Already there,
+    // nothing happens.
+    private void EnterAlternate()
+    {
+        if (saved is not null) return;
+        saved = new(CursorRow, CursorCol, Attribute, Inverse, Semigraphics, (TextCell[])cells.Clone());
+        ClearWindow();
+    }
+
+    // ESC v: the main screen back, as it was; on the main screen, nothing happens.
+    private void LeaveAlternate()
+    {
+        if (saved is not { } main) return;
+        saved = null;
+        main.Cells.CopyTo(cells, 0);
+        (CursorRow, CursorCol, Attribute, Inverse, Semigraphics) = (main.CursorRow, main.CursorCol, main.Attribute, main.Inverse, main.Semigraphics);
+        RedrawAll();
+    }
+
+    /// <summary>Draws every cell again from the cell model.</summary>
+    internal void RedrawAll()
+    {
+        for (var r = 0; r < Rows; r++)
+            Redraw(r, 0, Columns);
     }
 
     public void ClearWindow()
@@ -550,4 +818,18 @@ internal sealed class ExpansionX2Console
 internal sealed record X2ConsoleState(int CursorRow, int CursorCol, byte Attribute, bool CursorVisible, bool Inverse,
     bool Semigraphics, byte BorderColour, int WindowLeft, int WindowTop, int WindowRight, int WindowBottom,
     int EscapeState, byte PendingEscCode, int PendingRow, int WideDigits, int WideValue,
+    byte[] Characters, byte[] Attributes, byte[] Flags,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] int DigitsNeeded = 0,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] int RegionTop = 0,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] int RegionBottom = 0,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] X2ConsoleMain? Saved = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool HoldsAtEdge = false,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool TextLive = false,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] long TextTick = 0);
+
+/// <summary>The main screen the alternate one keeps (ESC V, hc2000-x2-console-terminal), as the snapshot holds it.</summary>
+internal sealed record X2ConsoleMain(int CursorRow, int CursorCol, byte Attribute, bool Inverse, bool Semigraphics,
     byte[] Characters, byte[] Attributes, byte[] Flags);
+
+/// <summary>The main screen the alternate one keeps, live.</summary>
+internal sealed record X2ConsoleSaved(int CursorRow, int CursorCol, byte Attribute, bool Inverse, bool Semigraphics, TextCell[] Cells);

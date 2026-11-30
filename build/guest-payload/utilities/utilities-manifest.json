@@ -1,6 +1,6 @@
 {
   "provenance": "hc2000-cpm-utilities-provenance-v1",
-  "sourceCommit": "9b0157cd9c04b9d138f3ffb3d810066864014aff",
+  "sourceCommit": "2a374bd215ad5e9d60df0f9668cc850d5d7f2b0b",
   "bootProfile": "hc2000-v2-paged-m-v1",
   "floppyDpb": {
     "Name": "cpm-hc80",
@@ -242,13 +242,13 @@
     },
     {
       "path": "src-library/extended/bios-upgrade/x6/ssh.asm",
-      "size": 139766,
-      "sha256": "2aafd10013a4eec27f31bbbc438a45a5fa45a56a069db538fdaefeb33ca5b396"
+      "size": 150109,
+      "sha256": "7422c14045661a0b6531356cf70364c2ea279d1219319c6d006045aa399eda10"
     },
     {
       "path": "src-library/extended/bios-upgrade/x6/ssh.hlp",
-      "size": 1224,
-      "sha256": "4c61ffce3f0db9ecff03af76eaf0ea6a9f4dee23b8540dbf1eab323c349355a9"
+      "size": 1216,
+      "sha256": "a11b683ab1c592937dc7c26cbe2d0108410dbec9d9ecbad77dbe718af3027e1b"
     },
     {
       "path": "src-library/extended/bios-upgrade/x6/x6.client.inc",
@@ -332,8 +332,8 @@
     },
     {
       "path": "src-library/extended/tools/sysinfo/sysinfo.asm",
-      "size": 22584,
-      "sha256": "6cc300f342ae6422869ab6a205ffcac91dc8cb7f1849191d1f0836ce5c2ead4a"
+      "size": 22632,
+      "sha256": "6efe32f9caf566e788a206f7f05e1cba3115f6a269c4059263b466e636b4c278"
     },
     {
       "path": "src-library/extended/tools/time/time.asm",
@@ -362,13 +362,13 @@
     },
     {
       "path": "src-library/shared/machineid/1/machineid.inc",
-      "size": 4039,
-      "sha256": "fb695bf47c667a187efe45c079eb5a14dec08df1017df47e26fe29fb98770afa"
+      "size": 4102,
+      "sha256": "3c5eda2103122d736dbed8454def95b5f88d8cc9168d506696cf34c3b34e8139"
     },
     {
       "path": "src-library/shared/targets/hc2000-v2/targets.inc",
-      "size": 3121,
-      "sha256": "5e16879595f9a8dd644583c1a43ca6dd7b086d7b7f0851433ff48686de8645bd"
+      "size": 3175,
+      "sha256": "6fe9d53b06bf16cdac3fa82efaabb96a814f7ad3eea8c89bfe6c0619d1cc3739"
     },
     {
       "path": "src-library/shared/time/1/time.inc",
@@ -521,18 +521,18 @@
     {
       "name": "SSH.COM",
       "source": "src-library/extended/bios-upgrade/x6/ssh.asm",
-      "size": 16845,
-      "sha256": "5ed02d533ed65edb681ec050631826345c8d9e2d6577be7bca2106f1c709b794",
-      "recordSize": 16896,
-      "recordSha256": "693cb12cf9b2e940bb09e7d47b875ca37442aaa91301dbfce9b0838910ff8085"
+      "size": 17634,
+      "sha256": "fd4f58914070b7062c55c2793531e09ecd6aa0282aae874d85b7718988e4a72e",
+      "recordSize": 17664,
+      "recordSha256": "f50dc9f08a0ee0e1824d790be9cfdf7e57165352eb99f5d4c77def4e34bd21d2"
     },
     {
       "name": "SSH.HLP",
       "source": "src-library/extended/bios-upgrade/x6/ssh.hlp",
-      "size": 1224,
-      "sha256": "4c61ffce3f0db9ecff03af76eaf0ea6a9f4dee23b8540dbf1eab323c349355a9",
+      "size": 1216,
+      "sha256": "a11b683ab1c592937dc7c26cbe2d0108410dbec9d9ecbad77dbe718af3027e1b",
       "recordSize": 1280,
-      "recordSha256": "d033351e0a573cde5aea262c93b3499cbafc18a55460071d1acd59a858776efb"
+      "recordSha256": "df9e5297d60d319093790da2a9f780b5095ecf88ce11605acea64499e2fa116f"
     },
     {
       "name": "STAT.COM",
@@ -561,10 +561,10 @@
     {
       "name": "SYSINFO.COM",
       "source": "src-library/extended/tools/sysinfo/sysinfo.asm",
-      "size": 2425,
-      "sha256": "c7d76593ba50b4a51ca6debc5d46cc3eb853df4a09751cd2db3bb96bd01d4c3e",
-      "recordSize": 2432,
-      "recordSha256": "b8cd5e29b1c4be12aa245ffcce5d72905c54dd6ff765940444c14c67dba7a678"
+      "size": 2435,
+      "sha256": "32ca8989cd837776c78c69ddbd5c6326e8952d09f15b4926b31f6f2416c5c8f2",
+      "recordSize": 2560,
+      "recordSha256": "80231f77b8a5f0ceb4f21a7d14d048ae0629e022f0d5d2053991d65dad2fcb00"
     },
     {
       "name": "TAPEINIT.COM",
@@ -608,12 +608,12 @@
     {
       "name": "HC2000-UTIL-8M.DSK",
       "size": 8388608,
-      "sha256": "b62008f016714b8fe558219bb022b8ecb20d81ddec5c7e86b9005bebf3f7a2d1"
+      "sha256": "c28979add1db18aa8f3748523f7500b075574e8649a006d0904d3966e1e45eec"
     },
     {
       "name": "HC2000-UTIL.DSK",
       "size": 778496,
-      "sha256": "b682e0b69e2ea2c197de884e70b836b24b408998e212f5a53635b6963394ffc1"
+      "sha256": "59525430dc99503d241e5e43b88dbeb15e067d64ce9b183a42afcce7114fa16a"
     }
   ]
 }

@@ -50,6 +50,17 @@ public sealed class E3dUnitModel
 
     private readonly byte[] store;
     private readonly int cellCount, colormapPage, firstTexture, cellTable;
+    private readonly List<(int Page, int Offset)> pictures = [];
+
+    /// <summary>A thing as the frame's table gives it (hc2000-3d-game, doc plan-things): its picture standing upright and
+    /// facing the eye, centred at (X, Y, Z) (engine axes, y up; a texel a unit), drawn at colormap level
+    /// <paramref name="Level"/> (0-63), in each of <paramref name="Cells"/> (the cells its box touches).</summary>
+    public sealed record Thing(int X, int Y, int Z, int Picture, int Level, int Flags, int[] Cells);
+
+    /// <summary>The weapon in view (hc2000-3d-game): its picture on the screen over everything, its bottom centre at pixel
+    /// (<paramref name="X"/>, <paramref name="Y"/>), <paramref name="Scale"/> sixteenths of a pixel a texel (1-64), at
+    /// colormap level <paramref name="Level"/>.</summary>
+    public sealed record Weapon(int Picture, int X, int Y, int Scale, int Level);
 
     /// <summary>How <see cref="Band"/> walks the cells.</summary>
     public UnitTraversal Traversal { get; init; } = UnitTraversal.ByPaths;
@@ -59,6 +70,8 @@ public sealed class E3dUnitModel
         store = storeImage;
         if (store[0] != 'L' || store[1] != '2') throw new InvalidDataException("Not a W3D v2 store image.");
         cellCount = U16(0, 2); colormapPage = store[4]; firstTexture = store[5]; cellTable = U16(0, 8);
+        // the things' pictures: the directory's bytes 20-23 (how many, their table's page and offset)
+        for (var i = 0; i < store[20]; i++) pictures.Add((U8(store[21], U16(0, 22) + 4 * i), U16(store[21], U16(0, 22) + 4 * i + 1)));
     }
 
     public static E3dUnitModel FromLevel(byte[] image, UnitTraversal traversal = UnitTraversal.ByPaths)
@@ -80,6 +93,7 @@ public sealed class E3dUnitModel
         public required int[] Right, Up, Forward;   // Q14
         public required byte[] Pixels;              // the band, rows x 320
         public required int[] FaceIds;              // the face drawn at each pixel (its index in the level), -1 none
+        public IReadOnlyList<Thing> Things { get; init; } = [];   // the frame's things; a thing's pixels are -2 - its index
         public int Cells, Faces, Exact, Written, Cycles;
     }
 
@@ -88,7 +102,7 @@ public sealed class E3dUnitModel
     /// <summary>One band: rows <paramref name="row0"/> to <paramref name="row0"/> + <paramref name="rows"/> - 1 of the
     /// frame, the palette indexes (0 where nothing was drawn), the face drawn at each pixel.</summary>
     public (byte[] Pixels, int[] FaceIds, UnitModelStats Stats) Band(int ex, int ey, int ez, int yaw, int pitch, int cell,
-        int row0, int rows, bool textured)
+        int row0, int rows, bool textured, IReadOnlyList<Thing>? things = null, Weapon? weapon = null)
     {
         int sy = Sine[yaw & 255], cy = Sine[(yaw + 64) & 255], sp = Sine[pitch & 255], cp = Sine[(pitch + 64) & 255];
         var f = new Frame
@@ -98,6 +112,7 @@ public sealed class E3dUnitModel
             Up = [-(sy * sp >> 14), cp, -(cy * sp >> 14)],
             Forward = [sy * cp >> 14, sp, cy * cp >> 14],
             Pixels = new byte[rows * Width], FaceIds = Enumerable.Repeat(-1, rows * Width).ToArray(),
+            Things = things ?? [],
         };
         if (Traversal == UnitTraversal.OncePerCell) DrawOncePerCell(f, cell);
         else
@@ -105,6 +120,7 @@ public sealed class E3dUnitModel
             var lo = new int[rows]; var hi = Enumerable.Repeat(Width, rows).ToArray();
             DrawCell(f, cell, lo, hi, 0);
         }
+        if (weapon is not null) DrawWeapon(f, weapon);
         return (f.Pixels, f.FaceIds, new UnitModelStats(f.Cells, f.Faces, f.Exact, f.Written, f.Cycles));
     }
 
@@ -168,10 +184,13 @@ public sealed class E3dUnitModel
     /// node's plane, its faces, the near side), over its walls and what its portals showed.</summary>
     private void DrawDetail(Frame f, int cell, Func<int, IReadOnlyList<(int Lo, int Hi)>> window)
     {
+        // the cell's things (hc2000-3d-game): placed in its detail BSP by their centres' side of each node's plane, so
+        // each is drawn in its place among the detail; without detail, after the walls, far to near
+        var mine = Enumerable.Range(0, f.Things.Count).Where(i => f.Things[i].Cells.Contains(cell)).ToList();
         var (corner, _, at, faces, portals, page) = Open(f, cell);
         var (_, offset) = Block(cell);
         int nodes = U8(page, offset + 3);
-        if (nodes == 0) return;
+        if (nodes == 0) { DrawThings(f, mine, window); return; }
         for (var k = 0; k < faces; k++) at += E3dLevel.FaceHeaderBytes + U8(page, at + 1);
         for (var k = 0; k < portals; k++) at += E3dLevel.PortalHeaderBytes + U8(page, at + 1);
         var nodeAt = at;
@@ -181,12 +200,16 @@ public sealed class E3dUnitModel
         for (var k = 0; k < nodes; k++) count = Math.Max(count, U8(page, nodeAt + 12 * k + 10) + U8(page, nodeAt + 12 * k + 11));
         for (var k = 0; k < count; k++) { records.Add(at); at += E3dLevel.FaceHeaderBytes + U8(page, at + 1); }
         var faceBase = FirstFace(cell) + faces;
-        void Node(int node)
+        void Node(int node, List<int> things)
         {
-            if (node == 0xFF) return;
+            if (node == 0xFF) { DrawThings(f, things, window); return; }
             var n = nodeAt + 12 * node;
-            var front = Side(f, S16(page, n), S16(page, n + 2), S16(page, n + 4), S16(page, n + 6)) > 0;
-            Node(front ? U8(page, n + 9) : U8(page, n + 8));
+            short nx = S16(page, n), ny = S16(page, n + 2), nz = S16(page, n + 4), nd = S16(page, n + 6);
+            var front = Side(f, nx, ny, nz, nd) > 0;
+            // a thing in front of the plane goes with the front child (n + 8), any other with the back child (n + 9)
+            var inFront = things.Where(i => PointSide(f.Things[i], nx, ny, nz, nd) > 0).ToList();
+            var behind = things.Where(i => PointSide(f.Things[i], nx, ny, nz, nd) <= 0).ToList();
+            Node(front ? U8(page, n + 9) : U8(page, n + 8), front ? behind : inFront);
             for (int k = U8(page, n + 10), end = k + U8(page, n + 11); k < end; k++)
             {
                 var face = new FaceRecord(this, page, records[k]);
@@ -196,9 +219,94 @@ public sealed class E3dUnitModel
                 f.Faces++;
                 DrawFace(f, face, rows.Value, window, faceBase + k);
             }
-            Node(front ? U8(page, n + 8) : U8(page, n + 9));
+            Node(front ? U8(page, n + 8) : U8(page, n + 9), front ? inFront : behind);
         }
-        Node(0);
+        Node(0, mine);
+    }
+
+    /// <summary>n . p - (d &lt;&lt; 14) for a thing's centre (Q14).</summary>
+    private static long PointSide(Thing t, int nx, int ny, int nz, int d) =>
+        (long)nx * t.X + (long)ny * t.Y + (long)nz * t.Z - ((long)d << 14);
+
+    /// <summary>Things far to near (by their depth, then their order in the frame's table), each in the window.</summary>
+    private void DrawThings(Frame f, List<int> things, Func<int, IReadOnlyList<(int Lo, int Hi)>> window)
+    {
+        var placed = things.Select(i => (Index: i, Cam: Transform(f, (f.Things[i].X, f.Things[i].Y, f.Things[i].Z), -1)))
+            .Where(t => t.Cam.Z > ThingNear).OrderByDescending(t => t.Cam.Z).ThenBy(t => t.Index).ToList();
+        foreach (var (i, cam) in placed) DrawThing(f, i, cam, window);
+    }
+
+    /// <summary>The weapon in view: its picture's runs over the whole row, its box in 16ths of a pixel w s wide and h s
+    /// high from its bottom centre; a row r its texel row (16 r + 8 - top) / s, a run's pixels from left + u0 s to
+    /// left + u1 s, rounded as faces' rows are.</summary>
+    private void DrawWeapon(Frame f, Weapon weapon)
+    {
+        if (weapon.Picture >= pictures.Count || weapon.Scale is < 1 or > 64) return;
+        var (page, offset) = pictures[weapon.Picture];
+        int w = U8(page, offset), h = U8(page, offset + 1), s = weapon.Scale;
+        int width = w * s, height = h * s, left = 16 * weapon.X - width / 2, top = 16 * weapon.Y - height;
+        for (var r = 0; r < f.Rows; r++)
+        {
+            var c = 16 * (f.Row0 + r) + 8 - top;
+            if (c < 0 || c >= height) continue;
+            var row = offset + U16(page, offset + 2 + 2 * (c / s));
+            for (var k = 0; k < U8(page, row); k++)
+            {
+                int u0 = U8(page, row + 1 + 3 * k), u1 = U8(page, row + 2 + 3 * k), colour = U8(page, row + 3 + 3 * k);
+                int lo = Math.Clamp(FloorDiv(left + u0 * s + 7, 16), 0, Width), hi = Math.Clamp(FloorDiv(left + u1 * s + 7, 16), 0, Width);
+                var shade = U8(colormapPage, weapon.Level * 256 + colour);
+                for (var x = lo; x < hi; x++) { f.Pixels[r * Width + x] = shade; f.FaceIds[r * Width + x] = -1000; }
+            }
+        }
+    }
+
+    /// <summary>A thing nearer than 16 units (64 in camera space) is not drawn: no player comes that close to the eye (their
+    /// boxes keep them 32 apart), and so a unit's arithmetic stays in 16 bits. Nor is one whose centre is more than 512
+    /// pixels off the screen's centre (8192 16ths), or that would be more than 1,024 pixels wide or high.</summary>
+    public const int ThingNear = 64, ThingOff = 8192, ThingMost = 16384;
+
+    /// <summary>A thing: its picture at its depth, its rows' runs as flat spans in the window (the span engine's FLAT),
+    /// each run's colour the colormap's at the thing's level. The picture's box in 16ths of a pixel: its centre where
+    /// faces' corners are put (x 2560 + 2560 X / Z, y 1920 - 2560 Y / Z), 2560 (4 w) / Z wide and 2560 (4 h) / Z high;
+    /// a row r its texel row ((16 r + 8 - top) h) / height, a run's pixels from left + u0 width / w to left + u1 width / w,
+    /// both rounded as faces' rows are.</summary>
+    private void DrawThing(Frame f, int index, Vertex cam, Func<int, IReadOnlyList<(int Lo, int Hi)>> window)
+    {
+        var thing = f.Things[index];
+        if (thing.Picture >= pictures.Count) return;
+        var (page, offset) = pictures[thing.Picture];
+        int w = U8(page, offset), h = U8(page, offset + 1);
+        long qx = (long)cam.X * 2560 / cam.Z, qy = (long)cam.Y * 2560 / cam.Z;
+        if (Math.Abs(qx) > ThingOff || Math.Abs(qy) > ThingOff) return;
+        int sx = 2560 + (int)qx, sy = 1920 - (int)qy;
+        int width = (int)(4L * w * 2560 / cam.Z), height = (int)(4L * h * 2560 / cam.Z);
+        if (width <= 0 || height <= 0 || width > ThingMost || height > ThingMost) return;
+        int left = sx - width / 2, top = sy - height / 2;
+        for (var r = 0; r < f.Rows; r++)
+        {
+            var c = 16 * (f.Row0 + r) + 8 - top;
+            if (c < 0 || c >= height) continue;
+            var v = (int)((long)c * h / height);
+            var row = offset + U16(page, offset + 2 + 2 * v);
+            for (var k = 0; k < U8(page, row); k++)
+            {
+                int u0 = U8(page, row + 1 + 3 * k), u1 = U8(page, row + 2 + 3 * k), colour = U8(page, row + 3 + 3 * k);
+                int lo = Math.Clamp(FloorDiv(left + (long)u0 * width / w + 7, 16), 0, Width);
+                int hi = Math.Clamp(FloorDiv(left + (long)u1 * width / w + 7, 16), 0, Width);
+                if (lo >= hi) continue;
+                // the flags: ramp 1's texels in the ramp of bits 0-3 (a player's colour); a shimmer draws only the
+                // columns whose x & 3 is bits 5-6
+                if ((thing.Flags & 0x0F) != 0 && colour >> 4 == 1) colour = (thing.Flags & 0x0F) << 4 | colour & 0x0F;
+                var shade = U8(colormapPage, thing.Level * 256 + colour);
+                foreach (var (wlo, whi) in window(r))
+                    for (int x = Math.Max(lo, wlo), end = Math.Min(hi, whi); x < end; x++)
+                    {
+                        if ((thing.Flags & 0x80) != 0 && (x & 3) != (thing.Flags >> 5 & 3)) continue;
+                        f.Pixels[r * Width + x] = shade;
+                        f.FaceIds[r * Width + x] = -2 - index;
+                    }
+            }
+        }
     }
 
     /// <summary>A portal as one band sees it: the cell beyond, whether the eye stands in its opening (the window goes

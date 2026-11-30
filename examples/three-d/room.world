@@ -1,0 +1,14 @@
+# room.world -- the study's walkable room as a world (hc2000-3d-engine)
+#
+# One room, 1024 x 768, 256 high; every face its own colour, so a test (or a
+# person) can tell which face is where. Build: hc world room.world -o ROOM.W3D
+
+colour wood     110  80  50
+colour plaster  170 170 190
+colour red      190  60  60
+colour green     60 160  70
+colour blue      70  90 200
+colour yellow   200 180  60
+
+room hall x 0 1024 z 0 768 y 0 256 floor wood ceiling plaster south red north green west blue east yellow
+start hall 512 192 yaw 0

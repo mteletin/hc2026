@@ -45,10 +45,12 @@ host key is trusted the first time and kept in ssh/known_hosts; a changed host k
 - When CP/M's console is on the X2 card, every connection uses the card's own text console at its
 size, which MODE and FONT make (see [the X2 card](dev/X2)): 40 x 30 to 160 x 60 in MODE 0 and 1,
 160 x 128, 160 x 64 or 320 x 128 in MODE 2.
-- **A session is at most 160 x 64.** SSH keeps a copy of the screen in memory for the codes that
-move text around (inserting and deleting characters, scroll regions, the alternate screen of
-full screen programs), and 160 x 64 fills the memory it has. On a bigger console, FONT 0 or FONT 2
-in MODE 2, the session uses the top left 160 x 64, and the other computer is told that size.
+- **The whole console, up to 320 x 128.** Up to 160 x 64 SSH keeps a copy of the screen in memory
+for the codes that move text around (inserting and deleting characters, scroll regions, the
+alternate screen of full screen programs). On a bigger console, FONT 0 or FONT 2 in MODE 2, the
+card's console does that work itself (its terminal codes, see [the X2 card](dev/X2)): the session
+is the whole console, the other computer is told its size, and the alternate screen of programs
+such as vim and less gives the screen back as it was.
 - While the X2 shows the HC screen (MODE ULA), SSH stays on the HC console and leaves the card's
 picture alone; SSH /V still takes the card.
 - Otherwise the default connection takes the X2 VGA, drawn by SSH, when the machine has one, and a

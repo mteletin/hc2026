@@ -51,6 +51,14 @@
 ;   e3d_frame   draws one frame from the camera and shows it; waits for the
 ;               frame before when it is still on its way. CF = 1: the
 ;               expansion refused (E3D_FAILOP, E3D_FAILCODE); given back.
+;   e3d_frame_begin, e3d_frame_end (E3D_THINGS 1): e3d_frame in two halves,
+;               so the game works while the units draw: begin sends the frame
+;               (its things, its geometry round, its draw round) and returns
+;               as the units start drawing; end waits for them, calls the
+;               game's E3D_HUD and shows the frame. Between them the game may
+;               move the camera and use the level's calls (e3d_move2,
+;               e3d_drop, e3d_blocked, e3d_find_cell ...), but not e3d_store
+;               or another frame. CF = 1 as e3d_frame.
 ;   e3d_leave   gives the card (its MODE and colours), the interrupts and the
 ;               IOBYTE back, resets the units. Safe to call twice. Returns.
 ;   e3d_world   HL, DE as e3d_init: another world, or a level's main part
@@ -86,10 +94,20 @@
 ;              camera's (x, z, yaw, pitch) also to set, when the cell stays
 ;              the one the eye is in.
 ;
-; RAM:         0xA000-0xA7FF is the engine's (its IM 2 table at 0xA000, its
-;              jump at 0xA1A1); the game keeps its code, data, world and
-;              stack out of it. The interrupt handler uses 6 bytes of the
-;              game's stack.
+; RAM:         the program sets E3D_RAM (a multiple of 256) before it
+;              INCLUDEs this file: E3D_RAM to E3D_RAM+0x7FF is the engine's
+;              (its IM 2 table at E3D_RAM, its jump at E3D_P_IMJUMP, the
+;              variables below at their offsets). The game keeps its code,
+;              data, world and stack out of it, and a game that opens the
+;              paged RAM window (0x8000-0xBFFF) keeps it out of the window:
+;              0xC000 is under the full workstation's TPA end (0xC9FF). The
+;              interrupt handler uses 6 bytes of the game's stack.
+; Build:       the program also sets E3D_THINGS: 0 for the units' job as it
+;              always was (it draws a band's pixels itself when the X2 has no
+;              span engine); 1 for a game's job that draws things (players,
+;              projectiles, pickups) and needs the X2's span engine
+;              (identity bit 21), its own pixel path left out for the room;
+;              it takes W3D v2 levels only (E3D_ERR_WORLD for a v1 world).
 ;
 ; A level, W3D v2 (hc world level.map; doc spec-level): its main part is
 ; described in e3d.level.asm; its store image is for the units alone.
@@ -137,53 +155,78 @@ E3D_MARGIN       EQU 32       ; how close the eye comes to a wall (hc world chec
 E3D_WORLD_MAX    EQU 0x2C00   ; the largest world, its textures apart
 E3D_FILE_MAX     EQU 0x2C00+1+8*1024  ; the largest world file, with 8 textures
 
-; The engine's RAM and the variables a game reads.
-E3D_RAM          EQU 0xA000
-E3D_RAM_END      EQU 0xA800
-E3D_CAMX         EQU 0xA110   ; s16 the eye
-E3D_CAMY         EQU 0xA112   ; s16 its height: its cell's floor + the world's eye
-E3D_CAMZ         EQU 0xA114   ; s16
-E3D_YAW          EQU 0xA116   ; 256 a turn; 0 looks along +z, 64 along +x
-E3D_PITCH        EQU 0xA117   ; signed, up positive
-E3D_CELL         EQU 0xA118   ; the cell the eye is in
-E3D_STATE        EQU 0xA119   ; 0 not started, 1 running, 0xFF given back, 0xEE failed
-E3D_FAILOP       EQU 0xA11A   ; the request refused (an opcode; 0xBD a unit halted)
-E3D_FAILCODE     EQU 0xA11B   ; and its result
-E3D_FRAMES       EQU 0xA11C   ; u16 frames shown
-E3D_UNITS        EQU 0xA11E
-E3D_UCLOCK       EQU 0xA11F
-E3D_OPTS         EQU 0xA120
-E3D_HW           EQU 0xA121   ; bit 0 MAIL SEND SET, bit 1 frame-shown, bit 2 the units' math port, bit 3 the X2's
+; The engine's RAM and the variables a game reads (at E3D_RAM, the program's).
+E3D_RAM_END      EQU E3D_RAM+0x800   ; E3D_RAM: the program's (see RAM above)
+    ASSERT (E3D_RAM & 0xFF) == 0
+    ASSERT E3D_THINGS == 0 || E3D_THINGS == 1
+E3D_CAMX         EQU E3D_RAM+0x110   ; s16 the eye
+E3D_CAMY         EQU E3D_RAM+0x112   ; s16 its height: its cell's floor + the world's eye
+E3D_CAMZ         EQU E3D_RAM+0x114   ; s16
+E3D_YAW          EQU E3D_RAM+0x116   ; 256 a turn; 0 looks along +z, 64 along +x
+E3D_PITCH        EQU E3D_RAM+0x117   ; signed, up positive
+E3D_CELL         EQU E3D_RAM+0x118   ; the cell the eye is in
+E3D_STATE        EQU E3D_RAM+0x119   ; 0 not started, 1 running, 0xFF given back, 0xEE failed
+E3D_FAILOP       EQU E3D_RAM+0x11A   ; the request refused (an opcode; 0xBD a unit halted)
+E3D_FAILCODE     EQU E3D_RAM+0x11B   ; and its result
+E3D_FRAMES       EQU E3D_RAM+0x11C   ; u16 frames shown
+E3D_UNITS        EQU E3D_RAM+0x11E
+E3D_UCLOCK       EQU E3D_RAM+0x11F
+E3D_OPTS         EQU E3D_RAM+0x120
+E3D_HW           EQU E3D_RAM+0x121   ; bit 0 MAIL SEND SET, bit 1 frame-shown, bit 2 the units' math port, bit 3 the X2's
                               ; span engine draws a level's bands (identity bit 21, E3D_OPT_NOSPANS off), bit 4 a
                               ; level's units share the frame's geometry (bit 22, E3D_OPT_NOSHARE off), bit 5 even
                               ; bands (with bits 3 and 4), bit 6 the units' cycle counters measure them (bit 23):
                               ; what the machine has and the options allow
-E3D_WORLDP       EQU 0xA122   ; u16 the world
-E3D_WORLDLEN     EQU 0xA124   ; u16 its length
-E3D_TEXON        EQU 0xA126   ; 1 when faces are textured: the world has textures, the units run at
+E3D_WORLDP       EQU E3D_RAM+0x122   ; u16 the world
+E3D_WORLDLEN     EQU E3D_RAM+0x124   ; u16 its length
+E3D_TEXON        EQU E3D_RAM+0x126   ; 1 when faces are textured: the world has textures, the units run at
                               ; 28 MHz or more (C = 3, 4 or 5) and E3D_OPT_FLAT is off
-E3D_STOREAT      EQU 0xA128   ; u32 where e3d_store writes next: a byte of the level store (0..0x3FFFFF;
+E3D_STOREAT      EQU E3D_RAM+0x128   ; u32 where e3d_store writes next: a byte of the level store (0..0x3FFFFF;
                               ; page = it >> 14), the game's to set
-E3D_KIND         EQU 0xA12C   ; what is loaded: 1 a W3D v1 world, 2 a W3D v2 level
-E3D_MSENS        EQU 0xA12D   ; the mouse's sensitivity, the game's to set: a count turns or pitches by MSENS
+E3D_KIND         EQU E3D_RAM+0x12C   ; what is loaded: 1 a W3D v1 world, 2 a W3D v2 level
+E3D_MSENS        EQU E3D_RAM+0x12D   ; the mouse's sensitivity, the game's to set: a count turns or pitches by MSENS
                               ; sixteenths of a step (0 the mouse does not look, at most 16); e3d_init sets 4
-E3D_MBUTTONS     EQU 0xA12E   ; the mouse's buttons at the last frame (bit 0 left, 1 right, 2 middle); 0 without one
-E3D_MWHEEL       EQU 0xA12F   ; s8 the wheel's notches added up (away from the user positive), the game's to clear
-E3D_VIEWX        EQU 0xA130   ; s16 x, y, z: the eye the last frame was drawn from: the camera, except on a level when
-E3D_VIEWY        EQU 0xA132   ; it lay on (or within 1/64 past) one of its cell's planes: then 1 unit into the cell
-E3D_VIEWZ        EQU 0xA134   ; from each such plane, along the plane's largest axis (a unit sees through a portal only
+E3D_MBUTTONS     EQU E3D_RAM+0x12E   ; the mouse's buttons at the last frame (bit 0 left, 1 right, 2 middle); 0 without one
+E3D_MWHEEL       EQU E3D_RAM+0x12F   ; s8 the wheel's notches added up (away from the user positive), the game's to clear
+E3D_VIEWX        EQU E3D_RAM+0x130   ; s16 x, y, z: the eye the last frame was drawn from: the camera, except on a level when
+E3D_VIEWY        EQU E3D_RAM+0x132   ; it lay on (or within 1/64 past) one of its cell's planes: then 1 unit into the cell
+E3D_VIEWZ        EQU E3D_RAM+0x134   ; from each such plane, along the plane's largest axis (a unit sees through a portal only
                               ; from behind its plane)
-E3D_EYE2         EQU 24       ; a level's eye above its start point (the player's centre, as Quake's)
+E3D_THINGP       EQU E3D_RAM+0x136   ; u16 (E3D_THINGS 1) the game's things: 9 bytes each, x, y, z (s16, the centre, engine
+                              ; axes), picture (the level's; 0xFF none), light (128 as drawn), flags (E3D_TF_*); each
+                              ; frame takes them as they are when it starts
+E3D_THINGN       EQU E3D_RAM+0x138   ; how many (the units draw the first 24 the level has pictures for)
+E3D_WEAPON       EQU E3D_RAM+0x139   ; 7 bytes (E3D_THINGS 1): the weapon in view, its picture drawn over everything: picture,
+                              ; x, y (u16, its bottom centre, pixels), scale (16ths of a pixel a texel, 1-64; 0 none),
+                              ; light (128 as drawn)
+E3D_HUD          EQU E3D_RAM+0x1A8   ; u16 (E3D_THINGS 1) the game's routine for what it draws over each frame (0 none): the
+                              ; frame calls it once its picture is on the X2, before the Present; it sends the card
+                              ; drawing commands with e3d_x2_submit (HL a command frame, D its length; A = 0 accepted)
+                              ; and may clobber every register but SP
+; A thing's flags: bits 0-3 a ramp (0 none): the picture's texels of ramp 1 (a level's first colour, worldspawn
+; "colours") are drawn in that ramp instead, a player's colour; E3D_TF_SHIMMER: only every fourth column of it is
+; drawn, those whose x & 3 is bits 5-6 (the game moves them on for a shimmer).
+E3D_TF_RAMP      EQU 0x0F
+E3D_TF_PHASE     EQU 0x60
+E3D_TF_SHIMMER   EQU 0x80
+E3D_EYE2         EQU 24      ; a level's eye above its start point (the player's centre, as Quake's)
 ; Shared geometry (doc spec-sharing): the store page the main gathers the units' frame caches into (a level keeps
 ; below it; where each cache lies in it: E4J_SHGC, E4J_SHFC, E4J_SHPC in e3d.job2.asm).
 E3D_SHARE_PAGE   EQU 255
 
 ; E3D_CODE: the engine's code, once in a program.
+; The things build has no W3D v1 worlds: it leaves their side job out (4 KB) and keeps the sine table on its own.
 E3D_CODE MACRO
     INCLUDE "e3d.core.asm"
     INCLUDE "e3d.level.asm"
     INCLUDE "e3d.x2.asm"
+    IF E3D_THINGS == 0
     INCLUDE "e3d.job.asm"
-    INCLUDE "e3d.job2.asm"
 E3D_SINE EQU e3d_job_image + e3j_sine   ; the sine table, in the job's image
+    ELSE
+e3d_sine_table:
+    INCLUDE "e3d.sine.inc"
+E3D_SINE EQU e3d_sine_table
+    ENDIF
+    INCLUDE "e3d.job2.asm"
     ENDM

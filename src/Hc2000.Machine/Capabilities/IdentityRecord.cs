@@ -61,7 +61,10 @@ public sealed class IdentityRecord : IPortDevice
         (22, "unit-gather", "side-z80", "16"),
         // hc2000-3d-engine step 12 (doc spec-hardware): each unit's cycle counter, the T-states its own Z80 has run since
         // a point it sets (low byte 0xx11011), so a program can size its work by what it measured.
-        (23, "unit-cycles", "side-z80", "16")
+        (23, "unit-cycles", "side-z80", "16"),
+        // hc2000-mouse-cursor-driver: the X2's pointer, laid over its output and following the mouse. The pointer takes the
+        // bit after the 3D engine's 21-23.
+        (24, "x2-cursor", "x2-vga", "true")
     ];
 
     private readonly byte[] bytes;

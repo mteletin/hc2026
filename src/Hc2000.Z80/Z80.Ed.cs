@@ -4,19 +4,19 @@ public sealed partial class Z80
 {
     private byte Input(ushort port)
     {
-        bus.Contend(port, 1);
+        if (!fastNoContend) bus.Contend(port, 1);
         TStates++;
         var value = bus.In(port);
-        bus.Contend(port, 3);
+        if (!fastNoContend) bus.Contend(port, 3);
         TStates += 3;
         return value;
     }
     private void Output(ushort port, byte value)
     {
-        bus.Contend(port, 1);
+        if (!fastNoContend) bus.Contend(port, 1);
         TStates++;
         bus.Out(port, value);
-        bus.Contend(port, 3);
+        if (!fastNoContend) bus.Contend(port, 3);
         TStates += 3;
     }
 
@@ -25,9 +25,9 @@ public sealed partial class Z80
         var opcode = key.Opcode;
         var x = opcode >> 6; var y = (opcode >> 3) & 7; var z = opcode & 7;
         var p = y >> 1; var q = y & 1;
-        if (opcodes[key].Pattern == "NOP") return;
         if (x == 1)
         {
+            if (z == 7 && y >= 6) return; // ED 77, ED 7F are undocumented NOPs
             if (z == 0)
             {
                 var port = R.BC;
@@ -127,6 +127,6 @@ public sealed partial class Z80
             }
         }
         if (x == 2 && y >= 4 && z < 4) { ExecuteBlock(key); return; }
-        throw new InvalidOperationException($"Unmapped ED decoder key {key}.");
+        // All remaining ED opcodes (x == 0, x == 3, and non-block x == 2) are undocumented 2-byte NOPs.
     }
 }

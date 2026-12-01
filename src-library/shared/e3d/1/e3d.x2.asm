@@ -172,17 +172,26 @@ e3d_out_frame:
     AND 2
     JR Z,e3d_of_presented
 e3d_of_shown:
+    DI
     LD A,(E3D_P_SHOWN)    ; frame-shown: on the screen, and the card idle
     OR A
-    JR NZ,e3d_of_lend
+    JR NZ,e3d_of_shown_ok
+    EI
     HALT
     JR e3d_of_shown
+e3d_of_shown_ok:
+    EI
+    JR e3d_of_lend
 e3d_of_presented:
+    DI
     LD A,(E3D_P_PRESENTED)
     OR A
-    JR NZ,e3d_of_lend
+    JR NZ,e3d_of_pres_ok
+    EI
     HALT
     JR e3d_of_presented
+e3d_of_pres_ok:
+    EI
 e3d_of_lend:
     XOR A
     LD (E3D_P_PRESENTED),A
@@ -275,54 +284,120 @@ e3d_of_present:
     IF E3D_THINGS
 e3d_call_hl:
     JP (HL)
+
+; e3d_out_kick: wait for the previous Present to reach the screen (frame-shown),
+; lend all 16 band pages, and submit DrawSpans async so its X2 card work runs
+; while the next frame's share round runs on the 16 side units.
+e3d_out_kick:
+    LD A,(E3D_P_FDONE)
+    OR A
+    JR Z,e3d_ok_lend
+e3d_ok_shown:
+    DI
+    LD A,(E3D_P_SHOWN)
+    OR A
+    JR NZ,e3d_ok_shown_ok
+    EI
+    HALT
+    JR e3d_ok_shown
+e3d_ok_shown_ok:
+    EI
+e3d_ok_lend:
+    XOR A
+    LD (E3D_P_PRESENTED),A
+    LD (E3D_P_SHOWN),A
+    LD (E3D_P_DMADONE),A
+    LD (E3D_P_DMAWANT),A
+    LD A,1
+e3d_ok_unit:
+    LD (E3D_P_CUR),A
+    CALL e3d_band_page
+    CALL e3d_lend_page
+    LD A,(E3D_P_CUR)
+    LD HL,E3D_UNITS
+    CP (HL)
+    INC A
+    JR C,e3d_ok_unit
+    CALL e3d_ds_async
+    LD A,1
+    LD (E3D_P_XPEND),A
+    RET
+
+; e3d_xpend_flush: complete a kicked DrawSpans, draw the HUD, and Present.
+e3d_xpend_flush:
+    LD A,(E3D_P_XPEND)
+    OR A
+    RET Z
+    XOR A
+    LD (E3D_P_XPEND),A
+    CALL e3d_x2_wait_idle
+    OR A
+    JR NZ,e3d_xf_fail
+    LD BC,0x759D
+    IN A,(C)
+    AND 8
+    LD A,0xFE
+    JR Z,e3d_xf_fail
+    CALL e3d_of_present
+    LD A,1
+    LD (E3D_P_FDONE),A
+    LD HL,(E3D_FRAMES)
+    INC HL
+    LD (E3D_FRAMES),HL
+    RET
+e3d_xf_fail:
+    LD (E3D_FAILCODE),A
+    LD A,13
+    LD (E3D_FAILOP),A
+    JP e3d_fail
     ENDIF
 
-; e3d_draw_spans: X2 op 13 DrawSpans (identity bit 21): the units' band pages,
-; each holding its span program, run by the card into its frame; eight pages a
-; command (a frame is at most 32 bytes), units 1-8 then 9-16.
+; e3d_draw_spans: X2 op 13 DrawSpans (identity bit 21): all units' band pages
+; (stride 4 from unit 1's page), each holding its span program, run by the card
+; into its frame; the card ends the loans at once.
 e3d_draw_spans:
+    CALL e3d_ds_build
+    JP e3d_submit_checked
+
+e3d_ds_async:
+    CALL e3d_ds_build
+    CALL e3d_x2_submit_async
+    OR A
+    RET Z
+    LD (E3D_FAILCODE),A
+    LD A,13
+    LD (E3D_FAILOP),A
+    JP e3d_fail
+
+e3d_ds_build:
     LD A,1
-    CALL e3d_ds_eight
-    LD A,9
-; e3d_ds_eight: DrawSpans of the pages of units A to A + 7.
-e3d_ds_eight:
     LD (E3D_P_CUR),A
+    CALL e3d_band_page
+    EX DE,HL
     LD HL,E3D_P_XCMD
-    LD (HL),1             ; version 1, DrawSpans, payload 18: 8, 0, eight pages
+    LD (HL),1             ; version 1, DrawSpans, payload 4: units, stride 4, first page
     INC HL
     LD (HL),13
     INC HL
-    LD (HL),18
+    LD (HL),4
     INC HL
     XOR A
     LD B,5
 e3d_ds_zero:
-    LD (HL),A             ; 0, the tag 0
+    LD (HL),A
     INC HL
     DJNZ e3d_ds_zero
-    LD (HL),8
+    LD A,(E3D_UNITS)
+    LD (HL),A
     INC HL
-    LD (HL),0
+    LD (HL),4
     INC HL
-    LD B,8
-e3d_ds_unit:
-    PUSH BC
-    PUSH HL
-    CALL e3d_band_page
-    EX DE,HL
-    POP HL
     LD (HL),E
     INC HL
     LD (HL),D
-    INC HL
-    LD A,(E3D_P_CUR)
-    INC A
-    LD (E3D_P_CUR),A
-    POP BC
-    DJNZ e3d_ds_unit
     LD HL,E3D_P_XCMD
-    LD D,26
-    JP e3d_submit_checked
+    LD D,12
+    RET
 
 ; e3d_lend_page: op 17 LEND of page HL by CUR to the X2 card (id 3).
 e3d_lend_page:

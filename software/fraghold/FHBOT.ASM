@@ -58,6 +58,7 @@ bt_react:
 bt_roam:
     CALL bot_roam
 bt_stuck:
+    CALL bot_edges        ; not off a ledge it did not mean to leave
     ; every 8 ticks: has it moved since?
     LD A,(G_TICK)
     ADD A,(IY+PL_NUM)
@@ -112,6 +113,113 @@ bt_stuck:
     RET
 bt_moved:
     LD (IY+PL_BSTK),0
+    RET
+
+; bot_edges: bot IY standing: each way its keys move it that would step off
+; a ledge (a drop of more than 40 within 24) is dropped from them (a strafe
+; turns to the other side), unless its path's next link means to leave the
+; edge (a jump, a drop, a rocket jump).
+bot_edges:
+    LD A,(IY+PL_GND)
+    OR A
+    RET Z
+    LD A,(IY+PL_IN+IN_B)
+    AND 0x0F
+    RET Z
+    LD A,(IY+PL_BRJ)
+    AND 3
+    RET NZ                ; a rocket jump on its way
+    LD A,(IY+PL_BTGT)
+    CP 0xFF
+    JR NZ,be_keys         ; fighting: no path to follow
+    LD A,(IY+PL_PATHK)
+    CP (IY+PL_PATHN)
+    JR NC,be_keys
+    LD L,A
+    LD H,0
+    ADD HL,HL
+    PUSH IY
+    POP DE
+    ADD HL,DE
+    LD DE,PL_PATH+1
+    ADD HL,DE
+    LD A,(HL)
+    AND 0xE0
+    RET NZ                ; a jump, a drop, a lift or a rocket jump: meant
+be_keys:
+    LD C,B_FWD
+    LD B,0
+    CALL be_way
+    LD C,B_BACK
+    LD B,128
+    CALL be_way
+    LD C,B_RIGHT
+    LD B,64
+    CALL be_way
+    LD C,B_LEFT
+    LD B,192
+; be_way: key bit C, the way yaw + B: dropped when it leads off a ledge.
+be_way:
+    LD A,(IY+PL_IN+IN_B)
+    LD E,A
+    LD A,C
+    LD D,1
+be_bit:
+    OR A
+    JR Z,be_mask
+    SLA D
+    DEC A
+    JR be_bit
+be_mask:
+    LD A,E
+    AND D
+    RET Z                 ; not pressed
+    PUSH DE
+    LD A,(IY+PL_YAW+1)
+    ADD A,B
+    CALL bot_ledge
+    POP DE
+    RET NC
+    LD A,D
+    CPL
+    AND (IY+PL_IN+IN_B)
+    LD (IY+PL_IN+IN_B),A
+    ; a strafe goes the other way next
+    LD A,(IY+PL_BSTR)
+    NEG
+    LD (IY+PL_BSTR),A
+    RET
+
+; bot_ledge: CF = 1 when 24 units from bot IY along yaw A the floor is more
+; than 40 below (and no wall is there).
+bot_ledge:
+    PUSH AF
+    CALL pl_to_cam
+    CALL e3d_here
+    POP AF
+    PUSH AF
+    CALL sin_a
+    LD BC,24
+    CALL mul_q14
+    LD DE,(E3D_P_QX)
+    ADD HL,DE
+    LD (E3D_P_QX),HL
+    POP AF
+    CALL cos_a
+    LD BC,24
+    CALL mul_q14
+    LD DE,(E3D_P_QZ)
+    ADD HL,DE
+    LD (E3D_P_QZ),HL
+    CALL e3d_blocked
+    CCF
+    RET NC                ; a wall: no ledge
+    LD HL,(E3D_P_QY)
+    LD DE,-40
+    ADD HL,DE
+    LD (E3D_P_QY),HL
+    CALL e3d_blocked
+    CCF                   ; nothing under it: a ledge
     RET
 
 ; bot_look: bot IY's target: the nearest living enemy it can see.
@@ -275,6 +383,7 @@ bot_fight:
     OR A
     SBC HL,DE
     LD (G_T+22),HL        ; dy
+    CALL bot_lead         ; a projectile: where the target will be
     LD DE,(G_T+18)
     LD HL,(G_T+20)
     CALL yaw_of
@@ -358,6 +467,46 @@ bf_hold:
     LD (IY+PL_IN+IN_B),B
     JP bot_weapon
 
+; bot_lead: with a weapon whose shots fly (nails, grenades, rockets), the
+; target IX's speed times the shot's time to it added to (G_T+18, G_T+20).
+bot_lead:
+    LD A,(IY+PL_WPN)
+    LD E,40               ; nails: 40 units a tick
+    CP 2
+    JR Z,bld_t
+    LD E,24               ; grenades
+    CP 3
+    JR Z,bld_t
+    LD E,36               ; rockets
+    CP 4
+    RET NZ
+bld_t:
+    LD D,0
+    LD HL,(G_T+16)        ; the distance
+    PUSH IX
+    CALL divu             ; the ticks it flies
+    POP IX
+    LD (G_T+26),HL
+    LD E,(IX+PL_VX)
+    LD D,(IX+PL_VX+1)
+    LD BC,(G_T+26)
+    PUSH IX
+    CALL mul_q8           ; speed (1/256) x ticks
+    POP IX
+    LD DE,(G_T+18)
+    ADD HL,DE
+    LD (G_T+18),HL
+    LD E,(IX+PL_VZ)
+    LD D,(IX+PL_VZ+1)
+    LD BC,(G_T+26)
+    PUSH IX
+    CALL mul_q8
+    POP IX
+    LD DE,(G_T+20)
+    ADD HL,DE
+    LD (G_T+20),HL
+    RET
+
 ; bot_turn_to: bot IY turns toward yaw A, at most BOT_TURN quarter steps a
 ; tick: A = how far off it was (s8, steps).
 bot_turn_to:
@@ -426,6 +575,8 @@ bot_roam:
     LD A,(IY+PL_PATHN)
     CP NPATH
     JR C,brg_new
+    CALL brg_turn
+    JR NZ,brg_done        ; another bot searched this tick: next tick
     LD E,(IY+PL_PGOAL)
     LD D,(IY+PL_PGOAL+1)
     CALL nav_plan
@@ -433,8 +584,14 @@ bot_roam:
     CALL bot_follow
     JR brg_done
 brg_new:
+    CALL brg_turn
+    JR NZ,brg_done
     CALL br_new_goal
+    JR brg_plan
 brg_chase:
+    CALL brg_turn
+    JR NZ,brg_done
+brg_plan:
     LD (IY+PL_BGOAL),0xFB ; (a goal with a path now)
     LD L,(IY+PL_BGX)
     LD H,(IY+PL_BGX+1)
@@ -457,6 +614,16 @@ brg_done:
 brg_lost:
     LD (IY+PL_BGOAL),0xFE
     JP bot_weapon_best
+; brg_turn: Z when this bot may search for a path this tick (one search a
+; tick among the bots: each costs a good part of one); it is then taken.
+brg_turn:
+    LD A,(G_PLANNED)
+    OR A
+    RET NZ
+    INC A
+    LD (G_PLANNED),A
+    XOR A
+    RET
 br_straight:
     LD A,(IY+PL_BGOAL)
     CP 0xFE

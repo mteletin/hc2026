@@ -142,13 +142,14 @@ public sealed partial class ExpansionComputeUnit
     {
         mathStatus = (byte)status;
         if (ShowsStore(MathWindow)) { mathStatus = (byte)X4NumericStatus.InternalFailure; return; }   // read-only there
-        Span<byte> window = [(byte)r14, (byte)(r14 >> 8), (byte)status, 0, (byte)low, (byte)(low >> 8), (byte)high, (byte)(high >> 8)];
         if (bus.Open)
         {
-            // in a burst: through its bus, so a rollback takes the bytes back (a bursting unit lends no page)
-            for (var i = 0; i < window.Length; i++) bus.Write((ushort)(MathWindow + i), window[i]);
+            // in a burst: 8 little-endian bytes at 0xFFF8..0xFFFF, first writes logged identically for rollback
+            ulong packed = r14 | ((ulong)(byte)status << 16) | ((ulong)low << 32) | ((ulong)high << 48);
+            bus.Pages.WriteMathWindow(packed);
             return;
         }
+        Span<byte> window = [(byte)r14, (byte)(r14 >> 8), (byte)status, 0, (byte)low, (byte)(low >> 8), (byte)high, (byte)(high >> 8)];
         try
         {
             for (var i = 0; i < window.Length; i++) memory.Write((ushort)(MathWindow + i), window[i]);

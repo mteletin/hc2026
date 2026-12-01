@@ -131,10 +131,13 @@ nav_plan:
     XOR A
     LD (IY+PL_PATHN),A
     LD (IY+PL_PATHK),A
-    LD (IY+PL_BRJ),A
+    CALL brj_phase0
     LD (IY+PL_RJX+1),0x80
     ; a rocket jump: rockets in hand (or held, with ammunition) and 60 health
+    XOR A
     LD (G_NAVB),A
+    BIT 7,(IY+PL_BRJ)
+    JR NZ,np_rj           ; one failed this life
     LD A,(IY+PL_HAVE)
     AND 1 << 4
     JR Z,np_rj
@@ -417,7 +420,7 @@ bot_follow:
     JR NC,bfo_go
     ; there: the next point
     INC (IY+PL_PATHK)
-    LD (IY+PL_BRJ),0
+    CALL brj_phase0
     LD (IY+PL_RJX+1),0x80
     JP bot_follow
 bfo_go:
@@ -425,31 +428,22 @@ bfo_go:
     LD A,(G_T+28)
     CP NAV_RJ
     JR Z,bfo_rj
-    ; turn toward it; forward when it faces it within 24 steps
+    ; turn toward it; forward when it faces it within 10 steps (14 degrees:
+    ; a bridge is narrow)
     LD DE,(G_T+18)
     LD HL,(G_T+20)
     CALL yaw_of
     CALL bot_turn_to
-    ADD A,24
-    CP 49
+    ADD A,10
+    CP 21
     LD B,0
     JR NC,bfo_keys
     LD B,1 << B_FWD
-    ; a jump link: jump within 64 of it, while standing
+    ; a jump link: jump at once, facing it (from where the link starts, at a
+    ; run: a gap is crossed before its edge is reached)
     LD A,(G_T+28)
     CP NAV_JUMP
     JR NZ,bfo_keys
-    LD HL,(G_T+18)
-    CALL abs_hl
-    PUSH HL
-    LD HL,(G_T+20)
-    CALL abs_hl
-    POP DE
-    ADD HL,DE
-    LD DE,64
-    OR A
-    SBC HL,DE
-    JR NC,bfo_keys
     SET B_JUMP,B
 bfo_keys:
     LD A,(IY+PL_IN+IN_B)
@@ -530,6 +524,7 @@ bfr_runup:
     LD A,-32
     CALL bot_look_to
     LD A,(IY+PL_BRJ)
+    AND 3
     CP 1
     JP Z,bfo_flying
     CP 2
@@ -573,7 +568,7 @@ bfr_runup:
     OR A
     SBC HL,DE
     JR NC,bfr_walk
-    LD (IY+PL_BRJ),2      ; there
+    SET 1,(IY+PL_BRJ)     ; there
     JR bfr_run
 bfr_walk:
     LD DE,(G_T+18)
@@ -648,12 +643,13 @@ bfr_ready:
     LD A,(IY+PL_IN+IN_B)
     OR 1 << B_JUMP | 1 << B_FIRE
     LD (IY+PL_IN+IN_B),A
-    LD (IY+PL_BRJ),1
+    RES 1,(IY+PL_BRJ)
+    SET 0,(IY+PL_BRJ)
 bfo_wait:
     OR A
     RET
 bfr_again:
-    LD (IY+PL_BRJ),0
+    CALL brj_phase0
     OR A
     RET
 bfo_flying:
@@ -667,7 +663,8 @@ bfo_flying:
     LD A,(IY+PL_VY+1)
     OR A
     JR NZ,bfo_wait
-    LD (IY+PL_BRJ),0
+    CALL brj_phase0
+    SET 7,(IY+PL_BRJ)     ; landed short: no more rocket jumps this life
     OR A
     RET
 ; bfr_steer: toward the ledge: forward, or (backwards) back.
@@ -680,4 +677,12 @@ bfr_steer:
 bfs_key:
     OR (IY+PL_IN+IN_B)
     LD (IY+PL_IN+IN_B),A
+    RET
+
+; brj_phase0: bot IY's rocket jump back to its first phase (the bit that
+; says one failed this life kept).
+brj_phase0:
+    LD A,(IY+PL_BRJ)
+    AND 0x80
+    LD (IY+PL_BRJ),A
     RET

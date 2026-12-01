@@ -353,7 +353,10 @@ public static class E3dLevel
         for (var b = 0; b < world.Brushes.Count; b++)
         {
             var brush = world.Brushes[b];
-            Word(brushTable, planes.Count); brushTable.Add((byte)brush.Planes.Count); brushTable.Add((byte)(boxes[b].Axial ? 1 : 0));
+            // its flags: bit 0 axis-aligned; bit 1 detail (a game's levels only: a point in a cell can be inside no
+            // other brush, so a game's line of sight tries only these)
+            Word(brushTable, planes.Count); brushTable.Add((byte)brush.Planes.Count);
+            brushTable.Add((byte)((boxes[b].Axial ? 1 : 0) | (world.Game.Any && brush.Detail ? 2 : 0)));
             planes.AddRange(brush.Planes.Select(p => new HalfSpace(p.Normal, p.Dist)));
         }
         var bytes = new List<byte>(new byte[MainHeaderBytes]);

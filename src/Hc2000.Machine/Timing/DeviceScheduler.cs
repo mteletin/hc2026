@@ -9,7 +9,11 @@ public sealed record DeviceEvent(long DueTick, EventPhase Phase, int DeviceId, i
 /// <summary>Single emulation-thread scheduler. Device ids and generations are local to this machine.</summary>
 public sealed class DeviceScheduler
 {
-    private sealed record Device(Action<DeviceEvent> Handler, long Generation);
+    private sealed class Device(Action<DeviceEvent> handler)
+    {
+        public readonly Action<DeviceEvent> Handler = handler;
+        public long Generation;
+    }
     private readonly Dictionary<int, Device> devices = new();
     private readonly Dictionary<long, DeviceEvent> pending = new();
     private PriorityQueue<DeviceEvent, (LogicalTime, int, int, long)> queue = new();
@@ -28,7 +32,7 @@ public sealed class DeviceScheduler
     {
         ArgumentOutOfRangeException.ThrowIfNegative(stableDeviceId);
         ArgumentNullException.ThrowIfNull(handler);
-        devices.Add(stableDeviceId, new(handler, 0));
+        devices.Add(stableDeviceId, new(handler));
     }
 
     /// <summary>Detach a host-session-only device after cancelling all of its events.</summary>
@@ -44,7 +48,20 @@ public sealed class DeviceScheduler
     public void InvalidateDevice(int deviceId)
     {
         var device = devices[deviceId];
-        devices[deviceId] = device with { Generation = checked(device.Generation + 1) };
+        device.Generation = checked(device.Generation + 1);
+    }
+
+    /// <summary>Fast CPU frontier scheduling path avoiding duplicate <see cref="DeviceEvent"/> record copies and reflection.</summary>
+    internal long ScheduleCpu(long dueTick, int deviceId, LogicalTime dueTime)
+    {
+        if (dueTime <= logicalNow) throw new ArgumentOutOfRangeException(nameof(dueTime), "Schedule strictly after Now.");
+        var gen = devices[deviceId].Generation;
+        var next = checked(sequence + 1);
+        var item = new DeviceEvent(dueTick, EventPhase.Cpu, deviceId, 0, gen, 0, next, dueTime);
+        pending.Add(next, item);
+        queue.Enqueue(item, (dueTime, (int)EventPhase.Cpu, deviceId, next));
+        sequence = next;
+        return next;
     }
 
     /// <returns>A machine-local cancellation token (the assigned insertion sequence).</returns>
@@ -53,7 +70,7 @@ public sealed class DeviceScheduler
         ArgumentNullException.ThrowIfNull(item);
         var due = TimeOf(item);
         if (due <= logicalNow) throw new ArgumentOutOfRangeException(nameof(item), "Schedule strictly after Now.");
-        if (!Enum.IsDefined(item.Phase) || item.InsertionSequence != 0)
+        if ((uint)item.Phase > (uint)EventPhase.Cpu || item.InsertionSequence != 0)
             throw new ArgumentException("Invalid phase or caller-supplied sequence.", nameof(item));
         if (item.DueTime is { } exact && exact.WholeTicks != item.DueTick)
             throw new ArgumentException("DueTick must be the floor of DueTime.", nameof(item));
@@ -146,7 +163,7 @@ public sealed class DeviceScheduler
         // Build the queue before adoption. Generation counters are values, not a replay loop.
         var restoredQueue = new PriorityQueue<DeviceEvent, (LogicalTime, int, int, long)>();
         foreach (var e in events) restoredQueue.Enqueue(e, (TimeOf(e), (int)e.Phase, e.DeviceId, e.InsertionSequence));
-        foreach (var (device, gen) in generations) devices[device] = devices[device] with { Generation = gen };
+        foreach (var (device, gen) in generations) devices[device].Generation = gen;
         pending.Clear(); foreach (var e in events) pending.Add(e.InsertionSequence, e);
         queue = restoredQueue; sequence = nextSequence - 1; logicalNow = now;
     }

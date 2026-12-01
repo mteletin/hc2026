@@ -138,6 +138,10 @@ public static class E3dNav
                 if (graph.Points.Any(q => Math.Abs(q.X - eye.X) + Math.Abs(q.Y - eye.Y) < 24 && Math.Abs(q.Z - eye.Z) < 8)) continue;
                 graph.Points.Add(eye);
             }
+        // none in a hazard (the gorge's pit): a bot must never mean to go there
+        var hazards = world.Game.Volumes.Where(v => v.Kind == "hazard").ToList();
+        graph.Points.RemoveAll(p => hazards.Any(h => p.X >= h.Min.X - 16 && p.X <= h.Max.X + 16 && p.Y >= h.Min.Y - 16 &&
+            p.Y <= h.Max.Y + 16 && p.Z - 48 <= h.Max.Z && p.Z + 8 >= h.Min.Z));
         foreach (var _ in graph.Points) graph.Links.Add([]);
 
         for (var i = 0; i < graph.Points.Count; i++)

@@ -61,6 +61,10 @@ public sealed partial class ExpansionMailbox
 
     public byte ReadLocalByte() => HasInbox && inboxCursor < FrameBytes ? inbox[inboxCursor++] : (byte)0xff;
 
+    /// <summary>Where the unit's next read of its inbox is (a compute unit's burst reads its held inbox and puts the
+    /// cursor back on a rollback: ExpansionComputeUnit.Burst).</summary>
+    internal int InboxCursor { get => inboxCursor; set => inboxCursor = value; }
+
     public void WriteLocalByte(byte value)
     {
         if (!collecting) { lastError = 3; return; }

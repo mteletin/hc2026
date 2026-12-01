@@ -242,6 +242,8 @@ G_NAVG     EQU GV+246         ; u16 the point a search looks for
 G_NAVB     EQU GV+248         ; the bot searching may take rocket jumps
 G_START    EQU GV+250         ; u16 the tick the match began on
 G_NEXT     EQU GV+252         ; 1: the main loop loads the next arena
+G_PLANNED  EQU GV+253         ; 1 once a bot has searched for a path this tick (one a tick)
+G_FSE      EQU GV+254         ; u16 fh_solid's brush entry
 NAVMAX     EQU 512            ; the most points a search keeps
 NAVPAR     EQU GV+256         ; NAVMAX x u16: each point's way in (0xFFFF none)
 NAVQ       EQU NAVPAR+2*NAVMAX ; NAVMAX x u16: the search's queue
@@ -906,6 +908,8 @@ fh_tick:
     LD HL,(G_TICK)
     INC HL
     LD (G_TICK),HL
+    XOR A
+    LD (G_PLANNED),A
     LD A,(G_OVER)
     OR A
     JP NZ,fh_tk_over
@@ -1020,6 +1024,7 @@ fh_tk_same:
     INCLUDE "FHBOT.ASM"
     INCLUDE "FHNAV.ASM"
     INCLUDE "FHSOUND.ASM"
+    INCLUDE "FHCROUCH.ASM"
     INCLUDE "FHVIEW.ASM"
 
     E3D_CODE

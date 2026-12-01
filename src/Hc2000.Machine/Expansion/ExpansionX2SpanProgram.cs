@@ -17,6 +17,10 @@ namespace Hc2000.Machine.Expansion;
 /// <item>4 SPAN, 6 bytes: u8 the row in the band, u16 the first pixel, u16 the one after the last (flat or sky).</item>
 /// <item>5 TSPAN, 10 bytes: as SPAN, then u16 the face's own span on the row, its first pixel and the one after its
 /// last (where the exact points start and stop).</item>
+/// <item>6 PICTURE, 12 bytes: a picture's set-up for the picture spans that follow: u8 store page, u16 offset, u8 w, u8
+/// h, u8 colormap level (0-63), u8 flags, s16 left, u16 width (1-16384, 16ths of a pixel).</item>
+/// <item>7 PSPAN, 7 bytes: u8 the row in the band, u8 the picture's texel row (0 to h-1), u16 the window span's first
+/// pixel, u16 the one after its last.</item>
 /// <item>0 END.</item>
 /// </list>
 /// A program that runs past its length, names a record the card does not know, a row past the band, a span
@@ -24,8 +28,10 @@ namespace Hc2000.Machine.Expansion;
 /// </summary>
 public static class X2SpanProgram
 {
-    public const int HeaderBytes = 8, StorePages = 256, PageBytes = 0x4000;
-    public const byte End = 0, Flat = 1, Sky = 2, Face = 3, Span = 4, TexturedSpan = 5;
+    public const int HeaderBytes = 8, StorePages = 256, PageBytes = 0x4000, MaxPictureWidth = 16384;
+    public const byte End = 0, Flat = 1, Sky = 2, Face = 3, Span = 4, TexturedSpan = 5, Picture = 6, PictureSpan = 7;
+
+    private readonly record struct PictureSetup(int Page, int Offset, int W, int H, int Level, byte Flags, short Left, ushort Width);
 
     /// <summary>Runs <paramref name="program"/> into the 320 x 240 <paramref name="frame"/>, the textures, lightmaps and
     /// colormap read from <paramref name="store"/> (the level store, 256 pages). False, and the frame untouched, when
@@ -40,6 +46,7 @@ public static class X2SpanProgram
         var kind = End;
         byte colour = 0; var skyPage = 0;
         var face = new X2SpanKernel.Face();
+        var pic = default(PictureSetup);
         var at = HeaderBytes;
         while (at < length)
         {
@@ -50,6 +57,16 @@ public static class X2SpanProgram
                 case Flat: kind = Flat; colour = program[at + 1]; at += 2; break;
                 case Sky: kind = Sky; skyPage = program[at + 1]; at += 2; break;
                 case Face: kind = Face; face = ReadFace(program.Slice(at + 1, 48), colormap); at += 49; break;
+                case Picture: kind = Picture; pic = ReadPicture(program.Slice(at + 1, 11)); at += 12; break;
+                case PictureSpan:
+                {
+                    var y = row0 + program[at + 1];
+                    int v = program[at + 2];
+                    int x0 = BinaryPrimitives.ReadUInt16LittleEndian(program[(at + 3)..]), x1 = BinaryPrimitives.ReadUInt16LittleEndian(program[(at + 5)..]);
+                    pixels += DrawPictureSpan(frame.Slice(y * X2SpanKernel.Width, X2SpanKernel.Width), store, colormap, in pic, v, x0, x1);
+                    at += 7;
+                    break;
+                }
                 case Span:
                 case TexturedSpan:
                 {
@@ -81,12 +98,13 @@ public static class X2SpanProgram
         if (length < HeaderBytes || length > program.Length || program[7] != 0 || rows == 0 || row0 + rows > X2SpanKernel.Height ||
             program[6] >= storePages) return false;
         var kind = End;
+        var picH = 0;
         var at = HeaderBytes;
         while (at < length)
         {
             var op = program[at];
             if (op == End) return true;
-            int size = op switch { Flat => 2, Sky => 2, Face => 49, Span => 6, TexturedSpan => 10, _ => 0 };
+            int size = op switch { Flat => 2, Sky => 2, Face => 49, Span => 6, TexturedSpan => 10, Picture => 12, PictureSpan => 7, _ => 0 };
             if (size == 0 || at + size > length) return false;
             switch (op)
             {
@@ -99,6 +117,24 @@ public static class X2SpanProgram
                     int offset = BinaryPrimitives.ReadUInt16LittleEndian(f[40..]) & 0x3FFF, w = f[42], h = f[43];
                     if (w > 0 && (h == 0 || offset + w * h > PageBytes)) return false;
                     kind = Face;
+                    break;
+                }
+                case Picture:
+                {
+                    var p = program.Slice(at + 1, 11);
+                    int page = p[0], offset = BinaryPrimitives.ReadUInt16LittleEndian(p[1..]);
+                    int w = p[3], h = p[4], level = p[5], width = BinaryPrimitives.ReadUInt16LittleEndian(p[9..]);
+                    if (page >= storePages || w == 0 || h == 0 || level >= 64 || width == 0 || width > MaxPictureWidth ||
+                        offset + 2 + 2 * h > PageBytes) return false;
+                    picH = h;
+                    kind = Picture;
+                    break;
+                }
+                case PictureSpan:
+                {
+                    if (kind != Picture || program[at + 1] >= rows || program[at + 2] >= picH) return false;
+                    int x0 = BinaryPrimitives.ReadUInt16LittleEndian(program[(at + 3)..]), x1 = BinaryPrimitives.ReadUInt16LittleEndian(program[(at + 5)..]);
+                    if (x0 >= x1 || x1 > X2SpanKernel.Width) return false;
                     break;
                 }
                 default:
@@ -118,6 +154,50 @@ public static class X2SpanProgram
             at += size;
         }
         return at == length;
+    }
+
+    private static PictureSetup ReadPicture(ReadOnlySpan<byte> p) => new(
+        p[0], BinaryPrimitives.ReadUInt16LittleEndian(p[1..]), p[3], p[4], p[5], p[6],
+        BinaryPrimitives.ReadInt16LittleEndian(p[7..]), BinaryPrimitives.ReadUInt16LittleEndian(p[9..]));
+
+    private static int DrawPictureSpan(Span<byte> row, ReadOnlySpan<byte> store, int colormap, in PictureSetup pic, int v, int x0, int x1)
+    {
+        var pageBase = pic.Page * PageBytes;
+        int rowRel = BinaryPrimitives.ReadUInt16LittleEndian(store.Slice(pageBase + pic.Offset + 2 + 2 * v, 2));
+        var rowAt = pic.Offset + rowRel;
+        if ((uint)rowAt >= PageBytes) return 0;
+        int runs = store[pageBase + rowAt];
+        if (rowAt + 1 + 3 * runs > PageBytes) return 0;
+        var cmapBase = colormap * PageBytes + pic.Level * 256;
+        var drawn = 0;
+        var at = pageBase + rowAt + 1;
+        for (var k = 0; k < runs; k++, at += 3)
+        {
+            int u0 = store[at], u1 = store[at + 1], colour = store[at + 2];
+            int lo = Math.Clamp((pic.Left + (int)((long)u0 * pic.Width / pic.W) + 7) >> 4, 0, X2SpanKernel.Width);
+            int hi = Math.Clamp((pic.Left + (int)((long)u1 * pic.Width / pic.W) + 7) >> 4, 0, X2SpanKernel.Width);
+            if (lo >= hi) continue;
+            int a = lo > x0 ? lo : x0, b = hi < x1 ? hi : x1;
+            if (a >= b) continue;
+            if ((pic.Flags & 0x0F) != 0 && (colour >> 4) == 1)
+                colour = ((pic.Flags & 0x0F) << 4) | (colour & 0x0F);
+            var shade = store[cmapBase + colour];
+            if ((pic.Flags & 0x80) == 0)
+            {
+                row.Slice(a, b - a).Fill(shade);
+                drawn += b - a;
+            }
+            else
+            {
+                var want = (pic.Flags >> 5) & 3;
+                for (var x = a + ((want - a) & 3); x < b; x += 4)
+                {
+                    row[x] = shade;
+                    drawn++;
+                }
+            }
+        }
+        return drawn;
     }
 
     private static X2SpanKernel.Face ReadFace(ReadOnlySpan<byte> f, int colormap) => new()

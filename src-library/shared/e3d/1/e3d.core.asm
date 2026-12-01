@@ -87,6 +87,7 @@ E3D_P_MFX       EQU E3D_RAM+0x1A5  ; the mouse's turn and pitch not yet made, in
 E3D_P_MFY       EQU E3D_RAM+0x1A6
 E3D_P_ASYNC     EQU E3D_RAM+0x1AA  ; 1 in e3d_frame_begin (E3D_THINGS 1): the frame returns once its draw round is mailed
 E3D_P_NOWAIT    EQU E3D_RAM+0x1AB  ; 1 while that round is being mailed: e3d_round does not wait for the units
+E3D_P_XPEND     EQU E3D_RAM+0x1AC  ; 1 when e3d_frame_end kicked DrawSpans async for the next e3d_frame_begin to Present
 ; Even bands (step 11, doc spec-bands)
 E3D_P_COSTS     EQU E3D_RAM+0x500  ; 16 x u16: the cost each unit counted for its band last frame (8192 T-states a unit)
 E3D_P_BFIRST    EQU E3D_RAM+0x520  ; 17 bytes: the bands' first rows the next frame's mails carry (the last 240)
@@ -383,6 +384,9 @@ e3d_world_go:
     LD (E3D_WORLDLEN),DE
     RET                   ; CF and A from e3d_check_world
 e3d_world_load:
+    IF E3D_THINGS
+    CALL e3d_xpend_flush
+    ENDIF
     CALL e3d_load
     OR A
     RET
@@ -622,6 +626,7 @@ e3d_load_max:
     XOR A
     LD (E3D_P_FDONE),A
     LD (E3D_P_STARTED),A
+    LD (E3D_P_XPEND),A
     CALL e3d_bands_uniform
     LD A,1
 e3d_load_unit:
@@ -648,15 +653,7 @@ e3d_load_unit:
     CALL e3d_check
     LD A,(E3D_KIND)
     CP 2
-    JR NZ,e3d_load_world
-    LD HL,e3d_job2_image
-    LD (E3D_P_IMGP),HL
-    LD HL,E3D_P_JOB2LEN
-    LD (E3D_P_IMGLEN),HL
-    LD HL,0
-    LD (E3D_P_IMGAT),HL
-    CALL e3d_load_image
-    JR e3d_load_next
+    JR Z,e3d_load_next
 e3d_load_world:
     IF E3D_THINGS == 0
     LD HL,e3d_job_image
@@ -709,6 +706,9 @@ e3d_load_next:
     CP (HL)
     INC A
     JP C,e3d_load_unit
+    LD A,(E3D_KIND)
+    CP 2
+    CALL Z,e3d_load_job2_set
     CALL e3d_out_palette
     ; textures drawn when the world has them, the units run at 28 MHz or more
     ; (MainCpuSpeed 3, 4, 5) and the game did not ask for flat colours
@@ -794,6 +794,59 @@ e3d_load_image:
     LD B,4
     JP e3d_check
 
+e3d_load_job2_set:
+    LD A,(E3D_UNITS)
+    LD B,A
+    LD HL,0
+e3d_lj_mask:
+    SCF
+    RL L
+    RL H
+    DJNZ e3d_lj_mask
+    LD DE,0
+    LD (E3D_P_SMALLP),DE
+    LD (E3D_P_SMALLP+2),HL
+    LD HL,E3D_P_JOB2LEN
+    LD (E3D_P_SMALLP+4),HL
+    LD (E3D_P_SMALLP+6),DE
+    XOR A
+    LD (E3D_P_CUR),A
+    LD A,24
+    LD (E3D_P_CTLOP),A
+    LD DE,8
+    ADD HL,DE
+    LD (E3D_P_CTLLEN),HL
+    CALL e3d_header
+    CALL e3d_ctl_begin
+    LD HL,E3D_P_SMALLP
+    LD DE,8
+    CALL e3d_ctl_stream
+    LD HL,e3d_job2_image
+    LD DE,E3D_P_JOB2LEN
+    CALL e3d_ctl_stream
+    CALL e3d_ctl_finish
+    LD B,24
+    CALL e3d_check
+    LD HL,E3D_P_EPOCHS+4
+    LD A,(E3D_UNITS)
+    LD B,A
+e3d_lj_ep:
+    INC (HL)
+    JR NZ,e3d_lj_epn
+    INC HL
+    INC (HL)
+    JR NZ,e3d_lj_epd
+    INC HL
+    INC (HL)
+    DEC HL
+e3d_lj_epd:
+    DEC HL
+e3d_lj_epn:
+    LD DE,12
+    ADD HL,DE
+    DJNZ e3d_lj_ep
+    RET
+
 ; e3d_eye_height: CAMY = the floor of the eye's cell + the world's eye.
 e3d_eye_height:
     LD A,(E3D_CELL)
@@ -816,6 +869,8 @@ e3d_eye_height:
 
 ; e3d_leave: see e3d.inc.
 e3d_leave:
+    XOR A
+    LD (E3D_P_XPEND),A
     DI
     LD A,(E3D_P_TOOK)
     OR A
@@ -942,24 +997,47 @@ e3d_frame:
     RET
 e3d_frame_go:
     CALL e3d_view_eye     ; the eye the units draw from (E3D_VIEW)
-    IF E3D_THINGS
-    CALL e3d_give_things  ; the frame's things to the share page
-    ENDIF
     ; Shared geometry (HW bit 4, doc spec-sharing): a share round first, its
     ; caches gathered into the store, then the draw round reads them there.
     LD A,(E3D_HW)
     AND 16
     JR Z,e3d_frame_one
+    IF E3D_THINGS
+    LD A,16               ; phase 1a: corners only
+    CALL e3d_round
+    LD HL,e3d_gather_gc
+    CALL e3d_gather_one
+    LD A,1
+    LD (E3D_P_NOWAIT),A
+    LD A,48               ; phase 1b: faces and portals using shared GC
+    CALL e3d_round
+    XOR A
+    LD (E3D_P_NOWAIT),A
+    CALL e3d_gt_build     ; runs concurrently with phase 1b
+    CALL e3d_round_wait
+    CALL e3d_gt_store
+    CALL e3d_gather_rest
+    LD A,32
+    JR e3d_frame_draw
+    ELSE
     LD A,16
     CALL e3d_round
+e3d_fg_gather:
     CALL e3d_gather
     LD A,32
     JR e3d_frame_draw
+    ENDIF
 e3d_frame_one:
+    IF E3D_THINGS
+    CALL e3d_give_things  ; the frame's things to the share page
+    ENDIF
     XOR A
 e3d_frame_draw:
     IF E3D_THINGS
     LD B,A
+    LD A,(E3D_P_ASYNC)
+    OR A
+    CALL Z,e3d_xpend_flush
     LD A,(E3D_P_ASYNC)
     LD (E3D_P_NOWAIT),A   ; e3d_frame_begin's: the draw round mailed, not waited for
     LD A,B
@@ -970,7 +1048,10 @@ e3d_frame_draw:
     LD (E3D_P_NOWAIT),A
     LD A,(E3D_P_ASYNC)
     OR A
-    RET NZ                ; the units draw; e3d_frame_end shows it
+    JR Z,e3d_frame_after
+    CALL e3d_xpend_flush  ; Present the previous frame while the units draw this one
+    OR A
+    RET
     ENDIF
 e3d_frame_after:
     ; even bands (HW bit 5): the next frame's from what this one cost
@@ -1007,7 +1088,20 @@ e3d_frame_end:
     RET
 e3d_fe_go:
     CALL e3d_round_wait
-    JP e3d_frame_after
+    LD HL,(E3D_FRAMES)
+    LD A,H
+    OR L
+    JP Z,e3d_frame_after
+    LD A,(E3D_HW)
+    AND 26
+    CP 26
+    JP NZ,e3d_frame_after
+    CALL e3d_out_kick
+    LD A,(E3D_HW)
+    AND 32
+    CALL NZ,e3d_balance
+    OR A
+    RET
     ENDIF
 
 ; e3d_round: every unit mailed this frame's job with E3D_P_ROUND = A (0 a
@@ -1059,16 +1153,23 @@ e3d_round_mailed:
     ENDIF
     ; Every unit's part done when it has parked.
 e3d_round_wait:
+    DI
     LD A,(E3D_P_UDONE)
     OR A
-    JR NZ,e3d_round_halted
+    JR NZ,e3d_rw_halted
     LD A,(E3D_UNITS)
     LD B,A
     LD A,(E3D_P_MWAIT)
     CP B
-    RET NC
+    JR NC,e3d_rw_done
+    EI
     HALT
     JR e3d_round_wait
+e3d_rw_done:
+    EI
+    RET
+e3d_rw_halted:
+    EI
 e3d_round_halted:
     LD A,0xEE
     LD (E3D_FAILCODE),A
@@ -1076,15 +1177,20 @@ e3d_round_halted:
     LD (E3D_FAILOP),A
     JP e3d_fail
 
-; e3d_gather: the share round's caches into the store's share page, three
-; STORE GATHERs (op 23) to the root: the units' corners, faces and portals,
-; each table shared round-robin as the job's ordinal mod 16 shares it.
+; e3d_gather: the share round's caches into the store's share pages, five
+; STORE GATHERs (op 23) to the root: the units' corners, faces, portals and
+; face setup constants, each table shared round-robin by ordinal mod 16.
 e3d_gather:
     LD HL,e3d_gather_gc
     CALL e3d_gather_one
+e3d_gather_rest:
     LD HL,e3d_gather_fc
     CALL e3d_gather_one
     LD HL,e3d_gather_pc
+    CALL e3d_gather_one
+    LD HL,e3d_gather_fsa
+    CALL e3d_gather_one
+    LD HL,e3d_gather_fsb
 ; e3d_gather_one: STORE GATHER with the 12-byte payload at HL; Busy (a unit not
 ; yet back from its burst) waited out, a HALT a try, up to 256 tries.
 e3d_gather_one:
@@ -1110,14 +1216,18 @@ e3d_go_again:
 e3d_go_done:
     LD B,23
     JP e3d_check
-; the three payloads: unit mask (units 1-16), the table in each unit, its
-; element's bytes, the elements, the share page, the place in it
+; the five payloads: unit mask (units 1-16), the table in each unit, its
+; element's bytes, the elements, the store page, the place in it
 e3d_gather_gc:
     DW 0xFFFF, E4J_GC, 12, 640, E3D_SHARE_PAGE, E4J_SHGC
 e3d_gather_fc:
     DW 0xFFFF, E4J_FC, 6, E4J_NFC, E3D_SHARE_PAGE, E4J_SHFC
 e3d_gather_pc:
     DW 0xFFFF, E4J_PC, 6, E4J_NPC, E3D_SHARE_PAGE, E4J_SHPC
+e3d_gather_fsa:
+    DW 0xFFFF, E4J_FSA, 24, E4J_NFC, E3D_SHARE_PAGE-1, 0
+e3d_gather_fsb:
+    DW 0xFFFF, E4J_FSB, E4J_FSBSZ, E4J_NFC, E3D_SHARE_PAGE-2, 0
 
 ; --- Even bands (step 11, doc spec-bands) ---
 
@@ -1498,12 +1608,12 @@ e3d_bm_id:
     OR B
     LD B,A                ; bit 0 clear the band, bit 1 textures, bit 2 the math port, bit 3 the span engine
     LD A,(E3D_P_ROUND)
-    CP 16
-    JR NZ,e3d_bm_draw
+    BIT 4,A
+    JR Z,e3d_bm_draw
     RES 0,B               ; the share round draws nothing
 e3d_bm_draw:
-    CP 32
-    JR NZ,e3d_bm_flags
+    BIT 5,A
+    JR Z,e3d_bm_flags
     PUSH AF
     LD A,E3D_SHARE_PAGE
     LD (E3D_P_MAILP+23),A ; [23] where the draw round finds the shared caches
@@ -1738,7 +1848,64 @@ e3d_ctl_stream:
     OR E
     RET Z
     LD BC,0x78FD
+    SRL D
+    RR E
+    JR NC,e3d_cs_2
+    LD A,(HL)
+    OUT (C),A
+    INC HL
+e3d_cs_2:
+    SRL D
+    RR E
+    JR NC,e3d_cs_4
+    LD A,(HL)
+    OUT (C),A
+    INC HL
+    LD A,(HL)
+    OUT (C),A
+    INC HL
+e3d_cs_4:
+    SRL D
+    RR E
+    JR NC,e3d_cs_8
+    LD A,(HL)
+    OUT (C),A
+    INC HL
+    LD A,(HL)
+    OUT (C),A
+    INC HL
+    LD A,(HL)
+    OUT (C),A
+    INC HL
+    LD A,(HL)
+    OUT (C),A
+    INC HL
+e3d_cs_8:
+    LD A,D
+    OR E
+    RET Z
 e3d_cs_byte:
+    LD A,(HL)
+    OUT (C),A
+    INC HL
+    LD A,(HL)
+    OUT (C),A
+    INC HL
+    LD A,(HL)
+    OUT (C),A
+    INC HL
+    LD A,(HL)
+    OUT (C),A
+    INC HL
+    LD A,(HL)
+    OUT (C),A
+    INC HL
+    LD A,(HL)
+    OUT (C),A
+    INC HL
+    LD A,(HL)
+    OUT (C),A
+    INC HL
     LD A,(HL)
     OUT (C),A
     INC HL

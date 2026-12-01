@@ -1,4 +1,6 @@
+using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace Hc2000.Z80;
 
@@ -32,26 +34,77 @@ public sealed class PagedMemory
     /// <summary>Forgets what was written: the next write of any address is a first write again.</summary>
     public void Clear()
     {
-        for (var i = 0; i < count; i++) written[log[i] >> 14] = 0;
+        if (count > 512) Array.Clear(written);
+        else
+        {
+            ref var w = ref MemoryMarshal.GetArrayDataReference(written);
+            ref var l = ref MemoryMarshal.GetArrayDataReference(log);
+            for (var i = 0; i < count; i++) Unsafe.Add(ref w, Unsafe.Add(ref l, i) >> 14) = 0;
+        }
         count = 0;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public byte Read(ushort address) => Ram[Bases[address >> 14] + (address & 0x3fff)];
+    public byte Read(ushort address)
+    {
+        var baseOffset = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Bases), address >> 14);
+        return Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Ram), baseOffset + (address & 0x3fff));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public ushort ReadWord(ushort address)
+    {
+        // Fast path when both bytes sit inside the same 16 KiB slot (true for 16383 of 16384 offsets).
+        var intra = address & 0x3fff;
+        if (intra < 0x3fff)
+        {
+            var baseOffset = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Bases), address >> 14);
+            return Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Ram), baseOffset + intra));
+        }
+        return (ushort)(Read(address) | (Read(unchecked((ushort)(address + 1))) << 8));
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Write(ushort address, byte value)
     {
         var slot = address >> 14;
-        if (!Writable[slot]) return;
-        var at = Bases[slot] + (address & 0x3fff);
-        ref var word = ref written[address >> 6];
+        if (!Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Writable), slot)) return;
+        var at = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Bases), slot) + (address & 0x3fff);
+        ref var ramBase = ref MemoryMarshal.GetArrayDataReference(Ram);
+        ref var word = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(written), address >> 6);
         var bit = 1UL << (address & 63);
         if ((word & bit) == 0)
         {
             word |= bit;
-            log[count++] = (address << 8) | Ram[at];
+            Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(log), count++) = (address << 8) | Unsafe.Add(ref ramBase, at);
         }
-        Ram[at] = value;
+        Unsafe.Add(ref ramBase, at) = value;
+    }
+
+    /// <summary>Writes 8 little-endian bytes to 0xFFF8..0xFFFF (the unit math result window), logging first writes
+    /// identically to 8 sequential <see cref="Write"/> calls.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void WriteMathWindow(ulong packedLittleEndian)
+    {
+        if (!Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Writable), 3)) return;
+        ref var word = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(written), 1023);
+        const ulong TopByteBits = 0xFF00_0000_0000_0000UL;
+        var at = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Bases), 3) + 0x3ff8;
+        ref var dst = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Ram), at);
+        if ((word & TopByteBits) != TopByteBits)
+        {
+            ref var l = ref MemoryMarshal.GetArrayDataReference(log);
+            for (var i = 0; i < 8; i++)
+            {
+                var bit = 1UL << (56 + i);
+                if ((word & bit) == 0)
+                {
+                    word |= bit;
+                    Unsafe.Add(ref l, count++) = ((0xfff8 + i) << 8) | Unsafe.Add(ref dst, i);
+                }
+            }
+        }
+        if (!BitConverter.IsLittleEndian) packedLittleEndian = BinaryPrimitives.ReverseEndianness(packedLittleEndian);
+        Unsafe.WriteUnaligned(ref dst, packedLittleEndian);
     }
 }

@@ -4,15 +4,36 @@ public sealed partial class Z80
 {
     private const int Carry = 1, Subtract = 2, Parity = 4, X = 8, Half = 16, Y = 32, Zero = 64, Sign = 128;
 
-    private static byte Sz53(int value) => (byte)((value & (Sign | X | Y)) | ((byte)value == 0 ? Zero : 0));
-    private static byte Sz53P(int value)
+    private static readonly byte[] Sz53Table = BuildSz53Table();
+    private static readonly byte[] Sz53PTable = BuildSz53PTable();
+
+    private static byte[] BuildSz53Table()
     {
-        var v = (byte)value;
-        var p = v ^ (v >> 4);
-        p ^= p >> 2;
-        p ^= p >> 1;
-        return (byte)(Sz53(v) | ((p & 1) == 0 ? Parity : 0));
+        var t = new byte[256];
+        for (var i = 0; i < 256; i++) t[i] = (byte)((i & (Sign | X | Y)) | (i == 0 ? Zero : 0));
+        return t;
     }
+
+    private static byte[] BuildSz53PTable()
+    {
+        var t = new byte[256];
+        for (var i = 0; i < 256; i++)
+        {
+            var p = i ^ (i >> 4);
+            p ^= p >> 2;
+            p ^= p >> 1;
+            t[i] = (byte)((i & (Sign | X | Y)) | (i == 0 ? Zero : 0) | ((p & 1) == 0 ? Parity : 0));
+        }
+        return t;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private static byte Sz53(int value) =>
+        System.Runtime.CompilerServices.Unsafe.Add(ref System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference(Sz53Table), (byte)value);
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private static byte Sz53P(int value) =>
+        System.Runtime.CompilerServices.Unsafe.Add(ref System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference(Sz53PTable), (byte)value);
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     private void Flags(int flags) { R.F = (byte)flags; R.Q = (byte)flags; }
 
@@ -49,6 +70,7 @@ public sealed partial class Z80
         }
     }
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     private byte IncDec(byte value, bool decrement)
     {
         var result = (byte)(decrement ? value - 1 : value + 1);
@@ -57,6 +79,7 @@ public sealed partial class Z80
         return result;
     }
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     private byte Rotate(int operation, byte value)
     {
         var c = R.F & Carry;

@@ -22,7 +22,7 @@ public enum HddSelectedCaptureError
 
 /// <summary>Opt-in virtual guest ABI v1/v2 (not the faithful 8272 or an upgraded BIOS).
 /// One emulation-thread owner; caller drains device time before each bus operation.</summary>
-public sealed partial class BlockDiskPort : IPortDevice
+public sealed partial class BlockDiskPort : IPortDevice, ISteadyReadDevice, ISteadyWriteDevice
 {
     private readonly int owner = Environment.CurrentManagedThreadId;
     private readonly HcMemory memory;
@@ -217,6 +217,12 @@ public sealed partial class BlockDiskPort : IPortDevice
             new(0x89, mask, this, PortAccess.ReadWrite)
         ];
     }
+
+    /// <summary>Pointer and status reads (0x81, 0x83, 0x89) use no time and depend only on main writes and host operations.</summary>
+    public bool ReadIsSteady(ushort port) => (HddEnabled ? port : port & 0xff) is 0x81 or 0x83 or 0x89;
+
+    /// <summary>Descriptor pointer writes (0x81, 0x83) latch only the 16-bit pointer; doorbell 0x89 stays on the frontier.</summary>
+    public bool WriteIsSteady(ushort port) => (HddEnabled ? port : port & 0xff) is 0x81 or 0x83;
 
     public byte Read(ushort port, long masterTick)
     {

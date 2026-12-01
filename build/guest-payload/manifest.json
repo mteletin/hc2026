@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "guestSourceCommit": "2a374bd215ad5e9d60df0f9668cc850d5d7f2b0b",
-  "privateSourceSha256": "f5bcb4a07550178bf2b7538bd983a0c78c866c5918689b7d2513555b6e407b02",
+  "guestSourceCommit": "6c734fff79145a265e4bb2298b89ee92c14f9189",
+  "privateSourceSha256": "86b8f7bec34d791a8049a644363395e4d0e371bf78293d286c5142e40c967924",
   "groups": {
     "utilities": [
       {
@@ -162,7 +162,7 @@
       {
         "path": "utilities-manifest.json",
         "bytes": 20989,
-        "sha256": "e429c07c51e521ff6c2317f7dafae9b95a38fa13d42d6920391e2f07b6cc7d78"
+        "sha256": "114d8db1fa05c1fefa630a60cbd3e62947093f3583217ecd9f78c3729fbe06cd"
       }
     ],
     "cpnet": [
@@ -181,7 +181,7 @@
       {
         "path": "workstation-manifest.json",
         "bytes": 926,
-        "sha256": "e2fa40d2bd970d774d627b35513df5399575cfa18a8e8c37028e54bec38f661a"
+        "sha256": "b2e45383abd401aeb3c293969709f2362aa5f5202a831aa7db8ab9d506659329"
       }
     ]
   }

@@ -122,7 +122,7 @@ public sealed partial class ExpansionComputeUnit
     internal void Reset(long tick, ExpansionMemoryLease? replacement = null)
     {
         if (replacement is not null) memory = replacement;
-        openBurst = null;
+        CloseBurst();
         core.Reset(); Mailbox.Clear(); requestedMailboxEffect = ExpansionMailboxEffect.None; ResetMath(); ResetWindows(); ResetCycles();
         ExecutionEpoch = checked(ExecutionEpoch + 1);
         Lifecycle = savedLifecycle = ExpansionLifecycle.ResetStopped;

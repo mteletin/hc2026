@@ -357,6 +357,10 @@ e3d_check_level:
     JR Z,e3d_cl_bad
     LD A,1
     LD (E3D_P_TEXN),A     ; a level always has its textures
+    IF E3D_THINGS
+    XOR A
+    LD (E3D_P_THCCNT),A
+    ENDIF
     OR A
     RET
 e3d_cl_bad:
@@ -1255,17 +1259,33 @@ E3D_P_THK    EQU E3D_RAM+0x76D   ; the point being placed (0 its centre, 1-8 its
 E3D_P_THSZ   EQU E3D_RAM+0x76E   ; u16 the level's pictures' sizes
 E3D_P_THSV   EQU E3D_RAM+0x770   ; u32 E3D_STOREAT, kept
 E3D_P_THBX   EQU E3D_RAM+0x774   ; u16 the cell box being tried
+E3D_P_THCWLD EQU E3D_RAM+0x776   ; u16 WORLDP of last frame's THBUF
+E3D_P_THCCNT EQU E3D_RAM+0x778   ; valid cached entries in THBUF
 E3D_THMAX    EQU 24              ; the things the units draw at most
 
 ; e3d_give_things: the game's things (E3D_THINGP, E3D_THINGN) as the units read
 ; them, to the share page (store page 255, 0x3A00): each one whose picture
 ; the level has, with its colormap level and its cells (e3d.inc).
 e3d_give_things:
+    CALL e3d_gt_build
+    JP e3d_gt_store
+
+e3d_gt_build:
     XOR A
     LD (E3D_P_THBUF),A
     LD A,(E3D_KIND)
     CP 2
     RET NZ
+    LD HL,(E3D_WORLDP)
+    LD DE,(E3D_P_THCWLD)
+    OR A
+    SBC HL,DE
+    JR Z,e3d_th_samew
+    LD HL,(E3D_WORLDP)
+    LD (E3D_P_THCWLD),HL
+    XOR A
+    LD (E3D_P_THCCNT),A
+e3d_th_samew:
     LD IX,(E3D_WORLDP)
     LD L,(IX+32)
     LD H,(IX+33)
@@ -1306,7 +1326,34 @@ e3d_th_one:
     LD A,(HL)
     SRL A
     LD (E3D_P_THH),A      ; h / 2
-    ; x, y, z and the picture as the game gave them, then its level, its flags, no cells yet
+    ; x, y, z and the picture as the game gave them, then its level, its flags;
+    ; reuse THOUT[9..13] when the slot's x, y, z, picture match last frame's
+    LD A,(E3D_P_THCCNT)
+    LD B,A
+    LD A,(E3D_P_THBUF)
+    CP B
+    JR NC,e3d_th_miss
+    PUSH IX
+    POP HL
+    LD DE,(E3D_P_THOUT)
+    LD B,7
+e3d_th_cmp:
+    LD A,(DE)
+    CP (HL)
+    JR NZ,e3d_th_miss
+    INC HL
+    INC DE
+    DJNZ e3d_th_cmp
+    PUSH DE
+    CALL e3d_th_level
+    POP DE
+    LD (DE),A
+    INC DE
+    LD IX,(E3D_P_THIN)
+    LD A,(IX+8)
+    LD (DE),A
+    JR e3d_th_kept
+e3d_th_miss:
     PUSH IX
     POP HL
     LD DE,(E3D_P_THOUT)
@@ -1328,6 +1375,7 @@ e3d_th_zero:
     INC DE
     DJNZ e3d_th_zero
     CALL e3d_th_cells
+e3d_th_kept:
     LD HL,(E3D_P_THOUT)
     LD DE,14
     ADD HL,DE
@@ -1341,8 +1389,10 @@ e3d_th_skip:
     LD (E3D_P_THIN),HL
     LD HL,E3D_P_THI
     DEC (HL)
-    JR NZ,e3d_th_one
+    JP NZ,e3d_th_one
 e3d_th_write:
+    LD A,(E3D_P_THBUF)
+    LD (E3D_P_THCCNT),A
     ; the weapon in view after the 24 things: picture, x, y, scale, level (its light >> 2), 0
     LD HL,E3D_WEAPON
     LD DE,E3D_P_THBUF+337
@@ -1355,6 +1405,12 @@ e3d_th_write:
     INC DE
     XOR A
     LD (DE),A
+    RET
+
+e3d_gt_store:
+    LD A,(E3D_KIND)
+    CP 2
+    RET NZ
     ; to the share page at 0x3A00 (store address 0x3FFA00), E3D_STOREAT kept
     LD HL,(E3D_STOREAT)
     LD (E3D_P_THSV),HL
@@ -1527,6 +1583,20 @@ e3d_th_axis:
 ; at most four, each once.
 e3d_th_cells:
     XOR A
+    LD (E3D_P_THK),A
+    CALL e3d_th_point
+    CALL e3d_th_find
+    CP 0xFF
+    JR Z,e3d_tc_corners
+    LD IX,(E3D_P_THOUT)
+    LD (IX+9),1
+    LD (IX+10),A
+    ; When every corner of the thing's box lies > 1 unit strictly inside every
+    ; plane of its centre's cell C0, no other cell can hold any corner.
+    CALL e3d_tc_inside
+    RET C
+e3d_tc_corners:
+    LD A,1
 e3d_tc_point:
     LD (E3D_P_THK),A
     CALL e3d_th_point
@@ -1569,6 +1639,84 @@ e3d_tc_next:
     INC A
     CP 9
     JR C,e3d_tc_point
+    RET
+
+; e3d_tc_inside: CF = 1 when the centre (QX, QY, QZ) in cell A has
+; floor(MDOT / 16384) + (2 THW + THH + 2) < 0 on every plane of cell A.
+e3d_tc_inside:
+    CALL e3d_cell_entry
+    CALL e3d_planes
+    RET Z
+    LD A,(E3D_P_THW)
+    LD L,A
+    LD H,0
+    ADD HL,HL
+    LD A,(E3D_P_THH)
+    LD E,A
+    LD D,0
+    ADD HL,DE
+    INC HL
+    INC HL
+    LD (E3D_P_THBX),HL    ; R = 2 THW + THH + 2
+e3d_ti_plane:
+    CALL e3d_plane_side
+    LD A,(E3D_P_MDOT+3)
+    RLA
+    JR NC,e3d_ti_no       ; MDOT >= 0
+    LD HL,(E3D_P_MDOT)
+    LD DE,(E3D_P_MDOT+2)
+    ADD HL,HL
+    RL E
+    RL D
+    ADD HL,HL
+    RL E
+    RL D                  ; DE = floor(MDOT / 16384) < 0
+    LD IX,(E3D_P_MPLN)
+    LD A,(IX+0)
+    OR (IX+1)
+    LD B,A                ; B != 0 when nx != 0
+    LD A,(IX+4)
+    OR (IX+5)             ; A != 0 when nz != 0
+    LD C,A
+    OR B
+    JR NZ,e3d_ti_nh
+    LD A,(E3D_P_THH)      ; horizontal (nx = nz = 0): R = THH + 2
+    JR e3d_ti_r1
+e3d_ti_nh:
+    LD A,(IX+2)
+    OR (IX+3)
+    JR NZ,e3d_ti_full
+    LD A,B
+    OR A
+    JR Z,e3d_ti_ax
+    LD A,C
+    OR A
+    JR NZ,e3d_ti_full
+e3d_ti_ax:
+    LD A,(E3D_P_THW)      ; axial wall (ny = 0, one of nx/nz = 0): R = THW + 2
+e3d_ti_r1:
+    LD L,A
+    LD H,0
+    INC HL
+    INC HL
+    JR e3d_ti_chk
+e3d_ti_full:
+    LD HL,(E3D_P_THBX)
+e3d_ti_chk:
+    ADD HL,DE
+    BIT 7,H
+    JR Z,e3d_ti_no        ; >= 0: within R units of this plane
+    LD HL,(E3D_P_MPLN)
+    LD DE,8
+    ADD HL,DE
+    LD (E3D_P_MPLN),HL
+    LD HL,E3D_P_MCNT
+    DEC (HL)
+    JR NZ,e3d_ti_plane
+    SCF
+    RET
+e3d_ti_no:
+    OR A
     RET
 
 ; e3d_th_point: (QX, QY, QZ) = point THK of the thing at THIN: its centre,
@@ -1631,71 +1779,103 @@ e3d_th_find:
     LD H,(IX+35)
     LD DE,(E3D_WORLDP)
     ADD HL,DE
-    LD (E3D_P_THBX),HL
     LD B,(IX+8)
     LD C,0
+    LD DE,(E3D_P_QX)
 e3d_tf_cell:
-    PUSH BC
-    LD HL,(E3D_P_THBX)
-    CALL e3d_th_inbox
-    JR NC,e3d_tf_next
-    POP BC
+    LD A,E
+    SUB (HL)
+    INC HL
+    LD A,D
+    SBC A,(HL)
+    JP M,e3d_tf_sx11
+    INC HL
+    LD A,(HL)
+    SUB E
+    INC HL
+    LD A,(HL)
+    SBC A,D
+    JP M,e3d_tf_sx9
+    INC HL
+    LD DE,(E3D_P_QY)
+    LD A,E
+    SUB (HL)
+    INC HL
+    LD A,D
+    SBC A,(HL)
+    JP M,e3d_tf_sy7
+    INC HL
+    LD A,(HL)
+    SUB E
+    INC HL
+    LD A,(HL)
+    SBC A,D
+    JP M,e3d_tf_sy5
+    INC HL
+    LD DE,(E3D_P_QZ)
+    LD A,E
+    SUB (HL)
+    INC HL
+    LD A,D
+    SBC A,(HL)
+    JP M,e3d_tf_sz3
+    INC HL
+    LD A,(HL)
+    SUB E
+    INC HL
+    LD A,(HL)
+    SBC A,D
+    JP M,e3d_tf_sz1
+    INC HL
+    PUSH HL
     PUSH BC
     LD A,C
     CALL e3d_cell_entry
     CALL e3d_in_hull0
-    JR NC,e3d_tf_next
     POP BC
-    LD A,C
-    RET
-e3d_tf_next:
-    LD HL,(E3D_P_THBX)
-    LD DE,12
-    ADD HL,DE
-    LD (E3D_P_THBX),HL
-    POP BC
+    POP HL
+    JR C,e3d_tf_found
+    LD DE,(E3D_P_QX)
     INC C
     DJNZ e3d_tf_cell
     LD A,0xFF
     RET
-
-; e3d_th_inbox: CF = 1 when (QX, QY, QZ) is within the box at HL (x0, x1, y0,
-; y1, z0, z1), its ends included.
-e3d_th_inbox:
-    LD DE,(E3D_P_QX)
-    CALL e3d_tb_axis
-    RET NC
-    LD DE,(E3D_P_QY)
-    CALL e3d_tb_axis
-    RET NC
-    LD DE,(E3D_P_QZ)
-; e3d_tb_axis: CF = 1 when lo <= DE <= hi, the pair at HL; HL past it.
-e3d_tb_axis:
-    LD C,(HL)
-    INC HL
-    LD B,(HL)
-    INC HL
-    PUSH HL
-    LD H,D
-    LD L,E
-    OR A
-    SBC HL,BC             ; q - lo
-    POP HL
-    JP M,e3d_tb_out
-    LD C,(HL)
-    INC HL
-    LD B,(HL)
-    INC HL
-    PUSH HL
-    LD H,B
-    LD L,C
-    OR A
-    SBC HL,DE             ; hi - q
-    POP HL
-    JP M,e3d_tb_out
-    SCF
+e3d_tf_found:
+    LD A,C
     RET
-e3d_tb_out:
-    OR A
+e3d_tf_sx11:
+    LD A,11
+    JR e3d_tf_addx
+e3d_tf_sx9:
+    LD A,9
+e3d_tf_addx:
+    ADD A,L
+    LD L,A
+    JR NC,e3d_tf_nextx
+    INC H
+e3d_tf_nextx:
+    INC C
+    DEC B
+    JP NZ,e3d_tf_cell
+    LD A,0xFF
+    RET
+e3d_tf_sy7:
+    LD DE,7
+    JR e3d_tf_add
+e3d_tf_sy5:
+    LD DE,5
+    JR e3d_tf_add
+e3d_tf_sz3:
+    LD DE,3
+    JR e3d_tf_add
+e3d_tf_sz1:
+    LD DE,1
+e3d_tf_add:
+    ADD HL,DE
+    LD DE,(E3D_P_QX)
+    INC C
+    DEC B
+    JP NZ,e3d_tf_cell
+    LD A,0xFF
     RET
     ENDIF

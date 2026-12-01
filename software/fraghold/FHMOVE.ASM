@@ -11,7 +11,8 @@
 ;              280 units a second running, 140 crouched, jump 270 up,
 ;              gravity 800), its position keeps the fractions. The box is
 ;              the engine's (32 across, 56 high, the eye 48 above the feet);
-;              crouching lowers the eye and slows, the box stays.
+;              crouching lowers the eye 20 and slows; its box is
+;              36 high then (FHCROUCH).
 ; Provenance:  house code (hc2000-emu), hc2000-3d-game.
 ; ===========================================================================
 
@@ -295,11 +296,19 @@ pt_look:
 pt_lk_ok:
     LD (IY+PL_PIT),A
     CALL wp_choose        ; the weapon it asks for
+    ; crouched while the key is held; up again only where the whole box fits
     LD A,(IY+PL_IN+IN_B)
     AND 1 << B_CROUCH
-    LD (IY+PL_CROUCH),0
-    JR Z,pt_wish
+    JR Z,pt_stand
     LD (IY+PL_CROUCH),1
+    JR pt_wish
+pt_stand:
+    LD A,(IY+PL_CROUCH)
+    OR A
+    JR Z,pt_wish
+    CALL fh_can_stand
+    JR NC,pt_wish         ; no room: it stays down
+    LD (IY+PL_CROUCH),0
 pt_wish:
     CALL pl_wish          ; G_EX, G_EZ: the speed it wants
     LD A,(IY+PL_GND)
@@ -532,7 +541,14 @@ pl_physics:
     LD (G_T+28),HL
     LD HL,(E3D_CAMZ)
     LD (G_T+30),HL
+    LD A,(IY+PL_CROUCH)
+    OR A
+    JR Z,pp_upright
+    CALL fh_move_c        ; crouched: its own box (FHCROUCH)
+    JR pp_moved
+pp_upright:
     CALL e3d_move2
+pp_moved:
     ; stopped short on an axis: no speed along it
     LD HL,(E3D_CAMX)
     LD DE,(G_T+28)
@@ -813,8 +829,27 @@ fs_brush:
     LD D,(HL)
     INC HL
     PUSH HL
-    PUSH DE
+    ; its table entry first: only a detail brush can hold a point in a cell
+    ; (flags bit 1, a game level's)
     EX DE,HL
+    PUSH HL               ; its number
+    ADD HL,HL
+    ADD HL,HL
+    LD IX,(E3D_WORLDP)
+    LD E,(IX+22)
+    LD D,(IX+23)
+    ADD HL,DE
+    LD DE,(E3D_WORLDP)
+    ADD HL,DE             ; its table entry
+    LD (G_FSE),HL
+    INC HL
+    INC HL
+    INC HL
+    LD A,(HL)
+    POP HL
+    BIT 1,A
+    JR Z,fs_skip
+    PUSH AF
     ADD HL,HL
     ADD HL,HL
     LD D,H
@@ -830,24 +865,11 @@ fs_brush:
     PUSH HL
     POP IX                ; its widened box
     CALL fs_inbox
-    POP HL                ; its number
+    POP BC                ; its flags (B)
     JR NC,fs_skip
-    ADD HL,HL
-    ADD HL,HL
-    LD IX,(E3D_WORLDP)
-    LD E,(IX+22)
-    LD D,(IX+23)
-    ADD HL,DE
-    LD DE,(E3D_WORLDP)
-    ADD HL,DE             ; its table entry
-    INC HL
-    INC HL
-    INC HL
-    BIT 0,(HL)
-    DEC HL
-    DEC HL
-    DEC HL
+    BIT 0,B
     JR NZ,fs_hit          ; axis-aligned: its box is it
+    LD HL,(G_FSE)
     CALL e3d_in_hull0
     JR C,fs_hit
 fs_skip:

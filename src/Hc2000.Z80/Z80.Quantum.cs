@@ -37,5 +37,12 @@ public sealed partial class Z80
         Halted = checkpoint.Halted;
         eiDelay = checkpoint.EiDelay;
         lastLdAiOrR = checkpoint.LdAirPending;
+        frontierActive = frontierPrepared = frontierRetired = frontierOpcodePresent = false;
+        frontierImmediate = frontierRefresh = false;
+        frontierStage = FrontierStage.None;
+        frontierFamily = PrefixFamily.Base;
+        frontierOpcode = 0;
+        frontierEffect = default;
+        if (frontierTemps is not null) Array.Clear(frontierTemps);
     }
 }

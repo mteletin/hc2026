@@ -5,7 +5,7 @@ using Hc2000.Machine.Io;
 namespace Hc2000.Machine.Expansion;
 
 /// <summary>Single owner-side request/response admission. Guest selection is never authority.</summary>
-public sealed partial class ExpansionController : IOriginPortDevice, IPortOriginPolicy
+public sealed partial class ExpansionController : IOriginPortDevice, IPortOriginPolicy, ISteadyReadDevice, ISteadyWriteDevice
 {
     public const int HeaderBytes = 40, MaxRequestPayload = 65544, MaxObservePayload = 69636;
     private readonly int owner = Environment.CurrentManagedThreadId;
@@ -131,6 +131,17 @@ public sealed partial class ExpansionController : IOriginPortDevice, IPortOrigin
             card is { } owned && owned.Authority == ExpansionPortAuthority.Exclusive &&
             deviceOwners[owned.Card.Descriptor.Id] == origin.UnitId;
     }
+    /// <summary>The unit select and the request bytes are steady (<see cref="ISteadyWriteDevice"/>): they go to the root's
+    /// own latches and staging, which only the main reads, and use no time; the request counts at its submit (a control
+    /// write, not steady). A unit's own ports never reach the main's quanta.</summary>
+    public bool WriteIsSteady(ushort port) => port is 0x7bfd or 0x7afd or 0x78fd;
+
+    /// <summary>The response bytes and the request status are steady (<see cref="ISteadyReadDevice"/>): the response
+    /// changes only at the main's submit and at a unit's acknowledged frontier (a scheduled effect), its cursor is the
+    /// main's alone, and neither uses the time. A program reads each response byte by byte. The row's register (7F9D)
+    /// drains a queue that drives the interrupt line, so it is not.</summary>
+    public bool ReadIsSteady(ushort port) => port is 0x78fd or 0x77fd;
+
     // Never infer an origin from a direct host call.
     public byte Read(ushort port, long masterTick) => 0xff;
     public void Write(ushort port, byte value, long masterTick) { }
@@ -215,8 +226,8 @@ public sealed partial class ExpansionController : IOriginPortDevice, IPortOrigin
         if (!allZero && (U64(16) != (latched == 0 ? 1ul : grant.ResourceEpoch) ||
             U64(24) != (unit?.ExecutionEpoch ?? 1) || U64(32) != (latched == 0 ? 1ul : grant.MapEpoch)))
         { Emit(ExpansionResult.StaleEpoch); return; }
-        if (latched == 0 && op is not (1 or 14 or 16 or 20 or 21 or 22 or 23)) { Emit(ExpansionResult.DeniedOrigin); return; }
-        if (latched != 0 && op is 20 or 21 or 22 or 23) { Emit(ExpansionResult.DeniedOrigin); return; }
+        if (latched == 0 && op is not (1 or 14 or 16 or 20 or 21 or 22 or 23 or 24)) { Emit(ExpansionResult.DeniedOrigin); return; }
+        if (latched != 0 && op is 20 or 21 or 22 or 23 or 24) { Emit(ExpansionResult.DeniedOrigin); return; }
         var data = staging.AsSpan(HeaderBytes, stagingCount - HeaderBytes);
         if (!ValidPayload(op, data)) { Emit(ExpansionResult.InvalidFrame); return; }
         // A unit running a burst may be ahead of this request: every operation that reads or changes its execution
@@ -229,6 +240,7 @@ public sealed partial class ExpansionController : IOriginPortDevice, IPortOrigin
         if (op == 20) { MailSet(data, tick); return; }
         if (op is 21 or 22) { StoreOp(op, data, tick); return; }
         if (op == 23) { StoreGather(data, tick); return; }
+        if (op == 24) { ReplaceImageSet(data, tick); return; }
         if (op == 15) { Handoff(data); return; }
         if (unit is null) throw new InvalidOperationException("Missing admitted compute.");
         if (tick < (op is 11 or 13 ? unit.OrderedLastMasterTick : unit.LastMasterTick)) { Emit(ExpansionResult.InvalidState); return; }
@@ -541,10 +553,44 @@ public sealed partial class ExpansionController : IOriginPortDevice, IPortOrigin
         Emit(ExpansionResult.Accepted);
     }
 
+    private void ReplaceImageSet(ReadOnlySpan<byte> data, long tick)
+    {
+        var offset = BinaryPrimitives.ReadUInt16LittleEndian(data);
+        int mask = BinaryPrimitives.ReadUInt16LittleEndian(data[2..]);
+        var computeUnits = Math.Min(units.Length, ExpansionArena.ComputeCount);
+        for (ushort id = 1; id <= 16; id++)
+        {
+            if ((mask & (1 << (id - 1))) == 0) continue;
+            if (id > computeUnits) { Emit(ExpansionResult.NotFound); return; }
+            UnitTouched?.Invoke(id);
+            BeforeUnitOperation?.Invoke(id);
+            var u = units[id - 1];
+            if (tick < u.LastMasterTick || !u.MutableImage) { Emit(ExpansionResult.InvalidState); return; }
+            if (u.ExecutionEpoch == ulong.MaxValue) { Emit(ExpansionResult.ResourceLimit); return; }
+        }
+        var image = data[8..];
+        for (ushort id = 1; id <= 16; id++)
+        {
+            if ((mask & (1 << (id - 1))) == 0) continue;
+            arena.RevokeExchange(id);
+            units[id - 1].ReplaceImage(offset, image);
+        }
+        Emit(ExpansionResult.Accepted);
+    }
+
     private static bool ValidPayload(byte op, ReadOnlySpan<byte> data)
     {
         switch (op)
         {
+            case 24:
+            {
+                if (data.Length < 8) return false;
+                var rOffset = BinaryPrimitives.ReadUInt16LittleEndian(data);
+                var rMask = BinaryPrimitives.ReadUInt16LittleEndian(data[2..]);
+                var rCount = BinaryPrimitives.ReadUInt32LittleEndian(data[4..]);
+                return rMask != 0 && rCount is > 0 and <= 65536 && rCount <= 65536u - rOffset &&
+                    (rOffset + rCount <= 0xc000 || rOffset >= 0xf000) && data.Length == 8 + (int)rCount;
+            }
             case 21: case 22:
             {
                 // STORE WRITE / STORE READ: u16 page, u16 offset (< 0x4000), u32 count (1..65536), the range inside the

@@ -285,11 +285,25 @@ E4J_SHGC   EQU 0x0000     ; the share page (doc spec-sharing): the corners, 12 b
 E4J_SHFC   EQU 0x1E00     ; the faces, 6 bytes each, 560
 E4J_SHPC   EQU 0x2C00     ; the portals, 6 bytes each, 256
 E4J_SHCOST EQU 0x3800     ; the share page: what each band cost, 4 bytes each (step 11)
+E4J_FSA    EQU 0xC000     ; the share round: per face, NCX..DC (8) and AUX..AVZ (16), gathered to SharePage-1
+E4J_FSB    EQU 0x8000     ; the share round: per face, SHIFT+CZ (6, things) and KU+KV (8), gathered to SharePage-2
+    IF E3D_THINGS
+E4J_FSBSZ  EQU 14
+    ELSE
+E4J_FSBSZ  EQU 8
+    ENDIF
 E4J_SHCELL EQU E4J_V+436  ; the share round: the cell being gone through
 E4J_SHPORT EQU E4J_V+437  ; and its portals
 E4J_CNTF   EQU E4J_V+438  ; u16 the faces the band went through (its cost, doc spec-bands)
 E4J_COSTS  EQU E4J_V+440  ; at 4 x its ordinal: u32 the T-states it ran (the cycle counter), else u16 the faces it
                           ; went through and u16 its span program's bytes (64)
+E4J_PREC   EQU E4J_V+504  ; u16 this cell's first portal record (in slot 1)
+    IF E3D_THINGS
+E4J_YBM    EQU E4J_V+506  ; s16 16 RF + 8 (edge bottom y at or below it crosses no band row)
+E4J_YTM    EQU E4J_V+508  ; s16 16 RE - 7 (edge top y at or above it crosses no band row)
+E4J_GCOK   EQU E4J_V+510  ; 1 when phase 1b already loaded GC into this unit's RAM
+E4J_QOUT   EQU E4J_V+511  ; e4j_clip: next point's outside flag
+    ENDIF
 
 e3d_job2_image:
     PHASE 0x0000
@@ -377,6 +391,7 @@ e4j_r0_kept:
     LD (E4J_CNTF),HL      ; the band's cost, counted as it goes
     LD HL,E4J_SPANS+8
     LD (E4J_SPP),HL       ; a span program starts after its header
+    IF E3D_THINGS == 0
     LD A,(E4J_FLAGS)
     AND 4
     LD (E4J_MATHON),A
@@ -392,6 +407,7 @@ e4j_run_port:
     LD (e4j_muls+1),HL
     LD (e4j_mulu+1),DE
     LD (e4j_divs+1),BC
+    ENDIF
     LD A,(E4J_RX+19)
     LD (E4J_YAW),A
     LD A,(E4J_RX+20)
@@ -423,57 +439,122 @@ e4j_run_port:
     LD A,(E4J_W1+2)
     LD (E4J_NCELLS),A
     CALL e4j_slot2_own    ; slot 2: the walk's pool
+    IF E3D_THINGS == 0
     LD A,(E4J_FLAGS)
-    AND 1
-    CALL NZ,e4j_clear_band
+    AND 9                 ; clear only when writing pixels (not a span program)
+    DEC A
+    CALL Z,e4j_clear_band
+    ENDIF
     CALL e4j_camera
     IF E3D_THINGS
-    CALL e4j_th_load      ; the frame's things
+    LD A,(E4J_FLAGS)
+    AND 16
+    CALL Z,e4j_th_load    ; the frame's things (draw rounds only)
     ENDIF
     ; the draw round with the shared caches: the three from the share page
+    IF E3D_THINGS
+    LD A,(E4J_FLAGS)
+    AND 48
+    CP 32
+    JR NZ,e4j_not_drawsh
+    CALL e4j_load_caches
+    JP e4j_caches_ready
+e4j_not_drawsh:
+    CP 48
+    JR NZ,e4j_caches_clear
+    CALL e4j_load_gc      ; phase 1b: shared corners already gathered; clear this unit's PC & FC only
+    LD A,1
+    LD (E4J_GCOK),A
+    LD A,(E4J_RX+16)
+    LD L,A
+    LD H,0
+    LD E,L
+    LD D,H
+    ADD HL,HL
+    ADD HL,DE
+    ADD HL,HL             ; 6 * ordinal
+    PUSH HL
+    LD DE,E4J_PC
+    ADD HL,DE
+    LD BC,E4J_NPC/16
+    LD DE,6*16
+    CALL e4j_clear_stride
+    POP HL
+    LD DE,E4J_FC
+    ADD HL,DE
+    LD BC,E4J_NFC/16
+    LD DE,6*16
+    CALL e4j_clear_stride
+    JP e4j_share
+e4j_caches_clear:
+    XOR A
+    LD (E4J_GCOK),A
+    LD A,(E4J_FLAGS)
+    AND 16
+    JR Z,e4j_cc_all
+    ; phase 1a: clear only this unit's corners (ordinal mod 16)
+    LD A,(E4J_RX+16)
+    LD L,A
+    LD H,0
+    LD E,L
+    LD D,H
+    ADD HL,HL
+    ADD HL,DE
+    ADD HL,HL
+    ADD HL,HL             ; 12 * ordinal
+    LD DE,E4J_GC+E4J_GC_SEEN
+    ADD HL,DE
+    LD BC,640/16
+    LD DE,12*16
+    CALL e4j_clear_stride
+    JP e4j_share
+e4j_cc_all:
+    ; single-round: no corner, portal or face seen yet
+    LD HL,E4J_GC+E4J_GC_SEEN
+    LD BC,(E4J_NGC)
+    LD DE,12
+    CALL e4j_clear_stride
+    LD HL,E4J_PC
+    LD BC,E4J_NPC
+    LD DE,6
+    CALL e4j_clear_stride
+    LD HL,E4J_FC
+    LD BC,E4J_NFC
+    CALL e4j_clear_stride
+    JR e4j_caches_ready
+    ELSE
     LD A,(E4J_FLAGS)
     AND 32
     JR Z,e4j_caches_clear
     CALL e4j_load_caches
-    JR e4j_caches_ready
+    JP e4j_caches_ready
 e4j_caches_clear:
     ; no corner seen yet this frame
     LD HL,E4J_GC+E4J_GC_SEEN
     LD BC,(E4J_NGC)
     LD DE,12
-e4j_clear_seen:
-    LD A,B
-    OR C
-    JR Z,e4j_seen_clear
-    LD (HL),0
-    ADD HL,DE
-    DEC BC
-    JR e4j_clear_seen
-e4j_seen_clear:
+    CALL e4j_clear_stride
     LD HL,E4J_PC
     LD BC,E4J_NPC
     LD DE,6
-e4j_clear_portals:
-    LD (HL),0
-    ADD HL,DE
-    DEC BC
-    LD A,B
-    OR C
-    JR NZ,e4j_clear_portals
+    CALL e4j_clear_stride
     LD HL,E4J_FC
     LD BC,E4J_NFC
-    LD DE,6
-e4j_clear_faces:
-    LD (HL),0
-    ADD HL,DE
-    DEC BC
-    LD A,B
-    OR C
-    JR NZ,e4j_clear_faces
+    CALL e4j_clear_stride
     ; the share round: this unit's part of the caches, nothing drawn
     LD A,(E4J_FLAGS)
     AND 16
     JP NZ,e4j_share
+    JR e4j_caches_ready
+    ENDIF
+e4j_clear_stride:
+    LD A,B
+    OR C
+    RET Z
+    LD (HL),0
+    ADD HL,DE
+    DEC BC
+    JR e4j_clear_stride
 e4j_caches_ready:
     ; the walk: the cells the band can reach, in order
     CALL e4j_walk
@@ -681,7 +762,56 @@ e4j_dt_less:
     LD A,C
     OR A
     RET Z
+    IF E3D_THINGS
+    PUSH HL
+    PUSH BC
+    LD HL,(E4J_FACE0)
+    LD IX,(E4J_CORN)
+    LD E,(IX-3)
+    LD D,0
+    ADD HL,DE
+    LD (E4J_DFACE0),HL
+    CALL e4j_th_cell      ; its things, placed as the nodes are walked
+    LD HL,(E4J_THMASK)
+    LD A,H
+    OR L
+    LD HL,E4J_THMASK+2
+    OR (HL)
+    POP BC
+    JR NZ,e4j_dt_build
+    LD HL,(E4J_DFACE0)
+    LD (E4J_FK),HL
+    CALL e4j_fc_entry
+    LD B,C
+e4j_dt_chk:
+    LD A,(IY+0)
+    RRA
+    JR NC,e4j_dt_build
+    RRA
+    JR NC,e4j_dt_chnext
+    RRA
+    JR C,e4j_dt_build
+    PUSH BC
+    CALL e4j_box_out
+    POP BC
+    JR NC,e4j_dt_build
+e4j_dt_chnext:
+    LD DE,6
+    ADD IY,DE
+    DJNZ e4j_dt_chk
+    LD L,C
+    LD H,0
+    LD DE,(E4J_CNTF)
+    ADD HL,DE
+    LD (E4J_CNTF),HL
+    POP HL
+    RET
+e4j_dt_build:
+    POP HL
+    LD B,C
+    ELSE
     LD B,A
+    ENDIF
     LD DE,E4J_DREC
 e4j_dt_rec:
     EX DE,HL
@@ -701,6 +831,7 @@ e4j_dt_rec:
     ADD HL,DE
     POP DE
     DJNZ e4j_dt_rec
+    IF E3D_THINGS == 0
     ; its first detail face's number: the cell's first face's, past its boundary's
     LD HL,(E4J_FACE0)
     LD IX,(E4J_CORN)
@@ -708,8 +839,6 @@ e4j_dt_rec:
     LD D,0
     ADD HL,DE
     LD (E4J_DFACE0),HL
-    IF E3D_THINGS
-    CALL e4j_th_cell      ; its things, placed as the nodes are walked
     ENDIF
     XOR A
 ; e4j_dnode: node A of the cell's detail BSP (0xFF none): the side of its plane
@@ -845,29 +974,47 @@ e4j_sh_cell:
     LD (E4J_SHCELL),A
     CALL e4j_cell_open
     LD (E4J_SHPORT),A
+    IF E3D_THINGS
+    LD A,(E4J_FLAGS)
+    AND 32
+    JR NZ,e4j_sh_faces    ; phase 1b: corners already in GC
+    ENDIF
     ; its corners (their count 4 bytes before CORN), by their numbers at IDS
     LD IX,(E4J_CORN)
     LD A,(IX-4)
     OR A
+    IF E3D_THINGS
+    JP Z,e4j_sh_next      ; phase 1a: corners only
+    ELSE
     JR Z,e4j_sh_faces
+    ENDIF
     LD B,A
     LD C,0
+    LD HL,(E4J_IDS)
+    LD A,(E4J_RX+16)
+    LD D,A
+    LD E,15
 e4j_sh_corner:
-    PUSH BC
-    LD L,C
-    LD H,0
-    ADD HL,HL
-    LD DE,(E4J_IDS)
-    ADD HL,DE
     LD A,(HL)             ; its number's low byte
-    AND 15
-    LD HL,E4J_RX+16
-    CP (HL)
+    INC HL
+    INC HL
+    AND E
+    CP D
+    JR NZ,e4j_sh_cnext
+    PUSH BC
+    PUSH DE
+    PUSH HL
     LD A,C
-    CALL Z,e4j_corner
+    CALL e4j_corner
+    POP HL
+    POP DE
     POP BC
+e4j_sh_cnext:
     INC C
     DJNZ e4j_sh_corner
+    IF E3D_THINGS
+    JP e4j_sh_next        ; phase 1a: corners only
+    ENDIF
 e4j_sh_faces:
     CALL e4j_sh_faces_of
     JR e4j_sh_portals0
@@ -877,35 +1024,81 @@ e4j_sh_faces_of:
     LD A,(E4J_LEFT)
     OR A
     RET Z
-    DEC A
-    LD (E4J_LEFT),A
-    LD A,(E4J_FK)
+    LD B,A
+    LD HL,(E4J_REC)
+    LD DE,(E4J_FK)
+    LD A,(E4J_RX+16)
+    LD C,A
+e4j_sh_floop:
+    LD A,E
     AND 15
-    LD HL,E4J_RX+16
-    CP (HL)
-    CALL Z,e4j_sh_face
-    CALL e4j_next_face
-    JR e4j_sh_faces_of
+    CP C
+    JR NZ,e4j_sh_fskip
+    LD (E4J_REC),HL
+    LD (E4J_FK),DE
+    PUSH BC
+    PUSH DE
+    PUSH HL
+    CALL e4j_sh_face
+    POP HL
+    POP DE
+    POP BC
+e4j_sh_fskip:
+    INC DE
+    INC HL
+    LD A,E4J_FACEHDR-1
+    ADD A,(HL)
+    ADD A,L
+    LD L,A
+    ADC A,H
+    SUB L
+    LD H,A
+    DJNZ e4j_sh_floop
+    LD (E4J_REC),HL
+    LD (E4J_FK),DE
+    XOR A
+    LD (E4J_LEFT),A
+    RET
 e4j_sh_portals0:
     LD A,(E4J_SHPORT)
-    LD (E4J_LEFT),A
-e4j_sh_portals:
-    LD A,(E4J_LEFT)
     OR A
     JR Z,e4j_sh_detail
-    DEC A
-    LD (E4J_LEFT),A
-    LD A,(E4J_PK)
+    LD B,A
+    LD HL,(E4J_REC)
+    LD DE,(E4J_PK)
+    LD A,(E4J_RX+16)
+    LD C,A
+e4j_sh_portals:
+    LD A,E
     AND 15
-    LD HL,E4J_RX+16
-    CP (HL)
+    CP C
     JR NZ,e4j_sh_portal_on
+    LD (E4J_REC),HL
+    LD (E4J_PK),DE
+    PUSH BC
+    PUSH DE
+    PUSH HL
     CALL e4j_pk_entry
     BIT 0,(IY+0)
     CALL Z,e4j_portal_cache
+    POP HL
+    POP DE
+    POP BC
 e4j_sh_portal_on:
-    CALL e4j_next_portal
-    JR e4j_sh_portals
+    INC DE
+    INC HL
+    LD A,E4J_PORTHDR-1
+    ADD A,(HL)
+    ADD A,L
+    LD L,A
+    ADC A,H
+    SUB L
+    LD H,A
+    DJNZ e4j_sh_portals
+    LD (E4J_REC),HL
+    LD (E4J_PK),DE
+    XOR A
+    LD (E4J_LEFT),A
 e4j_sh_detail:
     ; its detail faces, past its portals and its nodes (CORN-1 of them, 12
     ; bytes each), as many as the nodes' runs reach, numbered on from its
@@ -949,7 +1142,164 @@ e4j_sh_face:
     CALL e4j_fc_entry
     BIT 0,(IY+0)
     RET NZ
-    JP e4j_face_cache
+    CALL e4j_face_cache
+    LD A,(E4J_FLAGS)
+    AND 2
+    RET Z
+    BIT 1,(IY+0)
+    RET Z
+    LD IX,(E4J_REC)
+    BIT 0,(IX+0)
+    RET NZ
+    IF E3D_THINGS
+    BIT 2,(IY+0)
+    JR NZ,e4j_sh_near
+    LD B,(IX+1)
+    LD A,B
+    LD (E4J_NPTS),A
+    LD HL,(E4J_REC)
+    LD DE,E4J_FACEHDR
+    ADD HL,DE
+    LD C,0
+    LD A,0xFF
+    LD (E4J_AND),A
+    LD DE,E4J_SCR
+e4j_sh_scr:
+    LD A,(HL)
+    INC HL
+    PUSH HL
+    PUSH BC
+    PUSH DE
+    CALL e4j_cache_at
+    LD DE,E4J_GC_PX
+    ADD HL,DE
+    POP DE
+    LDI
+    LDI
+    LDI
+    LDI
+    INC HL
+    POP BC
+    LD A,(HL)
+    OR C
+    LD C,A
+    LD A,(E4J_AND)
+    AND (HL)
+    LD (E4J_AND),A
+    POP HL
+    DJNZ e4j_sh_scr
+    LD A,(E4J_AND)
+    OR A
+    RET NZ                ; all corners outside one clip plane: never drawn
+    SET 4,(IY+0)
+    PUSH BC
+    PUSH IY
+    CALL e4j_su_frame
+    POP IY
+    POP BC
+    LD A,C
+    OR A
+    JR NZ,e4j_sh_put
+    PUSH IY
+    CALL e4j_su_band
+    POP IY
+    SET 5,(IY+0)
+    JR e4j_sh_put
+e4j_sh_near:
+    LD B,(IX+1)
+    LD HL,(E4J_REC)
+    LD DE,E4J_FACEHDR
+    ADD HL,DE
+    LD C,0xFF
+e4j_sh_nc:
+    LD A,(HL)
+    INC HL
+    PUSH HL
+    PUSH BC
+    PUSH IY
+    CALL e4j_corner
+    POP IY
+    LD DE,E4J_GC_CLIP
+    ADD HL,DE
+    LD A,(HL)
+    POP BC
+    AND C
+    LD C,A
+    POP HL
+    JR Z,e4j_sh_near_go
+    DJNZ e4j_sh_nc
+    RET                   ; all corners outside one clip plane (e.g. behind near): never drawn
+e4j_sh_near_go:
+    SET 4,(IY+0)
+    PUSH IY
+    CALL e4j_su_frame
+    POP IY
+e4j_sh_put:
+    CALL e4j_fsa_hl
+    LD DE,E4J_FSA
+    ADD HL,DE
+    EX DE,HL
+    LD HL,E4J_NCX
+    LD BC,8
+    LDIR
+    LD HL,E4J_AUX
+    LD C,16
+    LDIR
+    CALL e4j_fsb_hl
+    LD DE,E4J_FSB
+    ADD HL,DE
+    EX DE,HL
+    LD HL,E4J_SHIFT
+    LD C,6
+    LDIR
+    LD HL,E4J_KU
+    LD C,8
+    LDIR
+    RET
+e4j_fsb_hl:
+    LD HL,(E4J_FK)
+    ADD HL,HL
+    LD D,H
+    LD E,L
+    ADD HL,HL
+    ADD HL,HL
+    ADD HL,HL
+    OR A
+    SBC HL,DE
+    RET
+    ELSE
+    SET 4,(IY+0)
+    CALL e4j_su_frame
+    CALL e4j_fsa_hl
+    PUSH DE
+    LD DE,E4J_FSA
+    ADD HL,DE
+    EX DE,HL
+    LD HL,E4J_NCX
+    LD BC,8
+    LDIR
+    LD HL,E4J_AUX
+    LD C,16
+    LDIR
+    POP HL
+    LD DE,E4J_FSB
+    ADD HL,DE
+    EX DE,HL
+    LD HL,E4J_KU
+    LD C,8
+    LDIR
+    RET
+    ENDIF
+e4j_fsa_hl:
+    LD HL,(E4J_FK)
+    ADD HL,HL
+    ADD HL,HL
+    ADD HL,HL
+    LD D,H
+    LD E,L
+    ADD HL,HL
+    ADD HL,DE
+    RET
 ; e4j_fc_entry: IY = the frame's face cache entry of face FK (FC + 6 FK).
 e4j_fc_entry:
     LD HL,(E4J_FK)
@@ -968,6 +1318,31 @@ e4j_fc_entry:
 ; (the level's, 12 bytes each), faces (560 x 6) and portals (256 x 6) from the
 ; share page [23], as the main gathered them, into the unit's own caches.
 e4j_load_caches:
+    IF E3D_THINGS
+    LD A,(E4J_GCOK)
+    OR A
+    JR NZ,e4j_lc_havegc
+    CALL e4j_load_gc
+    JR e4j_lc_fc
+e4j_lc_havegc:
+    XOR A
+    LD (E4J_GCOK),A
+    LD A,(E4J_RX+23)
+    CALL e4j_map1
+e4j_lc_fc:
+    ELSE
+    CALL e4j_load_gc
+    ENDIF
+    LD HL,E4J_W1+E4J_SHFC
+    LD DE,E4J_FC
+    LD BC,6*E4J_NFC
+    LDIR
+    LD HL,E4J_W1+E4J_SHPC
+    LD DE,E4J_PC
+    LD BC,6*E4J_NPC
+    LDIR
+    RET
+e4j_load_gc:
     LD A,(E4J_RX+23)
     CALL e4j_map1
     LD HL,(E4J_NGC)
@@ -983,16 +1358,7 @@ e4j_load_caches:
     LD DE,E4J_GC
     LD A,B
     OR C
-    JR Z,e4j_lc_faces
-    LDIR
-e4j_lc_faces:
-    LD HL,E4J_W1+E4J_SHFC
-    LD DE,E4J_FC
-    LD BC,6*E4J_NFC
-    LDIR
-    LD HL,E4J_W1+E4J_SHPC
-    LD DE,E4J_PC
-    LD BC,6*E4J_NPC
+    RET Z
     LDIR
     RET
 
@@ -1005,6 +1371,7 @@ e4j_map1:
     OUT (C),A
     RET
 
+    IF E3D_THINGS == 0
 ; e4j_clear_band: the band's rows to colour 0.
 e4j_clear_band:
     LD A,(E4J_ROWS)
@@ -1024,6 +1391,7 @@ e4j_cb_rows:
     DEC BC
     LDIR
     RET
+    ENDIF
 
 ; e4j_camera: the camera's axes (Q14): right = (cos y, 0, -sin y); up =
 ; (-(sin y sin p >> 14), cos p, -(cos y sin p >> 14)); forward = (sin y cos p
@@ -1168,28 +1536,22 @@ e4j_cell_open:
     LD L,A
     LD H,0
     ADD HL,HL
-    LD DE,(E4J_FTAB)
-    ADD HL,DE
     LD DE,E4J_W1
     ADD HL,DE
-    LD E,(HL)
-    INC HL
-    LD D,(HL)
+    LD B,H
+    LD C,L
+    LD HL,(E4J_FTAB)
+    CALL e4j_co_word
     LD (E4J_FACE0),DE
     LD (E4J_FK),DE
-    POP AF
-    PUSH AF
-    LD L,A
-    LD H,0
-    ADD HL,HL
-    LD DE,(E4J_PTAB)
-    ADD HL,DE
-    LD DE,E4J_W1
-    ADD HL,DE
-    LD E,(HL)
-    INC HL
-    LD D,(HL)
+    LD HL,(E4J_PTAB)
+    CALL e4j_co_word
     LD (E4J_PK),DE
+    LD HL,(E4J_PRTAB)
+    CALL e4j_co_word
+    LD HL,E4J_W1
+    ADD HL,DE
+    LD (E4J_PREC),HL
     POP AF
     LD L,A
     LD H,0
@@ -1238,6 +1600,12 @@ e4j_cell_open:
     DEC DE
     LD A,(DE)             ; the portals
     RET
+e4j_co_word:
+    ADD HL,BC
+    LD E,(HL)
+    INC HL
+    LD D,(HL)
+    RET
 
 ; --- The walk ---
 
@@ -1280,6 +1648,14 @@ e4j_wk_step:
     LD IX,(E4J_REC)
     LD A,(IX+0)
     LD (E4J_TCELL),A      ; the cell beyond
+    CALL e4j_pk_entry
+    BIT 0,(IY+0)
+    JR Z,e4j_wk_side
+    CALL e4j_next_portal
+    BIT 1,(IY+0)
+    JR Z,e4j_wk_step
+    JR e4j_wk_edge
+e4j_wk_side:
     LD HL,(E4J_REC)
     INC HL
     INC HL
@@ -1401,24 +1777,9 @@ e4j_wk_open:
     LD (HL),1
     CALL e4j_cell_open    ; A = its portals; slot 1 on its block
     LD (E4J_LEFT),A
-    ; its first portal's record: the directory's table, on the level's first page
-    CALL e4j_map_page0
-    LD A,(E4J_CUR)
-    LD L,A
-    LD H,0
-    ADD HL,HL
-    LD DE,(E4J_PRTAB)
-    ADD HL,DE
-    LD DE,E4J_W1
-    ADD HL,DE
-    LD E,(HL)
-    INC HL
-    LD D,(HL)
-    LD HL,E4J_W1
-    ADD HL,DE
+    LD HL,(E4J_PREC)
     LD (E4J_REC),HL
-    LD A,(E4J_BPAGE)
-    JP e4j_map1
+    RET
 
 ; e4j_pk_entry: IY = the frame's portal cache entry of portal PK.
 e4j_pk_entry:
@@ -1672,64 +2033,91 @@ e4j_slot2_cmap:
     ENDIF
 
 ; e4j_plane_side: E4J_SIDE = n . eye - (d << 14) for the plane at HL (nx, ny, nz,
-; d: s16 each). Returns HL past it.
+; d: s16 each). Returns HL past it. Keeps IX, IY.
 e4j_plane_side:
+    PUSH HL
+    PUSH IY
+    LD IY,E4J_EX
+    CALL e4j_vdot
+    POP IY
+    POP HL
+    LD BC,6
+    ADD HL,BC
     LD E,(HL)
     INC HL
     LD D,(HL)
     INC HL
     PUSH HL
-    LD HL,(E4J_EX)
-    EX DE,HL
-    CALL e4j_muls
+    LD BC,0
+    SRA D
+    RR E
+    RR B
+    SRA D
+    RR E
+    RR B                  ; DE:BC = d << 14
+    LD HL,(E4J_T2)
+    OR A
+    SBC HL,BC
     LD (E4J_SIDE),HL
-    LD (E4J_SIDE+2),DE
-    POP HL
-    LD E,(HL)
-    INC HL
-    LD D,(HL)
-    INC HL
-    PUSH HL
-    LD HL,(E4J_EY)
-    CALL e4j_muls
-    CALL e4j_add_side
-    POP HL
-    LD E,(HL)
-    INC HL
-    LD D,(HL)
-    INC HL
-    PUSH HL
-    LD HL,(E4J_EZ)
-    CALL e4j_muls
-    CALL e4j_add_side
-    POP HL
-    LD E,(HL)
-    INC HL
-    LD D,(HL)
-    INC HL
-    PUSH HL
-    ; - (d << 14): DE:HL = (d << 16) >> 2
-    LD HL,0
-    SRA D
-    RR E
-    RR H
-    RR L
-    SRA D
-    RR E
-    RR H
-    RR L
-    CALL e4j_neg32
-    CALL e4j_add_side
+    LD HL,(E4J_T2+2)
+    SBC HL,DE
+    LD (E4J_SIDE+2),HL
     POP HL
     RET
 
-e4j_add_side:
-    LD BC,(E4J_SIDE)
-    ADD HL,BC
-    LD (E4J_SIDE),HL
-    LD HL,(E4J_SIDE+2)
-    ADC HL,DE
-    LD (E4J_SIDE+2),HL
+; e4j_vdot: DE:HL (and E4J_T2) = (s16[3] at HL) . (s16[3] at IY); HL += 6.
+; Skips zero components. Keeps IX, IY.
+e4j_vdot:
+    LD E,(HL)
+    INC HL
+    LD D,(HL)
+    INC HL
+    LD A,D
+    OR E
+    JR Z,e4j_vd_x0
+    PUSH HL
+    LD L,(IY+0)
+    LD H,(IY+1)
+    CALL e4j_muls
+    LD (E4J_T2),HL
+    LD (E4J_T2+2),DE
+    POP HL
+    JR e4j_vd_y
+e4j_vd_x0:
+    LD BC,0
+    LD (E4J_T2),BC
+    LD (E4J_T2+2),BC
+e4j_vd_y:
+    LD E,(HL)
+    INC HL
+    LD D,(HL)
+    INC HL
+    LD A,D
+    OR E
+    JR Z,e4j_vd_z
+    PUSH HL
+    LD L,(IY+2)
+    LD H,(IY+3)
+    CALL e4j_muls
+    CALL e4j_add_t2
+    POP HL
+e4j_vd_z:
+    LD E,(HL)
+    INC HL
+    LD D,(HL)
+    INC HL
+    LD A,D
+    OR E
+    JR Z,e4j_vd_done
+    PUSH HL
+    LD L,(IY+4)
+    LD H,(IY+5)
+    CALL e4j_muls
+    CALL e4j_add_t2
+    POP HL
+e4j_vd_done:
+    LD HL,(E4J_T2)
+    LD DE,(E4J_T2+2)
     RET
 
 ; e4j_face: the face at REC, when it looks at the eye.
@@ -1749,46 +2137,38 @@ e4j_face:
     JR e4j_fc_go
 
 ; e4j_box_out: CF = 1 when the box at IY+1..4 lies past this visit's window's
-; box: 2 (x to - 1) <= WL, 2 (x from - 1) > WR, rows to - 1 <= RT, rows from - 1
-; > RB.
+; box: rows to - 1 <= RT, rows from - 1 > RB, 2 (x to - 1) <= WL, 2 (x from - 1) > WR.
 e4j_box_out:
+    LD A,(E4J_RT)
+    INC A
+    CP (IY+4)
+    CCF
+    RET C
+    LD A,(E4J_RB)
+    INC A
+    CP (IY+3)
+    RET C
     LD L,(IY+2)
     LD H,0
     DEC HL
     ADD HL,HL
-    LD DE,(E4J_WL)
-    CALL e4j_cmp16        ; HL < WL?
-    RET C
+    EX DE,HL
+    LD HL,(E4J_WL)
     OR A
     SBC HL,DE
     SCF
-    RET Z
-    OR A
+    RET P
     LD L,(IY+1)
     LD H,0
     DEC HL
     ADD HL,HL
-    LD DE,(E4J_WR)
     EX DE,HL
-    CALL e4j_cmp16        ; WR < 2 (from - 1)?
-    RET C
-    LD L,(IY+4)
-    LD H,0
-    DEC HL
-    LD DE,(E4J_RT)
-    CALL e4j_cmp16
-    RET C
+    LD HL,(E4J_WR)
     OR A
     SBC HL,DE
-    SCF
-    RET Z
-    OR A
-    LD L,(IY+3)
-    LD H,0
-    DEC HL
-    LD DE,(E4J_RB)
-    EX DE,HL
-    JP e4j_cmp16          ; RB < rows from - 1?
+    LD A,H
+    RLA
+    RET
 e4j_fc_go:
     LD IX,(E4J_REC)
     LD A,(IX+11)
@@ -1805,21 +2185,65 @@ e4j_fc_go:
     LD A,(E4J_FLAGS)
     AND 2
     JP Z,e4j_draw_flat
+    IF E3D_THINGS
+    LD A,(E4J_SKY)
+    OR A
+    JR Z,e4j_fc_lazy
+    CALL e4j_any_row
+    RET C
+    JP e4j_draw_sky
+e4j_fc_lazy:
+    XOR A
+    LD (E4J_ANY),A
+    LD A,5
+    JP e4j_emit_spans
+e4j_fc_ensure:
+    INC A
+    LD (E4J_ANY),A
+    CALL e4j_fc_entry
+    BIT 4,(IY+0)
+    JR NZ,e4j_fl_lsh
+    LD HL,(E4J_REC)
+    INC HL
+    INC HL
+    CALL e4j_plane_side
+    CALL e4j_setup
+    JR e4j_fl_lface
+e4j_fl_lsh:
+    CALL e4j_setup_shared
+e4j_fl_lface:
+    LD A,(E4J_BPAGE)
+    CALL e4j_map1
+    LD HL,(E4J_SPP)
+    LD (HL),3
+    INC HL
+    EX DE,HL
+    LD HL,E4J_NCX
+    LD BC,48
+    LDIR
+    LD (E4J_SPP),DE
+    RET
+    ELSE
     CALL e4j_any_row
     RET C
     LD A,(E4J_SKY)
     OR A
     JP NZ,e4j_draw_sky
+    CALL e4j_fc_entry
+    BIT 4,(IY+0)
+    JR NZ,e4j_fc_shared
     LD HL,(E4J_REC)
     INC HL
     INC HL
     CALL e4j_plane_side   ; SIDE, for dc
     CALL e4j_setup
-    IF E3D_THINGS == 0
+    JR e4j_fc_emit
+e4j_fc_shared:
+    CALL e4j_setup_shared
+e4j_fc_emit:
     LD A,(E4J_FLAGS)
     AND 8
     JR Z,e4j_fc_pixels
-    ENDIF
     ; the X2 draws it: FACE (opcode, then the set-up from NCX to LV0 as it lies), its spans
     LD HL,(E4J_SPP)
     LD (HL),3
@@ -1831,15 +2255,14 @@ e4j_fc_go:
     LD (E4J_SPP),DE
     LD A,5
     CALL e4j_emit_spans
-    IF E3D_THINGS == 0
     JR e4j_fc_back
 e4j_fc_pixels:
     CALL e4j_textured
-    ENDIF
 e4j_fc_back:
     ; slot 1 back on the cell's block
     LD A,(E4J_BPAGE)
     JP e4j_map1
+    ENDIF
 
 ; e4j_face_cache: the face at REC into its frame cache entry at IY: whether it
 ; looks at the eye and, when it does, its corners' box (or that one is behind
@@ -2122,6 +2545,56 @@ e4j_band_at:
 ; the polygon's row (PLO, PHI): SPC and SPN for e4j_next_span (none when the
 ; polygon has no pixels on the row).
 e4j_row_spans:
+    IF E3D_THINGS
+    LD A,(E4J_ROW)
+    LD L,A
+    LD H,0x2B
+    LD B,(HL)
+    INC B
+    DEC B
+    JR Z,e4j_rs_none
+    ADD A,A
+    LD C,A
+    ADD A,0xE0
+    LD L,A
+    LD A,0xFC
+    ADC A,0
+    LD H,A
+    LD E,(HL)
+    INC HL
+    LD D,(HL)
+    LD (E4J_PLX),DE
+    LD A,0x5F
+    ADD A,L
+    LD L,A
+    JR NC,e4j_rs_phi
+    INC H
+e4j_rs_phi:
+    LD A,(HL)
+    INC HL
+    LD H,(HL)
+    LD L,A
+    LD (E4J_PHX),HL
+    OR A
+    SBC HL,DE
+    JR C,e4j_rs_none
+    JR Z,e4j_rs_none
+    LD A,B
+    LD (E4J_SPC),A
+    LD A,C
+    ADD A,0x30
+    LD L,A
+    LD H,0x2B
+    LD E,(HL)
+    INC HL
+    LD D,(HL)
+    LD (E4J_SPN),DE
+    RET
+e4j_rs_none:
+    XOR A
+    LD (E4J_SPC),A
+    RET
+    ELSE
     XOR A
     LD (E4J_SPC),A
     LD A,(E4J_PR1)
@@ -2135,6 +2608,15 @@ e4j_row_spans:
     LD A,B
     CP C
     RET C                 ; before its first
+    LD L,A
+    LD H,0
+    LD DE,E4J_LWC
+    ADD HL,DE
+    LD A,(HL)
+    OR A
+    RET Z
+    LD (E4J_SPC),A
+    LD A,B
     LD L,A
     LD H,0
     ADD HL,HL
@@ -2160,21 +2642,15 @@ e4j_row_spans:
     INC HL
     LD D,(HL)
     LD (E4J_SPN),DE
-    LD A,(E4J_ROW)
-    LD L,A
-    LD H,0
-    LD DE,E4J_LWC
-    ADD HL,DE
-    LD A,(HL)
-    LD (E4J_SPC),A
     RET
+    ENDIF
 
 ; e4j_emit_spans: the polygon's spans in the window being drawn into the span
 ; program as records A (4 SPAN: row, from, to; 5 TSPAN: and the polygon's own
 ; span on the row). A program that would pass E4J_SPANEND halts the unit.
 e4j_emit_spans:
     LD (E4J_SPK),A
-    XOR A
+    LD A,(E4J_PR0)
 e4j_em_row:
     LD (E4J_ROW),A
     CALL e4j_row_spans
@@ -2183,6 +2659,15 @@ e4j_em_span:
     JR C,e4j_em_next
     PUSH DE
     PUSH HL
+    IF E3D_THINGS
+    LD A,(E4J_SPK)
+    CP 5
+    JR NZ,e4j_em_go
+    LD A,(E4J_ANY)
+    OR A
+    CALL Z,e4j_fc_ensure
+e4j_em_go:
+    ENDIF
     LD HL,(E4J_SPP)
     LD A,(E4J_SPK)
     LD (HL),A
@@ -2221,11 +2706,10 @@ e4j_em_put:
     JP NC,e4j_bad
     JR e4j_em_span
 e4j_em_next:
-    LD A,(E4J_ROWS)
-    LD B,A
     LD A,(E4J_ROW)
     INC A
-    CP B
+    LD HL,E4J_PR1
+    CP (HL)
     JR C,e4j_em_row
     RET
 
@@ -2301,7 +2785,7 @@ e4j_po_window:
     CALL e4j_poly
     RET C
     ; the polygon's rows within this window
-    XOR A
+    LD A,(E4J_PR0)
 e4j_pw_row:
     LD (E4J_ROW),A
     CALL e4j_row_spans
@@ -2311,11 +2795,10 @@ e4j_pw_span:
     CALL e4j_add_iv
     JR e4j_pw_span
 e4j_pw_next:
-    LD A,(E4J_ROWS)
-    LD B,A
     LD A,(E4J_ROW)
     INC A
-    CP B
+    LD HL,E4J_PR1
+    CP (HL)
     JR C,e4j_pw_row
     RET
 e4j_po_stand:
@@ -2478,17 +2961,16 @@ e4j_wb_centre:
 ; e4j_any_row: CF = 1 when the polygon has no pixel in the window on any band
 ; row.
 e4j_any_row:
-    XOR A
+    LD A,(E4J_PR0)
 e4j_ar_row:
     LD (E4J_ROW),A
     CALL e4j_row_spans
     CALL e4j_next_span
     RET NC
-    LD A,(E4J_ROWS)
-    LD B,A
     LD A,(E4J_ROW)
     INC A
-    CP B
+    LD HL,E4J_PR1
+    CP (HL)
     JR C,e4j_ar_row
     SCF
     RET
@@ -2695,43 +3177,113 @@ e4j_ioc_two:
 ; them). CF = 1 when nothing of it is in front of the eye. A polygon whose
 ; corners are all inside the clip planes takes their projections as they are.
 e4j_poly:
+    LD (E4J_PP),HL
     LD A,B
     LD (E4J_NPTS),A
-    XOR A
-    LD (E4J_OR),A
-    DEC A
+    LD C,0
+    IF E3D_THINGS
+    LD A,(E4J_FLAGS)
+    AND 32
+    JR Z,e4j_pg_unsh
+    EXX
+    LD DE,E4J_SCR
+    EXX
+    LD D,0xFF
+e4j_pg_sh:
+    LD A,(HL)
+    INC HL
+    EXX
+    LD L,A
+    LD H,0
+    ADD HL,HL
+    LD BC,(E4J_IDS)
+    ADD HL,BC
+    LD C,(HL)
+    INC HL
+    LD B,(HL)
+    LD H,B
+    LD L,C
+    ADD HL,HL
+    ADD HL,BC
+    ADD HL,HL
+    ADD HL,HL
+    LD BC,E4J_GC+E4J_GC_PX
+    ADD HL,BC
+    LDI
+    LDI
+    LDI
+    LDI
+    INC HL
+    LD A,(HL)
+    EXX
+    LD E,A
+    OR C
+    LD C,A
+    LD A,D
+    AND E
+    LD D,A
+    DJNZ e4j_pg_sh
+    LD A,D
+    OR A
+    SCF
+    RET NZ
+    LD A,C
+    OR A
+    JP Z,e4j_raster
+    JR e4j_pg_clip
+e4j_pg_unsh:
+    ENDIF
+    LD A,0xFF
     LD (E4J_AND),A
     LD DE,E4J_SCR
-    LD (E4J_T3),DE
-    LD DE,E4J_PA
 e4j_pg_corner:
     LD A,(HL)
     INC HL
     PUSH HL
     PUSH BC
     PUSH DE
-    PUSH AF
     CALL e4j_corner       ; HL = its entry
-    PUSH HL
     LD DE,E4J_GC_PX
     ADD HL,DE
-    LD DE,(E4J_T3)
+    POP DE
     LDI
     LDI
     LDI
-    LDI
-    LD (E4J_T3),DE
-    POP HL
-    LD DE,E4J_GC_CLIP
-    ADD HL,DE
-    LD A,(E4J_OR)
-    OR (HL)
-    LD (E4J_OR),A
+    LDI                   ; HL = entry + 10 (SEEN), DE = next SCR
+    INC HL                ; E4J_GC_CLIP
+    POP BC
+    LD A,(HL)
+    OR C
+    LD C,A
     LD A,(E4J_AND)
     AND (HL)
     LD (E4J_AND),A
-    LD DE,-E4J_GC_CLIP
-    ADD HL,DE
+    POP HL
+    DJNZ e4j_pg_corner
+    LD A,(E4J_AND)
+    OR A
+    SCF
+    RET NZ                ; all outside one plane
+    LD A,C
+    OR A
+    JP Z,e4j_raster       ; inside every plane: SCR is ready, PA not needed
+e4j_pg_clip:
+    IF E3D_THINGS
+    LD A,C
+    LD (E4J_OR),A
+    ENDIF
+    LD HL,(E4J_PP)
+    LD A,(E4J_NPTS)
+    LD B,A
+    LD DE,E4J_PA
+e4j_pg_pa:
+    LD A,(HL)
+    INC HL
+    PUSH HL
+    PUSH BC
+    PUSH DE
+    PUSH AF
+    CALL e4j_cache_at
     POP AF
     POP DE
     LD BC,6
@@ -2742,19 +3294,7 @@ e4j_pg_corner:
     INC DE
     POP BC
     POP HL
-    DJNZ e4j_pg_corner
-    LD A,(E4J_AND)
-    OR A
-    SCF
-    RET NZ                ; all outside one plane
-    LD A,(E4J_OR)
-    OR A
-    JR NZ,e4j_pg_clip
-    ; inside every plane: the corners' projections are in SCR already
-    LD HL,E4J_PA
-    LD (E4J_SRC),HL
-    JP e4j_raster
-e4j_pg_clip:
+    DJNZ e4j_pg_pa
     ; clip: the near plane, then the guard band
     LD HL,E4J_PA
     LD (E4J_SRC),HL
@@ -2763,10 +3303,16 @@ e4j_pg_clip:
     XOR A
 e4j_pg_plane:
     LD (E4J_PLANE),A
+    IF E3D_THINGS
+    LD HL,E4J_OR
+    SRL (HL)
+    JR NC,e4j_pg_pnext
+    ENDIF
     CALL e4j_clip
     LD A,(E4J_NPTS)
     CP 3
     RET C
+e4j_pg_pnext:
     LD A,(E4J_PLANE)
     INC A
     CP 5
@@ -3008,32 +3554,14 @@ e4j_sat_add:
 
 ; e4j_dot12: DE = (DVEC . axis at IX) >> 12, the sum in 32 bits.
 e4j_dot12:
-    LD HL,(E4J_DVEC)
-    LD E,(IX+0)
-    LD D,(IX+1)
-    CALL e4j_muls
-    LD (E4J_T2),HL
-    LD (E4J_T2+2),DE
-    LD HL,(E4J_DVEC+2)
-    LD E,(IX+2)
-    LD D,(IX+3)
-    CALL e4j_muls
-    CALL e4j_add_t2
-    LD HL,(E4J_DVEC+4)
-    LD E,(IX+4)
-    LD D,(IX+5)
-    CALL e4j_muls
-    CALL e4j_add_t2
-    LD HL,(E4J_T2)
-    LD DE,(E4J_T2+2)
-    ; >> 12: << 4, the high word
-    LD B,4
-e4j_d12:
-    ADD HL,HL
-    RL E
-    RL D
-    DJNZ e4j_d12
-    RET
+    PUSH IY
+    PUSH IX
+    POP IY
+    LD HL,E4J_DVEC
+    CALL e4j_vdot
+    POP IY
+    CALL e4j_sla2
+    JP e4j_sla2
 
 e4j_add_t2:
     LD BC,(E4J_T2)
@@ -3180,10 +3708,10 @@ e4j_cmp16:
     LD A,H
     XOR D
     JP M,e4j_c16_signs
-    PUSH HL
-    OR A
-    SBC HL,DE
-    POP HL
+    LD A,L
+    SUB E
+    LD A,H
+    SBC A,D
     RET
 e4j_c16_signs:
     ; signs differ: HL < DE when HL is negative
@@ -3195,7 +3723,9 @@ e4j_c16_signs:
 
 ; e4j_muls: DE:HL = HL x DE, signed. Clobbers A, BC.
 e4j_muls:
+    IF E3D_THINGS == 0
     JP e4j_muls_hw        ; (set by e4j_run)
+    ENDIF
 e4j_muls_hw:
     LD B,H
     LD C,0x13
@@ -3206,6 +3736,7 @@ e4j_muls_hw:
     LD HL,(0xFFFC)
     LD DE,(0xFFFE)
     RET
+    IF E3D_THINGS == 0
 e4j_muls_sw:
     LD A,H
     XOR D
@@ -3220,10 +3751,13 @@ e4j_muls_sw:
     RLA
     RET NC
     JP e4j_neg32
+    ENDIF
 
 ; e4j_mulu: DE:HL = HL x DE, unsigned. Clobbers A, BC.
 e4j_mulu:
+    IF E3D_THINGS == 0
     JP e4j_mulu_hw        ; (set by e4j_run)
+    ENDIF
 e4j_mulu_hw:
     LD B,H
     LD C,0x13
@@ -3234,6 +3768,7 @@ e4j_mulu_hw:
     LD HL,(0xFFFC)
     LD DE,(0xFFFE)
     RET
+    IF E3D_THINGS == 0
 e4j_mulu_hl:
     LD B,H
     LD C,L
@@ -3253,12 +3788,15 @@ e4j_mu_skip:
     DEC A
     JR NZ,e4j_mu_loop
     RET
+    ENDIF
 
 ; e4j_divs: HL = (DE:HL) / BC, signed, toward zero; DE = the remainder (the
 ; dividend's sign). CF = 1 when the quotient does not fit 16 bits or BC = 0
 ; (HL, DE then 0). Clobbers A, BC.
 e4j_divs:
+    IF E3D_THINGS == 0
     JP e4j_divs_hw        ; (set by e4j_run)
+    ENDIF
 e4j_divs_hw:
     PUSH BC
     LD B,H
@@ -3278,6 +3816,7 @@ e4j_divs_hw:
     RET Z
     SCF
     RET
+    IF E3D_THINGS == 0
 e4j_divs_sw:
     LD A,B
     OR C
@@ -3364,13 +3903,23 @@ e4j_ud_set:
     DEC A
     JR NZ,e4j_ud_loop
     RET
+    ENDIF
 
 ; e4j_q14: HL = (HL x DE) >> 14, signed (floor). Clobbers A, BC, DE.
 e4j_q14:
     CALL e4j_muls
-    LD A,2
-    CALL e4j_sla32
+    CALL e4j_sla2
     EX DE,HL
+    RET
+
+; e4j_sla2: DE:HL <<= 2.
+e4j_sla2:
+    ADD HL,HL
+    RL E
+    RL D
+    ADD HL,HL
+    RL E
+    RL D
     RET
 
 ; e4j_floordiv: HL = floor((DE:HL) / BC), BC > 0; DE = the remainder (0 to
@@ -3405,8 +3954,7 @@ e4j_dist:
     LD BC,E4J_NEAR
     JP e4j_sub_bc
 e4j_ds_guard:
-    LD A,2
-    CALL e4j_sla32        ; 4 z
+    CALL e4j_sla2         ; 4 z
     LD A,(E4J_PLANE)
     LD C,(IX+E4J_PT_X)
     LD B,(IX+E4J_PT_X+1)
@@ -3452,6 +4000,54 @@ e4j_cl_go:
     XOR A
     LD (E4J_NOUT),A
     LD (E4J_ANY),A        ; the point index i
+    IF E3D_THINGS
+    LD HL,(E4J_SRC)
+    LD (E4J_PP),HL
+    CALL e4j_inside
+    LD A,0
+    RLA
+    LD (E4J_QOUT),A
+e4j_cl_point:
+    LD A,(E4J_NPTS)
+    LD B,A
+    LD A,(E4J_ANY)
+    INC A
+    CP B
+    JR C,e4j_cl_qnext
+    LD HL,(E4J_SRC)
+    JR e4j_cl_qset
+e4j_cl_qnext:
+    LD HL,(E4J_PP)
+    LD DE,8
+    ADD HL,DE
+e4j_cl_qset:
+    LD (E4J_PQ),HL
+    LD A,(E4J_QOUT)
+    LD (E4J_KA),A
+    OR A
+    JR NZ,e4j_cl_pout
+    LD HL,(E4J_PP)
+    CALL e4j_cl_emit
+e4j_cl_pout:
+    LD HL,(E4J_PQ)
+    CALL e4j_inside
+    LD A,0
+    RLA
+    LD (E4J_QOUT),A
+    LD B,A
+    LD A,(E4J_KA)
+    CP B
+    CALL NZ,e4j_crossing
+    LD HL,(E4J_PQ)
+    LD (E4J_PP),HL
+    LD A,(E4J_NPTS)
+    LD B,A
+    LD A,(E4J_ANY)
+    INC A
+    LD (E4J_ANY),A
+    CP B
+    JR C,e4j_cl_point
+    ELSE
 e4j_cl_point:
     ; p = SRC + 8 i, q = SRC + 8 ((i + 1) mod n)
     LD A,(E4J_ANY)
@@ -3493,6 +4089,7 @@ e4j_cl_pout:
     LD (E4J_ANY),A
     CP B
     JR C,e4j_cl_point
+    ENDIF
     ; swap the buffers
     LD HL,(E4J_SRC)
     LD DE,(E4J_DST)
@@ -3726,10 +4323,16 @@ e4j_cr_coord:
     PUSH BC
     OR A
     SBC HL,BC             ; b - a
+    IF E3D_THINGS
+    LD A,H
+    OR L
+    JR Z,e4j_crc_same
+    ENDIF
     LD DE,(E4J_DA)
     CALL e4j_muls
     LD BC,(E4J_DEN)
     CALL e4j_divs
+e4j_crc_same:
     POP BC
     ADD HL,BC             ; a + ...
     EX DE,HL
@@ -3904,10 +4507,10 @@ e4j_rw_ynext:
     INC IX
     INC IX
     DJNZ e4j_rw_y
-    ; its band rows: [max(R0, row(top)), min(R0 + rows, row(bottom)))
+    ; its band rows within the cell's window: [max(RT, row(top)), min(RB + 1, row(bottom)))
     LD HL,(E4J_T1)
     CALL e4j_row_of
-    LD DE,(E4J_R0)
+    LD DE,(E4J_RT)
     CALL e4j_cmp16
     JR NC,e4j_rw_pf
     EX DE,HL
@@ -3915,14 +4518,8 @@ e4j_rw_pf:
     LD (E4J_RF),HL
     LD HL,(E4J_T1+2)
     CALL e4j_row_of
-    PUSH HL
-    LD HL,(E4J_R0)
-    LD A,(E4J_ROWS)
-    LD E,A
-    LD D,0
-    ADD HL,DE
-    EX DE,HL
-    POP HL
+    LD DE,(E4J_RB)
+    INC DE
     CALL e4j_cmp16
     JR C,e4j_rw_pe
     EX DE,HL
@@ -3955,6 +4552,31 @@ e4j_rw_pe:
     ADD HL,HL
     LD DE,E4J_RMIN
     ADD HL,DE
+    IF E3D_THINGS
+    PUSH HL
+    LD DE,E4J_RMAX-E4J_RMIN
+    ADD HL,DE
+    EX DE,HL              ; DE = RMAX
+    LD HL,(E4J_RE)
+    LD BC,(E4J_RF)
+    OR A
+    SBC HL,BC
+    LD B,L
+    POP HL                ; HL = RMIN
+    LD C,0x80
+e4j_rw_init:
+    LD (HL),0xFF
+    INC HL
+    LD (HL),0x7F
+    INC HL
+    XOR A
+    LD (DE),A
+    INC DE
+    LD A,C
+    LD (DE),A
+    INC DE
+    DJNZ e4j_rw_init
+    ELSE
     PUSH HL
     POP IX                ; RMIN at the first row
     LD HL,(E4J_RE)
@@ -3970,6 +4592,80 @@ e4j_rw_init:
     INC IX
     INC IX
     DJNZ e4j_rw_init
+    ENDIF
+    IF E3D_THINGS
+    LD HL,(E4J_RF)
+    CALL e4j_wb_centre    ; 16 RF + 8
+    LD (E4J_YBM),HL
+    LD HL,(E4J_RE)
+    ADD HL,HL
+    ADD HL,HL
+    ADD HL,HL
+    ADD HL,HL
+    LD DE,-7
+    ADD HL,DE
+    LD (E4J_YTM),HL
+    LD IX,E4J_SCR
+    LD A,(E4J_NPTS)
+    LD (E4J_ANY),A
+e4j_rw_edge:
+    PUSH IX
+    POP IY
+    LD DE,4
+    ADD IY,DE
+    LD A,(E4J_ANY)
+    DEC A
+    JR NZ,e4j_rw_qok
+    LD IY,E4J_SCR
+e4j_rw_qok:
+    LD (E4J_PP),IY
+    LD L,(IX+2)
+    LD H,(IX+3)
+    LD E,(IY+2)
+    LD D,(IY+3)
+    LD A,L
+    CP E
+    JR NZ,e4j_rw_ynz
+    LD A,H
+    CP D
+    JP Z,e4j_rw_next
+e4j_rw_ynz:
+    CALL e4j_cmp16
+    JR C,e4j_rw_ord
+    EX DE,HL
+    PUSH IX
+    PUSH IY
+    POP IX
+    POP IY
+e4j_rw_ord:
+    LD A,D
+    RLA
+    JP C,e4j_rw_next
+    PUSH HL
+    LD HL,(E4J_YBM)
+    OR A
+    SBC HL,DE
+    POP HL
+    JP NC,e4j_rw_next
+    BIT 7,H
+    JR NZ,e4j_rw_keep
+    PUSH DE
+    LD DE,(E4J_YTM)
+    OR A
+    SBC HL,DE
+    ADD HL,DE
+    POP DE
+    JP NC,e4j_rw_next
+e4j_rw_keep:
+    LD (E4J_TOPY),HL
+    LD (E4J_BOTY),DE
+    LD C,(IX+0)
+    LD B,(IX+1)
+    LD (E4J_TOPX),BC
+    LD C,(IY+0)
+    LD B,(IY+1)
+    LD (E4J_BOTX),BC
+    ELSE
     XOR A
     LD (E4J_ANY),A        ; the edge
 e4j_rw_edge:
@@ -4048,7 +4744,41 @@ e4j_rw_ends:
     INC HL
     LD B,(HL)
     LD (E4J_BOTY),BC
+    ENDIF
     ; its rows: [max(RF, row(top)), min(RE, row(bottom)))
+    IF E3D_THINGS
+    LD HL,(E4J_TOPY)
+    BIT 7,H
+    JR NZ,e4j_rwf_rf
+    LD DE,(E4J_YBM)
+    EX DE,HL
+    OR A
+    SBC HL,DE
+    JR NC,e4j_rwf_rf
+    EX DE,HL
+    CALL e4j_row_of
+    JR e4j_rw_f
+e4j_rwf_rf:
+    LD HL,(E4J_RF)
+e4j_rw_f:
+    PUSH HL               ; first
+    LD HL,(E4J_BOTY)
+    LD DE,(E4J_YTM)
+    OR A
+    SBC HL,DE
+    JR NC,e4j_rwe_re
+    ADD HL,DE
+    CALL e4j_row_of
+    JR e4j_rw_e
+e4j_rwe_re:
+    LD HL,(E4J_RE)
+e4j_rw_e:
+    POP DE                ; DE = first, HL = end (both 0..240)
+    OR A
+    SBC HL,DE
+    JP C,e4j_rw_next
+    JP Z,e4j_rw_next
+    ELSE
     LD HL,(E4J_TOPY)
     CALL e4j_row_of
     LD DE,(E4J_RF)
@@ -4070,6 +4800,7 @@ e4j_rw_e:
     OR A
     SBC HL,DE
     JP Z,e4j_rw_next
+    ENDIF
     LD A,L
     LD (E4J_NOUT),A       ; the rows it crosses
     LD (E4J_T2),DE        ; its first row
@@ -4134,6 +4865,9 @@ e4j_rw_one:
     LD HL,(E4J_QR)
     LD DE,(E4J_SR)
     POP BC
+    IF E3D_THINGS
+    ADD HL,BC             ; biased remainder: QR - DY in [-DY, -1]
+    ENDIF
     EXX
     LD HL,(E4J_QX)
     LD A,(E4J_NOUT)
@@ -4185,6 +4919,16 @@ e4j_rw_step:
     ADD HL,DE             ; x += the step
     EXX
     ADD HL,DE             ; the remainder += its step
+    IF E3D_THINGS
+    JR C,e4j_rw_carry
+    EXX
+    JR e4j_rw_row
+e4j_rw_carry:
+    ADD HL,BC             ; - dy: back into [-dy, -1]
+    EXX
+    INC HL
+    JR e4j_rw_row
+    ELSE
     ADD HL,BC             ; - dy: a carry when it reaches dy
     JR C,e4j_rw_carry
     OR A
@@ -4195,7 +4939,14 @@ e4j_rw_carry:
     EXX
     INC HL
     JR e4j_rw_row
+    ENDIF
 e4j_rw_next:
+    IF E3D_THINGS
+    LD IX,(E4J_PP)
+    LD HL,E4J_ANY
+    DEC (HL)
+    JP NZ,e4j_rw_edge
+    ELSE
     LD A,(E4J_NPTS)
     LD B,A
     LD A,(E4J_ANY)
@@ -4203,6 +4954,7 @@ e4j_rw_next:
     LD (E4J_ANY),A
     CP B
     JP C,e4j_rw_edge
+    ENDIF
     ; the polygon's rows' pixels
     LD HL,(E4J_RF)
     LD DE,(E4J_R0)
@@ -4225,6 +4977,53 @@ e4j_rw_next:
     SBC HL,DE
     LD B,L
 e4j_rw_px:
+    IF E3D_THINGS
+    LD A,B
+    EX AF,AF'
+    LD L,(IX+0)
+    LD H,(IX+1)           ; min
+    LD E,(IX+E4J_RMAX-E4J_RMIN)
+    LD D,(IX+E4J_RMAX-E4J_RMIN+1) ; max
+    ; max < min (signed)?
+    LD A,D
+    XOR H
+    JP M,e4j_rwp_signs
+    LD A,E
+    SUB L
+    LD A,D
+    SBC A,H
+    JR C,e4j_rw_none
+    JR e4j_rwp_ok
+e4j_rwp_signs:
+    BIT 7,D
+    JR NZ,e4j_rw_none
+e4j_rwp_ok:
+    PUSH DE
+    CALL e4j_px_of
+    LD (IY+0),L
+    LD (IY+1),H
+    POP HL
+    CALL e4j_px_of
+    LD (IY+E4J_PHI-E4J_PLO),L
+    LD (IY+E4J_PHI-E4J_PLO+1),H
+    JR e4j_rw_pxnext
+e4j_rw_none:
+    XOR A
+    LD (IY+0),A
+    LD (IY+1),A
+    LD (IY+E4J_PHI-E4J_PLO),A
+    LD (IY+E4J_PHI-E4J_PLO+1),A
+e4j_rw_pxnext:
+    INC IX
+    INC IX
+    INC IY
+    INC IY
+    EX AF,AF'
+    LD B,A
+    DJNZ e4j_rw_px
+    OR A
+    RET
+    ELSE
     PUSH BC
     LD L,(IX+0)
     LD H,(IX+1)           ; min
@@ -4262,6 +5061,7 @@ e4j_rw_pxnext:
     DJNZ e4j_rw_px
     OR A
     RET
+    ENDIF
 
 ; e4j_row_of: HL = floor((HL + 7) / 16).
 e4j_row_of:
@@ -4279,6 +5079,30 @@ e4j_row_of:
 
 ; e4j_px_of: HL = floor((HL + 7) / 16) within 0..320.
 e4j_px_of:
+    IF E3D_THINGS
+    BIT 7,H
+    JR NZ,e4j_po_zero
+    LD DE,7
+    ADD HL,DE
+    LD A,H
+    CP 0x14
+    JR NC,e4j_po_320
+    SRL H
+    RR L
+    SRL H
+    RR L
+    SRL H
+    RR L
+    SRL H
+    RR L
+    RET
+e4j_po_320:
+    LD HL,320
+    RET
+e4j_po_zero:
+    LD HL,0
+    RET
+    ELSE
     CALL e4j_row_of
     BIT 7,H
     JR NZ,e4j_po_zero
@@ -4290,7 +5114,9 @@ e4j_px_of:
 e4j_po_zero:
     LD HL,0
     RET
+    ENDIF
 
+    IF E3D_THINGS == 0
 ; e4j_scr_at: HL = SCR + 4 A.
 e4j_scr_at:
     LD L,A
@@ -4300,108 +5126,83 @@ e4j_scr_at:
     LD DE,E4J_SCR
     ADD HL,DE
     RET
+    ENDIF
 
 ; --- Textured faces ---
 
 ; e4j_rot: HL = (the vector at HL . the axis at IY) >> 14 (Q14 axes; the sum
 ; in 32 bits, floor). Clobbers A, BC, DE.
 e4j_rot:
-    LD (E4J_T1),HL
-    LD E,(HL)
-    INC HL
-    LD D,(HL)
-    LD L,(IY+0)
-    LD H,(IY+1)
-    CALL e4j_muls
-    LD (E4J_T2),HL
-    LD (E4J_T2+2),DE
-    LD HL,(E4J_T1)
-    INC HL
-    INC HL
-    LD E,(HL)
-    INC HL
-    LD D,(HL)
-    LD L,(IY+2)
-    LD H,(IY+3)
-    CALL e4j_muls
-    CALL e4j_add_t2
-    LD HL,(E4J_T1)
-    LD DE,4
-    ADD HL,DE
-    LD E,(HL)
-    INC HL
-    LD D,(HL)
-    LD L,(IY+4)
-    LD H,(IY+5)
-    CALL e4j_muls
-    CALL e4j_add_t2
-    LD HL,(E4J_T2)
-    LD DE,(E4J_T2+2)
-    LD A,2
-    CALL e4j_sla32
+    CALL e4j_vdot
+    CALL e4j_sla2
     EX DE,HL
     RET
 
 ; e4j_eyedot: DE:HL = the vector at HL . the eye (32 bits). Clobbers A, BC.
 e4j_eyedot:
-    LD (E4J_T1),HL
-    LD E,(HL)
-    INC HL
-    LD D,(HL)
-    LD HL,(E4J_EX)
-    CALL e4j_muls
-    LD (E4J_T2),HL
-    LD (E4J_T2+2),DE
-    LD HL,(E4J_T1)
-    INC HL
-    INC HL
-    LD E,(HL)
-    INC HL
-    LD D,(HL)
-    LD HL,(E4J_EY)
-    CALL e4j_muls
-    CALL e4j_add_t2
-    LD HL,(E4J_T1)
-    LD DE,4
-    ADD HL,DE
-    LD E,(HL)
-    INC HL
-    LD D,(HL)
-    LD HL,(E4J_EZ)
-    CALL e4j_muls
-    CALL e4j_add_t2
-    LD HL,(E4J_T2)
-    LD DE,(E4J_T2+2)
+    PUSH IY
+    LD IY,E4J_EX
+    CALL e4j_vdot
+    POP IY
     RET
 
 ; e4j_setup: the face at REC's constants (doc spec-units): its normal in
 ; camera space, dc, the shift that keeps N in 15 bits over its corners, Cz,
 ; the axes' gradients, the texture at the eye's foot, its pages.
 e4j_setup:
-    LD HL,(E4J_REC)
-    INC HL
-    INC HL
-    PUSH HL
-    LD IY,E4J_RIGHT
-    CALL e4j_rot
-    LD (E4J_NCX),HL
+    CALL e4j_su_frame
+    CALL e4j_su_pages
+    JR e4j_su_band
+
+e4j_setup_shared:
+    CALL e4j_su_pages
+    LD A,(E4J_RX+23)
+    DEC A
+    CALL e4j_map1
+    CALL e4j_fsa_hl
+    IF E3D_THINGS == 0
+    PUSH DE
+    ENDIF
+    LD DE,E4J_W1
+    ADD HL,DE
+    LD DE,E4J_NCX
+    LD BC,8
+    LDIR
+    LD DE,E4J_AUX
+    LD C,16
+    LDIR
+    LD A,(E4J_RX+23)
+    SUB 2
+    CALL e4j_map1
+    IF E3D_THINGS
+    CALL e4j_fsb_hl
+    LD DE,E4J_W1
+    ADD HL,DE
+    BIT 5,(IY+0)
+    JR Z,e4j_sus_ku
+    LD DE,E4J_SHIFT
+    LD BC,6
+    LDIR
+    LD DE,E4J_KU
+    LD C,8
+    LDIR
+    RET
+e4j_sus_ku:
+    LD BC,6
+    ADD HL,BC
+    LD DE,E4J_KU
+    LD C,8
+    LDIR
+    ELSE
     POP HL
-    PUSH HL
-    LD IY,E4J_UP
-    CALL e4j_rot
-    LD (E4J_NCY),HL
-    POP HL
-    LD IY,E4J_FWD
-    CALL e4j_rot
-    LD (E4J_NCZ),HL
-    ; dc = -(SIDE >> 14)
-    LD HL,(E4J_SIDE)
-    LD DE,(E4J_SIDE+2)
-    LD A,2
-    CALL e4j_sla32
-    EX DE,HL
-    CALL e4j_neg_hl
-    LD (E4J_DC),HL
+    LD DE,E4J_W1
+    ADD HL,DE
+    LD DE,E4J_KU
+    LD BC,8
+    LDIR
+    ENDIF
+
+e4j_su_band:
     ; the largest |N| over the corners: N = ncx x2 + ncy y2 + 320 ncz, x2 =
     ; (x >> 3) - 320, y2 = 240 - (y >> 3)
     LD HL,1
@@ -4507,29 +5308,90 @@ e4j_su_czr:
 e4j_su_cz:
     LD (E4J_CZ),HL
     LD (E4J_CZ+2),DE
-    ; the u axis (at REC + 12) and the v axis (at REC + 20)
+    IF E3D_THINGS == 0
+    LD A,(E4J_FLAGS)
+    AND 8
+    RET NZ
+    LD HL,(E4J_LU0)
+    LD IX,E4J_LU0F
+    CALL e4j_su_l0f
+    LD HL,(E4J_LV0)
+    LD IX,E4J_LV0F
+    CALL e4j_su_l0f
+    ; the steps a 16-pixel segment: 32 ncx << (16 - shift), 32 aux, 32 avx
+    LD HL,(E4J_NCX)
+    CALL e4j_sx_hl
+    LD A,(E4J_SHIFT)
+    LD B,A
+    LD A,21
+    SUB B
+    CALL e4j_sla32
+    LD (E4J_NSTEP),HL
+    LD (E4J_NSTEP+2),DE
+    LD HL,(E4J_AUX)
+    LD IX,E4J_ASU
+    CALL e4j_su_as
+    LD HL,(E4J_AVX)
+    LD IX,E4J_ASV
+e4j_su_as:
+    LD A,5
+    JR e4j_su_s32
+e4j_su_l0f:
+    LD A,12
+e4j_su_s32:
+    PUSH AF
+    CALL e4j_sx_hl
+    POP AF
+    CALL e4j_sla32
+    JP e4j_st32
+    ELSE
+    RET
+    ENDIF
+
+e4j_su_frame:
+    LD HL,(E4J_REC)
+    INC HL
+    INC HL
+    PUSH HL
+    LD IY,E4J_RIGHT
+    CALL e4j_rot
+    LD (E4J_NCX),HL
+    POP HL
+    PUSH HL
+    LD IY,E4J_UP
+    CALL e4j_rot
+    LD (E4J_NCY),HL
+    POP HL
+    LD IY,E4J_FWD
+    CALL e4j_rot
+    LD (E4J_NCZ),HL
+    LD HL,(E4J_SIDE)
+    LD DE,(E4J_SIDE+2)
+    CALL e4j_sla2
+    EX DE,HL
+    CALL e4j_neg_hl
+    LD (E4J_DC),HL
     LD HL,(E4J_REC)
     LD DE,12
     ADD HL,DE
+    PUSH HL
     LD IX,E4J_AUX
     CALL e4j_su_axis
-    LD HL,(E4J_REC)
-    LD DE,20
-    ADD HL,DE
-    LD IX,E4J_AVX
-    CALL e4j_su_axis
-    ; k for each: ((axis . eye) >> 4) + offset 256
-    LD HL,(E4J_REC)
-    LD DE,12
-    ADD HL,DE
+    POP HL
+    PUSH HL
     LD IX,E4J_KU
     CALL e4j_su_k
-    LD HL,(E4J_REC)
-    LD DE,20
+    POP HL
+    LD DE,8
     ADD HL,DE
+    PUSH HL
+    LD IX,E4J_AVX
+    CALL e4j_su_axis
+    POP HL
     LD IX,E4J_KV
-    CALL e4j_su_k
-    ; the pages
+    JP e4j_su_k
+
+e4j_su_pages:
     LD IX,(E4J_REC)
     LD A,(E4J_TEX0)
     ADD A,(IX+10)
@@ -4552,40 +5414,6 @@ e4j_su_cz:
     LD L,(IX+36)
     LD H,(IX+37)
     LD (E4J_LV0),HL
-    LD HL,(E4J_LU0)
-    CALL e4j_sx_hl
-    LD A,12
-    CALL e4j_sla32
-    LD IX,E4J_LU0F
-    CALL e4j_st32
-    LD HL,(E4J_LV0)
-    CALL e4j_sx_hl
-    LD A,12
-    CALL e4j_sla32
-    LD IX,E4J_LV0F
-    CALL e4j_st32
-    ; the steps a 16-pixel segment: 32 ncx << (16 - shift), 32 aux, 32 avx
-    LD HL,(E4J_NCX)
-    CALL e4j_sx_hl
-    LD A,(E4J_SHIFT)
-    LD B,A
-    LD A,21
-    SUB B
-    CALL e4j_sla32
-    LD (E4J_NSTEP),HL
-    LD (E4J_NSTEP+2),DE
-    LD HL,(E4J_AUX)
-    CALL e4j_sx_hl
-    LD A,5
-    CALL e4j_sla32
-    LD (E4J_ASU),HL
-    LD (E4J_ASU+2),DE
-    LD HL,(E4J_AVX)
-    CALL e4j_sx_hl
-    LD A,5
-    CALL e4j_sla32
-    LD (E4J_ASV),HL
-    LD (E4J_ASV+2),DE
     RET
 
 ; e4j_sra3: HL >>= 3 (arithmetic).
@@ -4732,12 +5560,7 @@ e4j_tx_body:
     CALL e4j_x2_of        ; X2 = 2 sx + 1 - 320
     CALL e4j_gradients    ; N, AU, AV at X2
     CALL e4j_exact
-    LD HL,(E4J_U1)
-    LD (E4J_U0),HL
-    LD HL,(E4J_V1)
-    LD (E4J_V0),HL
-    LD HL,(E4J_L1)
-    LD (E4J_L0),HL
+    CALL e4j_tx_u1u0
 e4j_tx_segment:
     ; the segment's end: min(sx + 16, the span's end)
     LD HL,(E4J_SX)
@@ -4761,23 +5584,14 @@ e4j_tx_full:
     LD (E4J_EXR),HL
     ; a whole segment: the gradients step
     LD IX,E4J_N
-    CALL e4j_ld32
-    LD IX,E4J_NSTEP
-    CALL e4j_add32_ix
-    LD IX,E4J_N
-    CALL e4j_st32
+    LD IY,E4J_NSTEP
+    CALL e4j_tx_adv
     LD IX,E4J_AU
-    CALL e4j_ld32
-    LD IX,E4J_ASU
-    CALL e4j_add32_ix
-    LD IX,E4J_AU
-    CALL e4j_st32
+    LD IY,E4J_ASU
+    CALL e4j_tx_adv
     LD IX,E4J_AV
-    CALL e4j_ld32
-    LD IX,E4J_ASV
-    CALL e4j_add32_ix
-    LD IX,E4J_AV
-    CALL e4j_st32
+    LD IY,E4J_ASV
+    CALL e4j_tx_adv
 e4j_tx_exact:
     CALL e4j_exact
     ; the steps a pixel: floor((s16)(end - start) / length)
@@ -4806,12 +5620,7 @@ e4j_tx_exact:
     LD (E4J_DL),HL
     CALL e4j_tx_pixels
     ; the next segment
-    LD HL,(E4J_U1)
-    LD (E4J_U0),HL
-    LD HL,(E4J_V1)
-    LD (E4J_V0),HL
-    LD HL,(E4J_L1)
-    LD (E4J_L0),HL
+    CALL e4j_tx_u1u0
     LD HL,(E4J_EXR)
     LD (E4J_SX),HL
     LD DE,(E4J_X1)
@@ -4827,6 +5636,20 @@ e4j_tx_next:
     CP B
     JP C,e4j_tx_row
     JP e4j_slot2_own
+e4j_tx_u1u0:
+    LD HL,E4J_U1
+    LD DE,E4J_U0
+    LD BC,6
+    LDIR
+    RET
+e4j_tx_adv:
+    CALL e4j_ld32
+    PUSH IX
+    PUSH IY
+    POP IX
+    CALL e4j_add32_ix
+    POP IX
+    JP e4j_st32
 
 ; e4j_tx_step: HL = floor(HL (s16) / C), C = 1..16. Keeps C.
 e4j_tx_step:
@@ -5418,28 +6241,27 @@ e4j_tl_len:
     LD DE,E4J_THTAB+1
     LDIR
     ; each one's depth: its centre less the eye, onto the forward axis
-    XOR A
+    LD A,(E4J_THTAB)
+    LD B,A
+    LD IX,E4J_THTAB+1
+    LD HL,E4J_THZ
 e4j_tl_z:
-    LD (E4J_THI),A
-    CALL e4j_th_entry
+    PUSH BC
+    PUSH HL
+    PUSH IX
     CALL e4j_th_dvec
     LD IX,E4J_FWD
     CALL e4j_dot12
-    LD A,(E4J_THI)
-    LD L,A
-    LD H,0
-    ADD HL,HL
-    LD BC,E4J_THZ
-    ADD HL,BC
+    POP IX
+    LD BC,14
+    ADD IX,BC
+    POP HL
     LD (HL),E
     INC HL
     LD (HL),D
-    LD A,(E4J_THTAB)
-    LD B,A
-    LD A,(E4J_THI)
-    INC A
-    CP B
-    JR C,e4j_tl_z
+    INC HL
+    POP BC
+    DJNZ e4j_tl_z
 e4j_tl_pics:
     LD HL,E4J_W1+0x3B51
     LD DE,E4J_THWP
@@ -5507,25 +6329,33 @@ e4j_th_cell:
     LD A,(E4J_THTAB)
     OR A
     RET Z
+    LD IX,E4J_THTAB+1
     XOR A
 e4j_tc_thing:
     LD (E4J_THI),A
-    CALL e4j_th_entry
     LD B,(IX+9)
+    LD A,B
+    OR A
+    JR Z,e4j_tc_next
     LD A,(E4J_CUR)
+    PUSH IX
 e4j_tc_cell:
     CP (IX+10)
     JR Z,e4j_tc_in
     INC IX
     DJNZ e4j_tc_cell
+    POP IX
     JR e4j_tc_next
 e4j_tc_in:
+    POP IX
     LD A,(E4J_THI)
     LD HL,E4J_THMASK
     CALL e4j_th_bit
     OR (HL)
     LD (HL),A
 e4j_tc_next:
+    LD DE,14
+    ADD IX,DE
     LD A,(E4J_THTAB)
     LD B,A
     LD A,(E4J_THI)
@@ -5559,13 +6389,19 @@ e4j_tb_shift:
 ; e4j_th_split: THMASK's things in front of the plane at IX (the node's)
 ; into THF, the others into THB. Keeps IX and BC.
 e4j_th_split:
-    PUSH BC
-    PUSH IX
     LD HL,0
     LD (E4J_THF),HL
     LD (E4J_THF+2),HL
     LD (E4J_THB),HL
     LD (E4J_THB+2),HL
+    LD HL,(E4J_THMASK)
+    LD A,H
+    OR L
+    LD HL,E4J_THMASK+2
+    OR (HL)
+    RET Z
+    PUSH BC
+    PUSH IX
     LD HL,E4J_EX
     LD DE,E4J_THSAVE
     LD BC,6
@@ -5575,7 +6411,16 @@ e4j_ts_thing:
     LD (E4J_THI),A
     LD HL,E4J_THMASK
     CALL e4j_th_bit
-    AND (HL)
+    LD C,(HL)
+    INC C
+    DEC C
+    JR NZ,e4j_ts_test
+    LD A,(E4J_THI)
+    OR 7
+    LD (E4J_THI),A
+    JR e4j_ts_next
+e4j_ts_test:
+    AND C
     JR Z,e4j_ts_next
     CALL e4j_th_entry
     PUSH IX
@@ -5658,7 +6503,16 @@ e4j_tf_thing:
     LD (E4J_THI),A
     LD HL,E4J_THMASK
     CALL e4j_th_bit
-    AND (HL)
+    LD C,(HL)
+    INC C
+    DEC C
+    JR NZ,e4j_tf_test
+    LD A,(E4J_THI)
+    OR 7
+    LD (E4J_THI),A
+    JR e4j_tf_next
+e4j_tf_test:
+    AND C
     JR Z,e4j_tf_next
     LD A,(E4J_THI)
     LD L,A
@@ -5792,16 +6646,22 @@ e4j_to_size:
     LD (E4J_THTP),HL
     ; each band row: c = 16 (R0 + r) + 8 - top, within 0..height-1
     XOR A
+    LD (E4J_THN),A
 e4j_to_row:
     LD (E4J_THR),A
+    LD L,A
+    LD H,0
+    LD DE,E4J_LWC
+    ADD HL,DE
+    LD A,(HL)
+    OR A
+    JP Z,e4j_to_next
+    LD A,(E4J_THR)
     LD HL,(E4J_R0)
     LD E,A
     LD D,0
     ADD HL,DE
-    ADD HL,HL
-    ADD HL,HL
-    ADD HL,HL
-    ADD HL,HL
+    CALL e4j_tw_x16
     LD DE,8
     ADD HL,DE
     LD DE,(E4J_THTP)
@@ -5813,7 +6673,7 @@ e4j_to_row:
     OR A
     SBC HL,DE
     POP HL
-    JP NC,e4j_to_next     ; below it
+    RET NC                ; below it
     ; v = c h / height
     LD A,(E4J_THPH)
     LD E,A
@@ -5821,7 +6681,7 @@ e4j_to_row:
     CALL e4j_mulu
     LD BC,(E4J_THHT)
     CALL e4j_divs
-    ; its row's runs
+    LD A,L
     ADD HL,HL
     LD DE,(E4J_THREC)
     ADD HL,DE
@@ -5832,86 +6692,52 @@ e4j_to_row:
     LD D,(HL)
     LD HL,(E4J_THREC)
     ADD HL,DE
-    LD A,(HL)
-    OR A
-    JP Z,e4j_to_next
-    LD (E4J_THN),A
-    INC HL
-    LD (E4J_THRUN),HL
-e4j_to_run:
-    LD HL,(E4J_THRUN)
-    LD A,(HL)
-    CALL e4j_th_x         ; lo
-    LD (E4J_THLO),HL
-    LD HL,(E4J_THRUN)
-    INC HL
-    LD A,(HL)
-    CALL e4j_th_x         ; hi
-    LD (E4J_THHI),HL
-    LD DE,(E4J_THLO)
-    OR A
-    SBC HL,DE
-    JR Z,e4j_to_more
-    JR C,e4j_to_more
-    ; its colour at the thing's level: the colormap's (level, colour)
-    LD HL,(E4J_THRUN)
-    INC HL
-    INC HL
-    LD A,(HL)             ; the run's colour (the picture's page still in slot 1)
-    CALL e4j_th_swap
-    PUSH AF
-    LD A,(E4J_CMAP)
-    CALL e4j_map1
-    POP AF
-    LD L,A
-    LD A,(E4J_THLEV)
-    ADD A,0x40
-    LD H,A
-    LD A,(HL)
-    PUSH AF
-    LD A,(E4J_THPG)
-    CALL e4j_map1         ; (clobbers BC)
-    POP AF
-    LD HL,(E4J_SPP)
-    LD (HL),1             ; FLAT, its colour
-    INC HL
-    LD (HL),A
-    INC HL
-    LD (E4J_SPP),HL
-    ; its spans in the window
+    LD B,(HL)
+    INC B
+    DEC B
+    JR Z,e4j_to_next
+    LD (E4J_THLO),A       ; v
+    CALL e4j_pic_ensure
     LD A,(E4J_THR)
-    LD (E4J_ROW),A
-    LD (E4J_PR0),A
-    INC A
-    LD (E4J_PR1),A
-    DEC A
+    LD L,A
+    LD H,0
+    LD DE,E4J_LWC
+    ADD HL,DE
+    LD B,(HL)
     LD L,A
     LD H,0
     ADD HL,HL
+    LD DE,E4J_LWO
+    ADD HL,DE
+    LD E,(HL)
+    INC HL
+    LD D,(HL)
+    EX DE,HL
+    LD DE,(E4J_SPP)
+e4j_to_span:
+    LD A,7                ; PSPAN: row, v, x0, x1
+    LD (DE),A
+    INC DE
+    LD A,(E4J_THR)
+    LD (DE),A
+    INC DE
+    LD A,(E4J_THLO)
+    LD (DE),A
+    INC DE
+    PUSH BC
+    LDI
+    LDI
+    LDI
+    LDI
+    POP BC
     PUSH HL
-    LD DE,E4J_PLO
-    ADD HL,DE
-    LD DE,(E4J_THLO)
-    LD (HL),E
-    INC HL
-    LD (HL),D
+    LD HL,E4J_SPANEND-60
+    OR A
+    SBC HL,DE
     POP HL
-    LD DE,E4J_PHI
-    ADD HL,DE
-    LD DE,(E4J_THHI)
-    LD (HL),E
-    INC HL
-    LD (HL),D
-    CALL e4j_th_spans
-e4j_to_more:
-    LD HL,(E4J_THRUN)
-    INC HL
-    INC HL
-    INC HL
-    LD (E4J_THRUN),HL
-    LD HL,E4J_THN
-    DEC (HL)
-    JP NZ,e4j_to_run
+    JP C,e4j_bad
+    DJNZ e4j_to_span
+    LD (E4J_SPP),DE
 e4j_to_next:
     LD A,(E4J_ROWS)
     LD B,A
@@ -5921,30 +6747,44 @@ e4j_to_next:
     JP C,e4j_to_row
     RET
 
-; e4j_th_spans: row ROW's spans in the window met with the run (PLO, PHI)
-; as SPAN records.
-e4j_th_spans:
-    CALL e4j_row_spans
-e4j_tsp_next:
-    CALL e4j_next_span
-    RET C
-    LD A,(E4J_THFLG)
-    BIT 7,A
-    JR NZ,e4j_tsp_shim
-    PUSH DE
-    PUSH HL
+; e4j_pic_ensure: writes PICTURE (op 6, 12 bytes) once when E4J_THN is 0.
+e4j_pic_ensure:
+    LD A,(E4J_THN)
+    OR A
+    RET NZ
+    INC A
+    LD (E4J_THN),A
     LD HL,(E4J_SPP)
-    LD (HL),4             ; SPAN: row, from, to
+    LD (HL),6
     INC HL
-    LD A,(E4J_ROW)
+    LD A,(E4J_THPG)
     LD (HL),A
     INC HL
-    POP DE
+    LD DE,(E4J_THREC)
+    RES 6,D
     LD (HL),E
     INC HL
     LD (HL),D
     INC HL
-    POP DE
+    LD A,(E4J_THPW)
+    LD (HL),A
+    INC HL
+    LD A,(E4J_THPH)
+    LD (HL),A
+    INC HL
+    LD A,(E4J_THLEV)
+    AND 63
+    LD (HL),A
+    INC HL
+    LD A,(E4J_THFLG)
+    LD (HL),A
+    INC HL
+    LD DE,(E4J_THLF)
+    LD (HL),E
+    INC HL
+    LD (HL),D
+    INC HL
+    LD DE,(E4J_THWD)
     LD (HL),E
     INC HL
     LD (HL),D
@@ -5953,83 +6793,8 @@ e4j_tsp_next:
     LD DE,E4J_SPANEND-60
     OR A
     SBC HL,DE
-    JP NC,e4j_bad
-    JR e4j_tsp_next
-    ; a shimmer: one pixel of every four, x & 3 = the flags' bits 5-6, while
-    ; the span program has room to spare (a whole frame's worth of them
-    ; would fill it: past that they are left out)
-e4j_tsp_shim:
-    RLCA
-    RLCA
-    RLCA
-    AND 3
-    SUB L
-    AND 3
-    LD C,A
-    LD B,0
-    ADD HL,BC             ; the first such x at or after from
-e4j_tsh_x:
-    PUSH HL
-    OR A
-    SBC HL,DE
-    POP HL
-    JR NC,e4j_tsp_next    ; past to
-    PUSH DE
-    PUSH HL
-    LD HL,(E4J_SPP)
-    LD DE,E4J_SPANEND-0x800
-    OR A
-    SBC HL,DE
-    ADD HL,DE
-    POP DE                ; x
-    JR NC,e4j_tsh_full
-    LD (HL),4             ; SPAN: row, x, x + 1
-    INC HL
-    LD A,(E4J_ROW)
-    LD (HL),A
-    INC HL
-    LD (HL),E
-    INC HL
-    LD (HL),D
-    INC HL
-    INC DE
-    LD (HL),E
-    INC HL
-    LD (HL),D
-    INC HL
-    LD (E4J_SPP),HL
-    EX DE,HL
-    INC HL
-    INC HL
-    INC HL                ; x + 4
-    POP DE
-    JR e4j_tsh_x
-e4j_tsh_full:
-    POP DE
-    JR e4j_tsp_next
-
-; e4j_th_swap: A = colour A as the thing's flags draw it: of ramp 1 (16-31),
-; in the ramp of their bits 0-3 instead (0: as it is). Keeps HL.
-e4j_th_swap:
-    LD C,A
-    LD A,(E4J_THFLG)
-    AND 0x0F
-    LD B,A
-    LD A,C
-    RET Z
-    AND 0xF0
-    CP 0x10
-    LD A,C
-    RET NZ
-    AND 0x0F
-    LD C,A
-    LD A,B
-    RLCA
-    RLCA
-    RLCA
-    RLCA
-    OR C
-    RET
+    RET C
+    JP e4j_bad
 
 ; e4j_th_q: HL = 2560 DE / THZC (toward zero); CF = 1 past +-THOFF.
 e4j_th_q:
@@ -6068,43 +6833,6 @@ e4j_th_size:
     SBC HL,DE
     CCF                   ; CF = 1 when past it
     POP HL
-    RET
-
-; e4j_th_x: HL = clamp((left + A width / w + 7) >> 4, 0, 320).
-e4j_th_x:
-    LD L,A
-    LD H,0
-    LD DE,(E4J_THWD)
-    CALL e4j_mulu
-    LD A,(E4J_THPW)
-    LD C,A
-    LD B,0
-    CALL e4j_divs
-    LD DE,(E4J_THLF)
-    ADD HL,DE
-e4j_tx_round:
-    LD DE,7
-    ADD HL,DE
-    SRA H
-    RR L
-    SRA H
-    RR L
-    SRA H
-    RR L
-    SRA H
-    RR L
-    BIT 7,H
-    JR Z,e4j_tx_pos
-    LD HL,0
-    RET
-e4j_tx_pos:
-    LD DE,321
-    PUSH HL
-    OR A
-    SBC HL,DE
-    POP HL
-    RET C
-    LD HL,320
     RET
 
 ; e4j_th_weapon: the weapon in view (THWP), its picture's runs over the whole
@@ -6148,6 +6876,7 @@ e4j_th_weapon:
     SBC HL,DE
     LD (E4J_THTP),HL
     XOR A
+    LD (E4J_THN),A
 e4j_tw_row:
     LD (E4J_THR),A
     LD HL,(E4J_R0)
@@ -6166,12 +6895,13 @@ e4j_tw_row:
     OR A
     SBC HL,DE
     POP HL
-    JP NC,e4j_tw_next
+    RET NC
     LD DE,0
     LD A,(E4J_THWP+5)
     LD C,A
     LD B,0
     CALL e4j_divs         ; v = c / s
+    LD A,L
     ADD HL,HL
     LD DE,(E4J_THREC)
     ADD HL,DE
@@ -6182,78 +6912,35 @@ e4j_tw_row:
     LD D,(HL)
     LD HL,(E4J_THREC)
     ADD HL,DE
-    LD A,(HL)
-    OR A
-    JP Z,e4j_tw_next
-    LD (E4J_THN),A
-    INC HL
-    LD (E4J_THRUN),HL
-e4j_tw_run:
-    LD HL,(E4J_THRUN)
-    LD A,(HL)
-    CALL e4j_tw_x
-    LD (E4J_THLO),HL
-    LD HL,(E4J_THRUN)
-    INC HL
-    LD A,(HL)
-    CALL e4j_tw_x
-    LD (E4J_THHI),HL
-    LD DE,(E4J_THLO)
-    OR A
-    SBC HL,DE
-    JR Z,e4j_tw_more
-    JR C,e4j_tw_more
-    LD HL,(E4J_THRUN)
-    INC HL
-    INC HL
-    LD A,(HL)             ; its colour
-    PUSH AF
-    LD A,(E4J_CMAP)
-    CALL e4j_map1
-    POP AF
-    LD L,A
-    LD A,(E4J_THLEV)
-    ADD A,0x40
-    LD H,A
-    LD A,(HL)             ; at the weapon's level
-    PUSH AF
-    LD A,(E4J_THPG)
-    CALL e4j_map1
-    POP AF
+    LD B,(HL)
+    INC B
+    DEC B
+    JR Z,e4j_tw_next
+    LD (E4J_THLO),A       ; v
+    CALL e4j_pic_ensure
     LD HL,(E4J_SPP)
-    LD (HL),1             ; FLAT, its colour
-    INC HL
-    LD (HL),A
-    INC HL
-    LD (HL),4             ; SPAN: the row, lo, hi
+    LD (HL),7             ; PSPAN: row, v, 0, 320
     INC HL
     LD A,(E4J_THR)
     LD (HL),A
     INC HL
-    LD DE,(E4J_THLO)
-    LD (HL),E
+    LD A,(E4J_THLO)
+    LD (HL),A
     INC HL
-    LD (HL),D
+    XOR A
+    LD (HL),A
     INC HL
-    LD DE,(E4J_THHI)
-    LD (HL),E
+    LD (HL),A
     INC HL
-    LD (HL),D
+    LD (HL),0x40
+    INC HL
+    LD (HL),0x01
     INC HL
     LD (E4J_SPP),HL
     LD DE,E4J_SPANEND-60
     OR A
     SBC HL,DE
     JP NC,e4j_bad
-e4j_tw_more:
-    LD HL,(E4J_THRUN)
-    INC HL
-    INC HL
-    INC HL
-    LD (E4J_THRUN),HL
-    LD HL,E4J_THN
-    DEC (HL)
-    JR NZ,e4j_tw_run
 e4j_tw_next:
     LD A,(E4J_ROWS)
     LD B,A
@@ -6279,13 +6966,6 @@ e4j_tw_x16:
     ADD HL,HL
     ADD HL,HL
     RET
-
-; e4j_tw_x: HL = clamp((left + A s + 7) >> 4, 0, 320).
-e4j_tw_x:
-    CALL e4j_tw_scale
-    LD DE,(E4J_THLF)
-    ADD HL,DE
-    JP e4j_tx_round
     ENDIF
 
 ; --- Tables ---

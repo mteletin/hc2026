@@ -1,3 +1,4 @@
+using Hc2000.Machine.Io;
 using Hc2000.Machine.Memory;
 using Hc2000.Machine.Timing;
 using Hc2000.Z80;
@@ -9,7 +10,9 @@ namespace Hc2000.Machine.Expansion;
 /// but when we go off spec we don't need that anymore... starting with 140MHz and upwards we can drop perfect HC2000 and
 /// Z80 timings if that helps". At those clocks the main Z80 is not driven one scheduled bus effect at a time: between two
 /// events of anything else it runs whole plain instructions on a bus of its own, and stops before the first instruction
-/// that touches a port, HALTs, sits on an IF1 trap address, or could end at or after the next event (or the frame's end).
+/// that touches a port (but a steady read or write: <see cref="ISteadyReadDevice"/>, such as the X2's busy bit a program
+/// polls, and <see cref="ISteadyWriteDevice"/>, such as a request's bytes), HALTs, sits on an IF1 trap address, or could
+/// end at or after the next event (or the frame's end).
 /// Every other device (units, cards, DMA, the frame clock) therefore still meets the main's memory and ports in the
 /// machine's order; the instructions themselves are the same Z80. What is dropped: the video, which samples lazily at the
 /// next event, may show a screen write of the quantum a little early, and there is no contention.
@@ -50,6 +53,7 @@ public sealed partial class ExpansionFrontierDriver
             Cancel(0);
             var limit = LogicalTime.Tick(burstHorizon);
             if (scheduler.TryPeekNextTime(out var next) && next < limit) limit = next;
+            limit = CapAtFlights(limit);
             // The last T-state the quantum may reach: its exact time stays strictly before the limit (solved from the
             // rate; the same counter a search by ExactTimeAt finds).
             var start = main.TStates;
@@ -82,15 +86,16 @@ public sealed partial class ExpansionFrontierDriver
             }
             else quantumBlockedUntil = limit;
             if (count > 0) LandMainAtItsTime();
-            else Synchronize();
+            else SynchronizeChanged();
         }
         finally { bus.End(); }
         return count > 0;
     }
 
-    /// <summary>-1 when the main's instruction at <paramref name="pc"/> must stay on the frontier path (a port access,
-    /// HALT, an IF1 trap address, code the managed map does not let it execute, a long prefix chain); otherwise the count
-    /// of its DD/FD prefixes.</summary>
+    /// <summary>-1 when the main's instruction at <paramref name="pc"/> must stay on the frontier path (a port access
+    /// other than a steady read or write, block I/O, HALT, an IF1 trap address, code the managed map does not let it
+    /// execute, a long prefix chain); otherwise the count of its DD/FD prefixes. The port comes from the main's registers
+    /// as they stand before the instruction (A and n, or BC), which is what the instruction will use.</summary>
     private int MainNextVisible(MainQuantumBus bus, ushort pc)
     {
         var traps = memory.Profile.If1Traps;
@@ -101,7 +106,13 @@ public sealed partial class ExpansionFrontierDriver
             if (!bus.TryCode(pc, out var op)) return -1;
             if (op is not (0xDD or 0xFD))
             {
-                if (op is 0x76 or 0xDB or 0xD3) return -1;
+                if (op == 0x76) return -1;
+                if (op is 0xDB or 0xD3)
+                {
+                    if (!bus.TryCode(unchecked((ushort)(pc + 1)), out var n)) return -1;
+                    var port = (ushort)(main.R.A << 8 | n);
+                    return (op == 0xDB ? mainPorts.ReadIsSteady(port) : mainPorts.WriteIsSteady(port)) ? prefixes : -1;
+                }
                 if (op is 0xED or 0xCB)
                 {
                     var after = unchecked((ushort)(pc + 1));
@@ -109,7 +120,8 @@ public sealed partial class ExpansionFrontierDriver
                     if (op == 0xED)
                     {
                         if (!bus.TryCode(after, out var e)) return -1;
-                        if (e is >= 0x40 and <= 0x7F && (e & 7) <= 1) return -1;                              // IN r,(C) / OUT (C),r
+                        if (e is >= 0x40 and <= 0x7F && (e & 7) == 1 && !mainPorts.WriteIsSteady(main.R.BC)) return -1;  // OUT (C),r
+                        if (e is >= 0x40 and <= 0x7F && (e & 7) == 0 && !mainPorts.ReadIsSteady(main.R.BC)) return -1;   // IN r,(C)
                         if (e is 0xA2 or 0xA3 or 0xAA or 0xAB or 0xB2 or 0xB3 or 0xBA or 0xBB) return -1;         // block I/O
                     }
                 }
@@ -255,9 +267,11 @@ public sealed partial class ExpansionFrontierDriver
             }
         }
 
-        // Ports and the interrupt vector never belong to a quantum (MainNextVisible stops before them; no line is raised).
-        public byte In(ushort port) => throw new InvalidOperationException("A main quantum reached a port read.");
-        public void Out(ushort port, byte value) => throw new InvalidOperationException("A main quantum reached a port write.");
+        // A steady read or write (MainNextVisible let only those in) is made in place, at the drained device frontier: no
+        // event lies between it and the quantum's start, so the device is as the frontier path would find it, and neither
+        // uses the time. The interrupt vector never belongs to a quantum (no line is raised inside one).
+        public byte In(ushort port) => driver.mainPorts.Read(port, driver.scheduler.Now);
+        public void Out(ushort port, byte value) => driver.mainPorts.Write(port, value, driver.scheduler.Now);
         public byte IntVector() => throw new InvalidOperationException("A main quantum accepted an interrupt.");
         public void Contend(ushort address, int tstates) { }
     }

@@ -42,6 +42,12 @@ public sealed class CpuPortView
 
     public void Write(ushort port, byte value, long masterTick, bool m1 = false) =>
         decoder.Write(in origin, port, value, masterTick, m1);
+
+    /// <summary>Whether this origin's read of <paramref name="port"/> is steady (see <see cref="ISteadyReadDevice"/>).</summary>
+    public bool ReadIsSteady(ushort port) => decoder.ReadIsSteady(in origin, port);
+
+    /// <summary>Whether this origin's write to <paramref name="port"/> is steady (see <see cref="ISteadyWriteDevice"/>).</summary>
+    public bool WriteIsSteady(ushort port) => decoder.WriteIsSteady(in origin, port);
 }
 
 /// <summary>Called on the emulation thread after the caller drains device time to masterTick.</summary>
@@ -49,6 +55,27 @@ public interface IPortDevice
 {
     byte Read(ushort port, long masterTick);
     void Write(ushort port, byte value, long masterTick);
+}
+
+/// <summary>A device some of whose port reads are steady: the value a read gives follows from the device's state alone,
+/// which changes only in the device's own scheduled events, in the main's accesses to it and in host operations, and the
+/// read uses no time and changes nothing but what only the main's own later accesses read (a response cursor of its
+/// own, say). Between two events of the machine such a read gives what the frontier path would, so the main may take it
+/// inside a quantum that ends before the next event (hc2000-fast-emulation, the main's quanta). A read that depends on
+/// the time, or that moves state another CPU or an event reads (an interrupt line, a shared FIFO), is not steady.</summary>
+public interface ISteadyReadDevice
+{
+    bool ReadIsSteady(ushort port);
+}
+
+/// <summary>A device some of whose port writes are steady: the write uses no time (a tick it is given only checks that
+/// the device is drained), schedules nothing and raises no line, and what it changes is read only by the main's own later
+/// accesses or by the device's events. Made anywhere between two events of the machine it leaves the device as the
+/// frontier path would, so the main may make it inside a quantum (hc2000-fast-emulation: a request goes to the expansion
+/// root, and a frame to the X2, one OUT a byte).</summary>
+public interface ISteadyWriteDevice
+{
+    bool WriteIsSteady(ushort port);
 }
 
 public sealed class PortDevice(Func<ushort, long, byte>? read = null,
@@ -132,6 +159,41 @@ public sealed class PortDecoder
 
     public void Write(ushort port, byte value, long masterTick, bool m1 = false) =>
         Write(in mainOrigin, port, value, masterTick, m1);
+
+    /// <summary>Whether a read of <paramref name="port"/> by <paramref name="origin"/> is steady: no device answers it
+    /// (it floats high), or the device that does says its read is steady (<see cref="ISteadyReadDevice"/>). Never with an
+    /// observer, which must see every access in its place.</summary>
+    internal bool ReadIsSteady(in CpuPortOrigin origin, ushort port) => Steady(port, PortAccess.Read);
+
+    /// <summary>Whether a write to <paramref name="port"/> by <paramref name="origin"/> is steady: no device takes it, or
+    /// the device that does says its write is steady (<see cref="ISteadyWriteDevice"/>). Never with an observer.</summary>
+    internal bool WriteIsSteady(in CpuPortOrigin origin, ushort port) => Steady(port, PortAccess.Write);
+
+    private bool Steady(ushort port, PortAccess access)
+    {
+        if (Observer is not null) return false;
+        steady ??= new byte[65536];
+        // Per port two bits a direction: looked up, and steady (the mappings never change).
+        var shift = access == PortAccess.Read ? 0 : 2;
+        var known = steady[port] >> shift & 3;
+        if (known == 0)
+        {
+            var answer = true;
+            foreach (var row in mappings)
+                if ((row.Access & access) != 0 && (port & row.Mask) == row.Match)
+                {
+                    answer = access == PortAccess.Read
+                        ? row.Device is ISteadyReadDevice reads && reads.ReadIsSteady(port)
+                        : row.Device is ISteadyWriteDevice writes && writes.WriteIsSteady(port);
+                    break;
+                }
+            known = answer ? 3 : 1;
+            steady[port] |= (byte)(known << shift);
+        }
+        return known == 3;
+    }
+
+    private byte[]? steady;
 
     internal void Write(in CpuPortOrigin origin, ushort port, byte value, long masterTick, bool m1)
     {

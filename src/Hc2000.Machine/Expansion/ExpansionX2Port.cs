@@ -18,7 +18,7 @@ internal sealed record X2PortState(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int QueryCursor = 0);
 
 /// <summary>Bounded, uncomposed X2 register adapter. Port admission belongs to the host decoder.</summary>
-internal sealed class ExpansionX2Port : IPortDevice
+internal sealed class ExpansionX2Port : IPortDevice, ISteadyReadDevice, ISteadyWriteDevice
 {
     internal const ushort CommandPort = 0x759d, DataPort = 0x769d, SelectorPort = 0x779d;
     internal const byte CommandService = 1;
@@ -56,6 +56,14 @@ internal sealed class ExpansionX2Port : IPortDevice
     internal IReadOnlyList<PortMapping> Mappings() =>
         [new(CommandPort, 0xffff, this, PortAccess.ReadWrite), new(DataPort, 0xffff, this, PortAccess.ReadWrite),
          new(SelectorPort, 0xffff, this, PortAccess.ReadWrite)];
+
+    /// <summary>The status and the result are steady: they change only in the engine's completion event, at the video
+    /// boundary (a frame event) and in writes to the card. The selector's receipt moves a cursor, so it is not.</summary>
+    public bool ReadIsSteady(ushort port) => port is CommandPort or DataPort;
+
+    /// <summary>A data byte is steady: it goes to the frame being collected, or to the console, neither of which uses the
+    /// time; the frame counts only at its submit (a command write, which is not steady).</summary>
+    public bool WriteIsSteady(ushort port) => port == DataPort;
 
     public byte Read(ushort port, long masterTick)
     {
@@ -414,12 +422,21 @@ internal sealed class ExpansionX2Port : IPortDevice
     private X2PortResult AdmitSpans(uint tag, ReadOnlySpan<byte> payload)
     {
         if (Arena is not { } arena) return X2PortResult.Unsupported;
-        if (payload.Length < 4 || payload[0] is 0 or > 11 || payload[1] != 0 || payload.Length != 2 + 2 * payload[0])
-            return X2PortResult.Invalid;
-        var pages = new ushort[payload[0]];
+        ushort[] pages;
+        if (payload.Length == 4 && payload[0] is >= 1 and <= 16 && payload[1] == 4)
+        {
+            var first = BinaryPrimitives.ReadUInt16LittleEndian(payload[2..]);
+            pages = new ushort[payload[0]];
+            for (var i = 0; i < pages.Length; i++) pages[i] = (ushort)(first + 4 * i);
+        }
+        else if (payload.Length >= 4 && payload[0] is >= 1 and <= 11 && payload[1] == 0 && payload.Length == 2 + 2 * payload[0])
+        {
+            pages = new ushort[payload[0]];
+            for (var i = 0; i < pages.Length; i++) pages[i] = BinaryPrimitives.ReadUInt16LittleEndian(payload[(2 + 2 * i)..]);
+        }
+        else return X2PortResult.Invalid;
         for (var i = 0; i < pages.Length; i++)
         {
-            pages[i] = BinaryPrimitives.ReadUInt16LittleEndian(payload[(2 + 2 * i)..]);
             if (!arena.PageLentTo(pages[i], cardId)) return X2PortResult.Invalid;
         }
         var result = engine.DrawSpans(frame =>

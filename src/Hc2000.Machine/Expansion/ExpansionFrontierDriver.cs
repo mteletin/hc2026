@@ -62,6 +62,45 @@ public sealed partial class ExpansionFrontierDriver
     public bool Bursts { get; set; } = true;
     /// <summary>The most instructions one burst runs.</summary>
     public int BurstInstructions { get; set; } = 1 << 20;
+    /// <summary>A ready unit's burst runs on a host thread while the owner goes on with the rest of the machine; the owner
+    /// takes it back only when the machine's order reaches the burst's progress or something touches the unit
+    /// (hc2000-fast-emulation, asynchronous bursts). False runs each round of bursts to its end before going on (the
+    /// earlier way); a guest sees the same either way.</summary>
+    public bool AsyncBursts { get; set; } = true;
+
+    /// <summary>How many bursts have run on a worker since this driver was made (tests read it to see the path ran).</summary>
+    public long AsyncFlights { get; private set; }
+
+    // A burst running on a host thread: reusable per-unit IThreadPoolWorkItem (zero allocation per flight) that pulses
+    // flightSignal whenever its bound advances or the burst finishes, so LandOrWait/Await block instead of spinning.
+    private sealed class Flight(ExpansionComputeUnit unit, ushort id, ManualResetEventSlim signal) : IThreadPoolWorkItem
+    {
+        public readonly ExpansionComputeUnit Unit = unit;
+        public readonly ushort Id = id;
+        private readonly ManualResetEventSlim signal = signal;
+        private long horizon;
+        private int max;
+        private volatile bool done;
+        public Exception? Error;
+        public bool Done => done;
+        public void Reset(long horizonTick, int maxInstructions)
+        {
+            horizon = horizonTick;
+            max = maxInstructions;
+            Error = null;
+            done = false;
+        }
+        public void Execute()
+        {
+            try { Unit.ExecuteBurst(horizon, max); }
+            catch (Exception error) { Error = error; }
+            finally { done = true; signal.Set(); }
+        }
+    }
+    private readonly ManualResetEventSlim flightSignal = new(false);
+    private readonly Flight[] unitFlights = new Flight[1 + ExpansionArena.ComputeCount];
+    private readonly Flight?[] flights = new Flight?[1 + ExpansionArena.ComputeCount];
+    private int inFlight;
     // The exact time of the event being dispatched: a controller operation the main performs happens at it.
     private LogicalTime dispatchTime;
     // The tick the frame being run ends at (0 outside TryRunFrame): a burst ends before it, so the unit is where the
@@ -82,7 +121,9 @@ public sealed partial class ExpansionFrontierDriver
         this.memory = memory; this.ports = ports; this.main = main;
         mainPorts = ports.CreateView(controller.MainOrigin);
         controller.BeforeUnitOperation = CatchUp;
-        controller.UnitTouched = id => burstCandidates |= 1u << id;
+        controller.UnitTouched = id => { burstCandidates |= 1u << id; syncDirty |= 1u << id; };
+        for (ushort id = 1; id <= ExpansionArena.ComputeCount && id <= UnitCount; id++)
+            unitFlights[id] = new Flight(controller.GetUnit(id), id, flightSignal);
         for (ushort id = 0; id <= UnitCount; id++)
         {
             var captured = id;
@@ -96,13 +137,72 @@ public sealed partial class ExpansionFrontierDriver
     public void Synchronize()
     {
         VerifyOwner();
+        syncDirty = 0;
+        syncedOwnership = controller.OwnershipEpoch; syncedIncarnation = controller.PortIncarnation;
+        for (ushort id = 0; id <= UnitCount; id++) SynchronizeOne(id);
+    }
+
+    // The CPUs whose frontier may have moved since they were last scheduled (bit = id): the one an event was dispatched
+    // for, those an operation touched (controller.UnitTouched), bursts that landed. Nothing else moves a CPU's frontier
+    // between two looks but host operations and ownership changes, after which every CPU is looked at (Synchronize).
+    private uint syncDirty;
+    private ulong syncedOwnership, syncedIncarnation;
+
+    /// <summary>Checks, after each incremental look, that a whole one would change nothing: on in Debug builds and where
+    /// <see cref="VerifySynchronizeByDefault"/> is set (the machine's tests set it for every driver they make).</summary>
+    internal bool VerifySynchronize { get; set; } = VerifySynchronizeByDefault;
+
+    internal static bool VerifySynchronizeByDefault { get; set; } =
+#if DEBUG
+        true;
+#else
+        false;
+#endif
+
+    /// <summary>Synchronize for the CPUs that may have moved (the main always: one entry), instead of all 25 after every
+    /// event (hc2000-fast-emulation: it was the owner's largest single cost once ports stopped ending quanta).</summary>
+    private void SynchronizeChanged()
+    {
+        if (syncedOwnership != controller.OwnershipEpoch || syncedIncarnation != controller.PortIncarnation) { Synchronize(); return; }
+        var dirty = syncDirty | 1u;
+        while (dirty != 0)
+        {
+            syncDirty = 0;
+            for (; dirty != 0; dirty &= dirty - 1)
+            {
+                var id = (ushort)System.Numerics.BitOperations.TrailingZeroCount(dirty);
+                if (id <= UnitCount) SynchronizeOne(id);
+            }
+            dirty = syncDirty;   // a catch-up replay may touch more
+        }
+        if (VerifySynchronize) VerifySynchronized();
+    }
+
+    private void VerifySynchronized()
+    {
         for (ushort id = 0; id <= UnitCount; id++)
         {
+            if (id is > 0 and <= ExpansionArena.ComputeCount && flights[id] is not null) continue;
             var unit = id == 0 ? null : controller.GetUnit(id);
-            if (unit is not null && !unit.Runnable) { Cancel(id); continue; }
+            var runs = unit is null ? !(Mmu is not null && Mmu.Faulted(ExpansionMmu.MainUnit)) : unit.Runnable;
+            var epoch = unit?.ExecutionEpoch ?? controller.MainOrigin.Epoch;
+            if (tokens[id] != 0 != runs || caughtUp[id] || runs && (epochs[id] != epoch || due[id] !=
+                (unit is null ? mapper.ExactTimeAt(main.PeekNextFrontier().AtCpuTState) : LogicalTime.Tick(unit.NextMasterTick))))
+                throw new InvalidOperationException($"CPU {id}'s frontier moved without being looked at.");
+        }
+    }
+
+    private void SynchronizeOne(ushort id)
+    {
+        while (true)
+        {
+            // A unit whose burst is in flight is the burst's thread's: its next frontier is scheduled when it lands.
+            if (id is > 0 and <= ExpansionArena.ComputeCount && flights[id] is not null) return;
+            var unit = id == 0 ? null : controller.GetUnit(id);
+            if (unit is not null && !unit.Runnable) { caughtUp[id] = false; Cancel(id); return; }
             // A faulted main stays at its uncommitted denial: no future frontier until the host
             // machine reset (fresh Z80 frontier) plus the root fault clear (controller RESET).
-            if (id == 0 && Mmu is not null && Mmu.Faulted(ExpansionMmu.MainUnit)) { Cancel(0); continue; }
+            if (id == 0 && Mmu is not null && Mmu.Faulted(ExpansionMmu.MainUnit)) { Cancel(0); return; }
             var epoch = unit?.ExecutionEpoch ?? controller.MainOrigin.Epoch;
             if (id != 0 && (viewEpochs[id] != epoch || viewOwnerEpochs[id] != controller.OwnershipEpoch ||
                 viewIncarnations[id] != controller.PortIncarnation))
@@ -126,7 +226,7 @@ public sealed partial class ExpansionFrontierDriver
                 tick = unit.NextMasterTick;
                 exact = LogicalTime.Tick(tick);
             }
-            if (tokens[id] != 0 && epochs[id] == epoch && due[id] == exact) continue;
+            if (!caughtUp[id] && tokens[id] != 0 && epochs[id] == epoch && due[id] == exact) return;
             Cancel(id);
             if (unit is not null && caughtUp[id] && exact <= scheduler.LogicalNow)
             {
@@ -140,14 +240,13 @@ public sealed partial class ExpansionFrontierDriver
                         if (!DispatchUnitEffect(id, unit, unit.NextMasterTick)) break;
                 }
                 finally { caughtUp[id] = false; }
-                id--;
-                continue;
+                continue;   // and look at it again
             }
             caughtUp[id] = false;
             if (exact <= scheduler.LogicalNow) throw new InvalidOperationException("A new CPU frontier must be strictly future.");
             due[id] = exact; epochs[id] = epoch;
-            tokens[id] = scheduler.Schedule(new(tick, EventPhase.Cpu, FirstCpuDeviceId + id, 0,
-                scheduler.Generation(FirstCpuDeviceId + id), DueTime: exact));
+            tokens[id] = scheduler.ScheduleCpu(tick, FirstCpuDeviceId + id, exact);
+            return;
         }
     }
     /// <summary>One bus effect of side unit <paramref name="id"/> at <paramref name="dueTick"/>: performed, committed, its
@@ -197,7 +296,8 @@ public sealed partial class ExpansionFrontierDriver
         if (tokens[0] == 0 || !main.SteadyHalt || main.IntLine || clock.IntAsserted || controller.RowInterrupt?.LineAsserted == true) return false;
         if (Mmu is not null && Mmu.Faulted(ExpansionMmu.MainUnit)) return false;
         Cancel(0);
-        if (!scheduler.TryPeekNextTime(out var next)) { Synchronize(); return false; }
+        if (!scheduler.TryPeekNextTime(out var next)) { SynchronizeChanged(); return false; }
+        next = CapAtFlights(next);
         var start = main.TStates;
         // The largest n whose n-th halt cycle still ends strictly before the next event.
         long low = 0, high = 1;
@@ -207,7 +307,7 @@ public sealed partial class ExpansionFrontierDriver
             var mid = low + (high - low) / 2;
             if (mapper.ExactTimeAt(checked(start + 4 * mid)) < next) low = mid; else high = mid;
         }
-        if (low < 2) { Synchronize(); return false; }
+        if (low < 2) { SynchronizeChanged(); return false; }
         main.SkipHaltCycles(low);
         LandMainAtItsTime();
         return true;
@@ -220,7 +320,7 @@ public sealed partial class ExpansionFrontierDriver
     {
         mapper.Map(main.TStates);
         scheduler.AdvanceTo(mapper.ExactTime());
-        Synchronize();
+        SynchronizeChanged();
     }
 
     private readonly List<ExpansionComputeUnit> ready = [];
@@ -242,7 +342,7 @@ public sealed partial class ExpansionFrontierDriver
         burstCandidates = 0;
         for (ushort id = 1; id <= ExpansionArena.ComputeCount && id <= UnitCount; id++)
         {
-            if ((candidates & (1u << id)) == 0 || tokens[id] == 0) continue;
+            if ((candidates & (1u << id)) == 0 || tokens[id] == 0 || flights[id] is not null) continue;
             var unit = controller.GetUnit(id);
             if (!unit.CanBurst || due[id].WholeTicks >= burstHorizon || (Mmu is not null && Mmu.IsMapHolder(id)) || !controller.UnitIsolated(id))
                 continue;
@@ -250,11 +350,26 @@ public sealed partial class ExpansionFrontierDriver
         }
         if (ready.Count == 0) return false;
         var horizon = burstHorizon; var max = BurstInstructions;
+        if (AsyncBursts)
+        {
+            // Each to a host thread; its scheduled frontier is withdrawn until it lands (LandOrWait, CatchUp, JoinFlights).
+            foreach (var unit in ready)
+            {
+                var id = unit.Id;
+                unit.SeedBurstBound(due[id].WholeTicks, flightSignal);
+                Cancel(id);
+                var flight = unitFlights[id];
+                flight.Reset(horizon, max);
+                flights[id] = flight; inFlight++; AsyncFlights++;
+                ThreadPool.UnsafeQueueUserWorkItem(flight, preferLocal: false);
+            }
+            return true;
+        }
         if (ready.Count == 1) ready[0].ExecuteBurst(horizon, max);
         else Parallel.ForEach(ready, unit => unit.ExecuteBurst(horizon, max));
         var ran = false;
-        foreach (var unit in ready) ran |= unit.FinishBurst() > 0;
-        if (ran) Synchronize();
+        foreach (var unit in ready) { ran |= unit.FinishBurst() > 0; syncDirty |= 1u << unit.Id; }
+        if (ran) SynchronizeChanged();
         return ran;
     }
 
@@ -265,6 +380,8 @@ public sealed partial class ExpansionFrontierDriver
     public bool SettleBursts()
     {
         VerifyOwner();
+        var landed = inFlight > 0;
+        JoinFlights();
         var now = scheduler.LogicalNow;
         var saved = dispatchTime;
         var settled = false;
@@ -280,7 +397,7 @@ public sealed partial class ExpansionFrontierDriver
             }
         }
         finally { dispatchTime = saved; }
-        if (settled) Synchronize();
+        if (settled || landed) Synchronize();
         return settled;
     }
 
@@ -291,6 +408,7 @@ public sealed partial class ExpansionFrontierDriver
     private void CatchUp(ushort id)
     {
         if (id == 0 || id > ExpansionArena.ComputeCount) return;
+        if (flights[id] is { } flight) Land(Await(flight));   // the burst's thread gives the unit back first
         var unit = controller.GetUnit(id);
         if (unit.BurstEndTick is not { } end) return;
         if (LogicalTime.Tick(end) < dispatchTime) { unit.CloseBurst(); return; }
@@ -326,6 +444,7 @@ public sealed partial class ExpansionFrontierDriver
         if (tokens[id] != item.InsertionSequence || due[id] != itemTime || item.Phase != EventPhase.Cpu || item.Kind != 0)
             throw new InvalidOperationException("CPU queue identity differs from its admitted frontier.");
         tokens[id] = 0; due[id] = default;
+        syncDirty |= 1u << id;
         dispatchTime = itemTime;
         // A unit's own next event is after its burst: the machine's order has caught up with it.
         if (id != 0) { controller.GetUnit(id).CloseBurst(); burstCandidates |= 1u << id; }
@@ -367,7 +486,7 @@ public sealed partial class ExpansionFrontierDriver
             }
             while (unit.Runnable && unit.ExecutionEpoch == epoch && unit.NextMasterTick == item.DueTick);
         }
-        Synchronize();
+        SynchronizeChanged();
     }
 
     // Full-X5 managed main/driver path (design section 5; the compatibility profile never composes
@@ -498,6 +617,7 @@ public sealed partial class ExpansionFrontierDriver
         while (clock.CompletedFrames < requested)
         {
             if (!commonFrontier()) return false;
+            if (inFlight > 0 && LandOrWait()) continue;
             var next = default(LogicalTime); var has = false;
             for (var id = 0; id < tokens.Length; id++) if (tokens[id] != 0 && (!has || due[id] < next))
             { next = due[id]; has = true; }
@@ -506,12 +626,94 @@ public sealed partial class ExpansionFrontierDriver
             { next = LogicalTime.Tick(checked(requested * FrameTiming.FrameTicks)); has = true; }
             if (!has || next <= scheduler.LogicalNow) throw new InvalidOperationException("The main CPU has no future frontier.");
             if (Bursts && (RunReadyBursts() || SkipMainHalt() || RunMainQuantum())) continue;
+            // With bursts in flight, only the earliest event: LandOrWait found it before every flight's bound.
+            if (inFlight > 0 && scheduler.TryPeekNextTime(out var earliest) && earliest < next) next = earliest;
             scheduler.AdvanceTo(next);
         }
         }
-        finally { burstHorizon = 0; }
+        finally
+        {
+            // A frame ends with every burst landed (they end before its horizon), so the machine is whole between frames.
+            if (inFlight > 0) { JoinFlights(); Synchronize(); }
+            burstHorizon = 0;
+        }
         return true;
     }
+    /// <summary>Lands the bursts that are done; otherwise, when the next event is not strictly before every flight's
+    /// bound, waits for the flight with the lowest bound to pass it or to end. True when it landed or waited (the frame
+    /// loop looks again); false when the next event can be dispatched while the flights run on.</summary>
+    private bool LandOrWait()
+    {
+        var landed = false;
+        for (var id = 1; id < flights.Length; id++)
+            if (flights[id] is { Done: true } done) { Land(done); landed = true; }
+        if (landed) { SynchronizeChanged(); return true; }
+        if (inFlight == 0) return false;
+        if (!scheduler.TryPeekNextTime(out var next)) next = LogicalTime.Tick(burstHorizon);
+        Flight? lowest = null; var bound = long.MaxValue;
+        for (var id = 1; id < flights.Length; id++)
+            if (flights[id] is { } f && f.Unit.BurstBound is var b && b < bound) { lowest = f; bound = b; }
+        if (lowest is null || LogicalTime.Tick(bound) > next) return false;
+        for (var i = 0; i < 64; i++)
+        {
+            if (lowest.Done || LogicalTime.Tick(lowest.Unit.BurstBound) > next) goto Ready;
+            Thread.SpinWait(4);
+        }
+        while (!lowest.Done && LogicalTime.Tick(lowest.Unit.BurstBound) <= next)
+        {
+            flightSignal.Reset();
+            if (lowest.Done || LogicalTime.Tick(lowest.Unit.BurstBound) > next) break;
+            flightSignal.Wait();
+        }
+    Ready:
+        if (lowest.Done) { Land(lowest); SynchronizeChanged(); }
+        return true;
+    }
+
+    /// <summary>With bursts in flight, the main runs on its own (a halt skip, a quantum) only strictly before every
+    /// flight's bound: a unit's next effect may lie there (its scheduled frontier is withdrawn while it flies), and it must
+    /// meet the main's effects in the machine's order.</summary>
+    private LogicalTime CapAtFlights(LogicalTime limit)
+    {
+        if (inFlight == 0) return limit;
+        for (var id = 1; id < flights.Length; id++)
+            if (flights[id] is { } flight && LogicalTime.Tick(flight.Unit.BurstBound) is var bound && bound < limit) limit = bound;
+        return limit;
+    }
+
+    private Flight Await(Flight flight)
+    {
+        for (var i = 0; i < 64; i++)
+        {
+            if (flight.Done) return flight;
+            Thread.SpinWait(4);
+        }
+        while (!flight.Done)
+        {
+            flightSignal.Reset();
+            if (flight.Done) break;
+            flightSignal.Wait();
+        }
+        return flight;
+    }
+
+    /// <summary>Owner thread: a finished flight's unit back on the machine's books (FinishBurst); its next frontier is
+    /// scheduled by the next Synchronize.</summary>
+    private void Land(Flight flight)
+    {
+        flights[flight.Id] = null; inFlight--;
+        syncDirty |= 1u << flight.Id;
+        if (flight.Error is { } error) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(error);
+        flight.Unit.FinishBurst();
+    }
+
+    /// <summary>Waits for every burst in flight and lands it.</summary>
+    private void JoinFlights()
+    {
+        for (var id = 1; id < flights.Length; id++)
+            if (flights[id] is { } flight) Land(Await(flight));
+    }
+
     private void VerifyOwner()
     {
         if (Environment.CurrentManagedThreadId != owner) throw new InvalidOperationException("CPU effects belong to the emulation owner.");

@@ -19,9 +19,29 @@
 ;              parameter; returns A = L, B = H, HL as the BDOS does.
 ;              BdosGateXXXX: the BIOS entry 0xXXXX for the BDOS; BdosGate0000:
 ;              the warm boot. BdosDirToUser: DE = directory record, HL = DMA.
+; Parts:       the image sets StubPagedBdos. 1 (CP/M 2.9's BDOS.SYS): all of
+;              it. 0 (CP/M 3.9's image, hc2000-cpm39): only what 3.9 shares,
+;              in the same order: the page call (113-119 from the image's
+;              page, BdosPageCall), StubOpen/StubMap/StubClose/StubMove, the
+;              pipe (capture, feed, control), StubDe/StubHl/StubFn and the
+;              pipe's state, the watch vector and StubWatchClass, the
+;              interrupt chain and StubProcHook, StubText, and the CONOUT
+;              hook. The paged BDOS's own part is left out: its entry and
+;              return, the console calls 9 and 10 and the FCB bounces through
+;              the page, StubPaged, the BIOS gates, BdosDirToUser, StubSp,
+;              StubSearchCopy and the stacks. A 3.9 image then gives:
+;              StubConsole (its BDOS for C = StubFn, DE = StubDe),
+;              StubReturn (HL = StubHl to the caller) and StubReturnA (A,
+;              H = 0, to the caller), an entry that keeps StubFn and StubDe
+;              and sends PipeFunction to StubPipeControl, 113-119 to
+;              StubPageCall and the console calls while the pipe runs to
+;              StubCapture/StubFeed, StubStack and BdosStackTop (the CONOUT
+;              hook passes a character written on them), BdosPage and the
+;              layout's EQUs (v2.layout.inc's names).
 ; Provenance:  house code (hc2000-emu).
 ; ===========================================================================
 
+IF StubPagedBdos
 StubEntry:
     LD (StubSp),SP
     LD SP,StubStackTop
@@ -32,12 +52,10 @@ StubEntry:
 ; captured or its input fed (StubCapture, StubFeed).
     CP PipeFunction
     JP Z,StubPipeControl
-    CP PipeFunction+1
-    JP Z,StubPipeNoteIn
-    CP PipeFunction+2
-    JP Z,StubPipeNoteOut
-    CP VideoFunction
-    JP Z,StubVideo
+    JR C,StubNotPaged
+    CP LoadFunction+1
+    JP C,StubPageCall
+StubNotPaged:
 ; A fresh copy of the stub (every boot) has not read the pipe's mode yet.
     LD A,(StubPipeMode)
     INC A
@@ -47,7 +65,10 @@ StubEntry:
     JP Z,StubConsole
     DEC A
     JP Z,StubCapture
-    JP StubFeed
+    DEC A
+    JP Z,StubFeed
+; 3 (CP/M 2.9): output captured and input fed at once, a pipeline's middle.
+    JP StubCapture
 StubConsole:
     LD DE,(StubDe)
     LD A,(StubFn)
@@ -118,16 +139,25 @@ StubReturn:
     LD B,H
     LD SP,(StubSp)
     RET
-; StubVideo: 115, the X2 VGA console's mode, run from the BDOS's page
-; (BdosVideo, bdos.sys.asm) as the BDOS is.
-StubVideo:
+ENDIF
+; StubPageCall: 113-119, run from the BDOS's page as the BDOS is (BdosPageCall,
+; cpm29.inc: 113 and 114 the shell's note, 115 the X2 VGA console's mode,
+; 116-119 CP/M 2.9's calls), with
+; C = the function and DE its parameter; they return HL.
+StubPageCall:
     CALL StubOpen
     LD DE,(StubDe)
-    CALL BdosVideo
-    PUSH AF
+    LD A,(StubFn)
+    LD C,A
+    CALL BdosPageCall
+    LD (StubHl),HL
     CALL StubClose
-    POP AF
-    JR StubReturnA
+IF StubPagedBdos
+    JR StubReturn
+ELSE
+    JP StubReturn
+ENDIF
+IF StubPagedBdos
 ; StubReturnA: return A (H = 0), as the console calls do.
 StubReturnA:
     LD L,A
@@ -201,6 +231,7 @@ StubPaged:
     POP HL
     POP AF
     RET
+ENDIF
 
 ; StubOpen: the BDOS's page in the window. StubMap: page HL in the window.
 ; StubClose: the window closed. They clobber A and BC only.
@@ -225,6 +256,7 @@ StubClose:
     OUT (C),A
     RET
 
+IF StubPagedBdos
 ; The BIOS for the BDOS: each entry names its BIOS address; StubBios closes the
 ; window, calls it with the BDOS's registers, and reopens the window keeping
 ; what the BIOS returns in A, HL and the flags.
@@ -308,6 +340,7 @@ StubBiosCall:
 BdosGate0000:
     CALL StubClose
     JP 0x0000
+ENDIF
 
 ; StubMove: BC bytes from HL to DE with the window closed, so the caller's
 ; memory the window hides is reached, then the window open again (the
@@ -319,6 +352,7 @@ StubMove:
     LDIR
     JP StubOpen
 
+IF StubPagedBdos
 ; BdosDirToUser: the 128-byte directory record (DE) to the caller's DMA (HL),
 ; with the window closed, as the BDOS's move would.
 BdosDirToUser:
@@ -330,6 +364,7 @@ BdosDirToUser:
     LD BC,128
     LDIR
     JP StubOpen
+ENDIF
 
 ; ---------------------------------------------------------------------------
 ; The pipe (v2.layout.inc): a command's console output captured into paged
@@ -345,7 +380,7 @@ StubCapture:
     JR NZ,StubCapture9
     LD A,E
     CP 0xFE
-    JP NC,StubConsole
+    JR NC,StubCaptureOther
 StubCaptureE:
     LD A,E
     CALL StubPipePut
@@ -353,7 +388,14 @@ StubCaptureE:
     JP StubReturnA
 StubCapture9:
     CP 9
+    JR Z,StubCapture9Text
+; Not an output call: fed in mode 3, else the BDOS's own.
+StubCaptureOther:
+    LD A,(StubPipeMode)
+    CP 3
     JP NZ,StubConsole
+    JR StubFeed
+StubCapture9Text:
     LD HL,(StubDe)
 StubCaptureString:
     LD A,(HL)
@@ -426,8 +468,11 @@ StubFeedLineDone:
 ; StubPipeControl: call 112, E = what:
 ;   0 off; 1 capture from empty; 2 feed from the start of what is held;
 ;   3 the next byte for the shell (A, H = 1 at the end); 4 append D;
-;   5 HL = bytes held; 6 A = the mode.
-; Calls 113 and 114: the 128-byte note from DE into the pipe, and back to DE.
+;   5 HL = bytes held; 6 A = the mode; (CP/M 2.9) 7 capture from empty and
+;   feed from the start at once; 8 D = the runs' roles (PipeSelAt). Capturing
+;   and holding work on the capturing run, feeding and 3 on the feeding one.
+; Calls 113 and 114, the 128-byte note from DE and back to DE, run from the
+; BDOS's page (cpm29.inc), where the note is kept.
 StubPipeControl:
     LD A,E
     CP 3
@@ -439,22 +484,38 @@ StubPipeControl:
     JR Z,StubPipeLength
     CP 6
     JR Z,StubPipeMode6
+    CP 8
+    JR Z,StubPipeRoles
+    LD A,3
+    JR C,StubPipeSetMode
     XOR A
     JP StubReturnA
+StubPipeRoles:
+    LD A,D
+    LD (StubPipeSel),A
+    LD A,(StubPipeMode)
+; The mode and the roles into the header; the feeding run from its start, the
+; capturing run emptied when the mode captures.
 StubPipeSetMode:
     LD (StubPipeMode),A
-    PUSH AF
     LD HL,PipePageFirst
     CALL StubMap
-    POP AF
-    LD (PipeModeAt),A
     LD HL,'P'
     LD (PipeMagic),HL
+    LD A,(StubPipeMode)
     LD (PipeModeAt),A
+    LD A,(StubPipeSel)
+    LD (PipeSelAt),A
+    CALL StubFeedBase
+    CALL StubMap
     LD HL,0
     LD (PipePositionAt),HL
-    CP 1
-    JR NZ,StubPipeSetDone
+    LD A,(StubPipeMode)
+    RRCA
+    JR NC,StubPipeSetDone
+    CALL StubCapBase
+    CALL StubMap
+    LD HL,0
     LD (PipeLengthAt),HL
 StubPipeSetDone:
     CALL StubClose
@@ -472,7 +533,7 @@ StubPipeAppend:
     XOR A
     JP StubReturnA
 StubPipeLength:
-    LD HL,PipePageFirst
+    CALL StubCapBase
     CALL StubMap
     LD HL,(PipeLengthAt)
     LD (StubHl),HL
@@ -484,46 +545,19 @@ StubPipeMode6:
     CALL Z,StubPipeLoad
     LD A,(StubPipeMode)
     JP StubReturnA
-StubPipeNoteIn:
-    LD HL,(StubDe)
-    LD DE,StubText
-    LD BC,128
-    LDIR
-    LD HL,PipePageFirst
-    CALL StubMap
-    LD HL,StubText
-    LD DE,PipeNote
-    LD BC,128
-    LDIR
-    CALL StubClose
-    XOR A
-    JP StubReturnA
-StubPipeNoteOut:
-    LD HL,PipePageFirst
-    CALL StubMap
-    LD HL,PipeNote
-    LD DE,StubText
-    LD BC,128
-    LDIR
-    CALL StubClose
-    LD HL,StubText
-    LD DE,(StubDe)
-    LD BC,128
-    LDIR
-    XOR A
-    JP StubReturnA
-
 ; StubPipeLoad: the mode from the pipe's header ("P" first), else off.
 StubPipeLoad:
     LD HL,PipePageFirst
     CALL StubMap
+    LD HL,(PipeModeAt)
+    LD A,(PipeSelAt)
+    LD H,A
     LD A,(PipeMagic)
     CP 'P'
-    LD A,(PipeModeAt)
     JR Z,StubPipeLoaded
-    XOR A
+    LD HL,0
 StubPipeLoaded:
-    LD (StubPipeMode),A
+    LD (StubPipeMode),HL
     JP StubClose
 
 ; StubPipePut: A to the end of the pipe, if it has room. StubPipeGet: A = the
@@ -531,7 +565,8 @@ StubPipeLoaded:
 ; closed; both clobber everything but the stack.
 StubPipePut:
     LD (StubPipeByte),A
-    LD HL,PipePageFirst
+    CALL StubCapBase
+    LD (StubRun),HL
     CALL StubMap
     LD HL,(PipeLengthAt)
     LD DE,PipeLimit
@@ -548,7 +583,8 @@ StubPipePut:
     LD (HL),A
     JP StubClose
 StubPipeGet:
-    LD HL,PipePageFirst
+    CALL StubFeedBase
+    LD (StubRun),HL
     CALL StubMap
     LD HL,(PipePositionAt)
     LD DE,(PipeLengthAt)
@@ -572,7 +608,22 @@ StubPipeEnd:
     LD A,0x1A
     LD B,1
     RET
-; StubPipeAt: HL = data byte HL's address, with its page in the window.
+; StubCapBase / StubFeedBase: HL = the first page of the run that captures /
+; feeds (StubPipeSel). Clobbers A.
+StubFeedBase:
+    LD A,(StubPipeSel)
+    RRCA
+    JR StubRunBase
+StubCapBase:
+    LD A,(StubPipeSel)
+StubRunBase:
+    LD HL,PipePageFirst
+    RRCA
+    RET NC
+    LD L,PipePageSecond&0xFF
+    RET
+; StubPipeAt: HL = data byte HL's address in the run at StubRun, with its page
+; in the window.
 StubPipeAt:
     LD DE,PipeData
     ADD HL,DE
@@ -583,7 +634,7 @@ StubPipeAt:
     AND 3
     LD L,A
     LD H,0
-    LD DE,PipePageFirst
+    LD DE,(StubRun)
     ADD HL,DE
     CALL StubMap
     POP HL
@@ -594,20 +645,138 @@ StubPipeAt:
     RET
 
 ; State, bounces and stacks.
+IF StubPagedBdos
 StubSp: DW 0
+ENDIF
 StubDe: DW 0
 StubHl: DW 0
+IF StubPagedBdos
 StubBiosTarget: DW 0
 StubLineLength: DW 0
+ENDIF
 StubFn: DB 0
 StubPipeMode: DB 0xFF
+StubPipeSel: DB 0             ; follows StubPipeMode: both are loaded and kept as one word
 StubPipeByte: DB 0
+StubRun: DW 0
+IF StubPagedBdos
 StubFcbLength: DB 0
 StubFcbCopy: DEFS 36,0
+ENDIF
+; The IM 2 vector while a command runs under a time limit (v2.layout.inc).
+    DEFS WatchPage*256+0xFF-$,0
+StubWatchVector: DW StubIntChain
+; StubWatchClass: why a command still in the system two seconds past its time
+; limit is stopped (the folder resident's WatchHandler calls it): A =
+; WatchNoInput when the BDOS call it is in reads the keyboard (1, 3, 10, 11,
+; or 6 with E = FDh-FFh), else WatchTimedOut, a program busy in the system
+; (printing in a loop, say). Only A and the flags change.
+StubWatchClass:
+    LD A,(StubFn)
+    CP 6
+    JR Z,StubWatchDirect
+    CP 1
+    JR Z,StubWatchKey
+    CP 3
+    JR Z,StubWatchKey
+    CP 10
+    JR Z,StubWatchKey
+    CP 11
+    JR Z,StubWatchKey
+StubWatchBusy:
+    LD A,WatchTimedOut
+    RET
+StubWatchDirect:
+    LD A,(StubDe)
+    CP 0xFD
+    JR C,StubWatchBusy
+StubWatchKey:
+    LD A,WatchNoInput
+    RET
+ASSERT StubWatchClass == WatchClassAt
+; (StubIntChain sits here, inside the stub's own data, not after the stacks:
+; the supplied BDOS, which the boot still runs, keeps its variables from
+; D2ADh up, so that gap is not free.)
+; StubIntChain: the frame interrupt (IM 2 through WatchPage, set while a time
+; limit or a process dispatcher is on). First the program's process
+; dispatcher (call 120 sets it; every boot's fresh stub has none): called with
+; AF and HL saved, it drains the process queue (hc2000-side-processes) and
+; answers NZ when it took a source, so the interrupt was the queue's and ends
+; here; else the watchdog and the system's handler as before.
+StubIntChain:
+    PUSH AF
+    PUSH HL
+    LD HL,(StubProcHook)
+    LD A,H
+    OR L
+    JR Z,StubIntNext
+    CALL StubIntCall
+    JR NZ,StubIntDone
+StubIntNext:
+    POP HL
+    POP AF
+    JP WatchHandlerAt
+StubIntDone:
+    POP HL
+    POP AF
+    EI
+    RETI
+StubIntCall:
+    JP (HL)
+StubProcHook: DW 0
+IF StubPagedBdos
 StubSearchCopy: DEFS 36,0
+ENDIF
 StubText: DEFS 258,0
+IF StubPagedBdos
 StubStack: DEFS 32,0
 StubStackTop:
 BdosStack: DEFS 64,0
 BdosStackTop:
+ENDIF
+
+
+; ---------------------------------------------------------------------------
+; StubConHook (CP/M 2.9): the BIOS's CONOUT, C = the character, for every
+; caller; the boot hook points the BIOS's jump there and writes StubConVector.
+; While a command's output is captured, a character a program hands the BIOS
+; (Turbo Pascal's programs and its compiler write the console that way) goes
+; to the capture; what the BDOS writes through its BIOS gate runs on the
+; stub's stacks and goes on to the console as before, so a typed line's echo
+; is not captured. Keeps BC, DE and HL.
+    DEFS StubConHookAt-$,0
+StubConHook:
+    PUSH HL
+    LD HL,(StubPipeMode)
+    LD A,L
+    INC A
+    JR Z,StubConPass
+    DEC A
+    RRCA
+    JR NC,StubConPass
+    LD HL,-StubStack
+    ADD HL,SP
+    LD A,H
+    OR A
+    JR NZ,StubConCapture
+    LD A,L
+    CP BdosStackTop-StubStack+1
+    JR C,StubConPass
+StubConCapture:
+    POP HL
+    PUSH HL
+    PUSH DE
+    PUSH BC
+    LD A,C
+    CALL StubPipePut
+    POP BC
+    POP DE
+    POP HL
+    RET
+StubConPass:
+    LD HL,(StubConVector)
+    EX (SP),HL
+    RET
+    DEFS StubConVectorAt-$,0
+StubConVector: DW 0
 StubEnd:

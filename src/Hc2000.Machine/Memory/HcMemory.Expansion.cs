@@ -16,8 +16,8 @@ public sealed partial class HcMemory
         profile.Validate();
         if (profile.Name is not ("hc2000-v2-paged-expansion-v1" or "hc2000-v2-paged-expansion-x5-v1"
             or "hc2000-v2-paged-expansion-x5-hdd-guest-v1"
-            or "hc2000-v2-cpnet-v1" or "hc2000-v2-combined-workstation-v1" or "hc2000-v2-combined-workstation-v2"
-            or "hc2000-v2-full-workstation-v1") ||
+            or "hc2000-v2-cpnet-v1" or "hc2000-v2-combined-workstation-v1" or "hc2000-v2-combined-workstation-v2")
+            && !MachineProfile.IsFullWorkstation(profile.Name) ||
             profile.Memory with { RomProvenance = Profile.RomProvenance } != Profile)
             throw new ArgumentException("Expansion requires its explicit matching machine profile.", nameof(profile));
         if (expansionArena is not null)
@@ -116,10 +116,16 @@ public sealed partial class HcMemory
     // across the warm boot that ends it (src-library/extended/bios-upgrade/v2/v2.layout.inc, PipePageFirst).
     internal const ushort WorkstationPipeFirstPage = 876;
     internal const int WorkstationPipePages = 4;
+    // CP/M 2.9's second pipe run (hc2000-cpm-29): a pipeline's stage is fed from one run while it is captured into
+    // the other (v2.layout.inc, PipePageSecond), on pages free on the workstation's map, beside the system's own.
+    internal const ushort WorkstationPipeSecondPage = 883;
 
     internal bool TryReserveWorkstationPages() =>
         expansionArena?.TryReserveCardPages([WorkstationStatePage, WorkstationCachePage, WorkstationBdosPage,
-            .. Enumerable.Range(WorkstationPipeFirstPage, WorkstationPipePages).Select(page => (ushort)page)]) == true;
+            .. Enumerable.Range(WorkstationPipeFirstPage, WorkstationPipePages).Select(page => (ushort)page),
+            .. Enumerable.Range(WorkstationPipeSecondPage, WorkstationPipePages).Select(page => (ushort)page),
+            // The side processes' table and output pages (hc2000-side-processes, ExpansionArena.Process).
+            .. Enumerable.Range(ExpansionArena.ProcessTablePage, ExpansionArena.ProcessPages).Select(page => (ushort)page)]) == true;
 
     internal ExpansionArena? ExpansionArena => expansionArena;
 

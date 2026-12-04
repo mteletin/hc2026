@@ -264,7 +264,7 @@ public sealed class ExpansionMmu
 
     private void VerifyOwner()
     {
-        if (Environment.CurrentManagedThreadId != owner)
+        if (Environment.CurrentManagedThreadId != owner && !OwnerDelegation.IsDelegatedFor(owner))
             throw new InvalidOperationException("Managed map access belongs to the emulation owner.");
     }
 }

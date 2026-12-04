@@ -15,20 +15,32 @@ cards and the side Z80s, and how a program finds out what it runs on.
 - [The X6 network card](dev/X6): the gateway, how a program reaches the card, its operations, CURL and
 NETECHO.
 - [The mouse](dev/MOUSE): its ports, its interrupt, the Kempston view and MOUSE.
+- [The game link](dev/GAMELINK): its ports, its interrupt, lockstep frames and LINKARNA.
 - [X0: the side Z80s](dev/X0): the sixteen compute units, the root's requests, the mailbox and the
 row's interrupt.
 - [X3: sound](dev/X3): four channels of samples by DMA.
-- [X4: maths](dev/X4): integer and floating-point arithmetic, for machines that have it.
+- [X4: maths](dev/X4): integer and floating-point arithmetic and the functions, which Turbo Pascal
+programs and MBASIC use by themselves.
 - [X5: the memory manager and the driver Z80s](dev/X5): drivers that own cards, and the map.
+- [Timing](dev/TIMING): which clock to time by (the frame interrupt, the X3's master clock, the
+clock port), never by speed; the clock library and how long the house programs wait.
 
 ## Programs
-- [The folder shell](cpm/SHELL): folders, finding programs, the built-in commands, short names, output
-to files, pipes, batches, and FOLDERS, MKDIR and RMDIR.
+- [The folder shell](cpm/SHELL): folders, finding programs, the built-in commands, short names,
+pipelines, redirection and command lists, batches, CP/M 2.9 and its BDOS calls (116-118), run and
+come back, FOLDERS, MKDIR and RMDIR, and THEME, the console's colours.
+- [The boot screen](cpm/BOOT): what the machine shows for ten seconds after power-on, and BOOTSCR,
+which switches it off.
 - [FM](cpm/FM): the file manager: two panels, copying, moving, viewing and running files.
+- [AGENT](cpm/AGENT): a coding agent that writes, assembles and runs programs on this machine.
 - [AF-AGENT](cpm/AFAGENT): an AI agent on the machine's screen.
+- [PROC](cpm/PROC): side processes: programs that run in the background on the side Z80s, with
+PS, KILL, FG and OUT.
 - [Building on the machine](cpm/BUILD): the sources on D:/lib, SUBMIT BUILD and INSTALL, FCOPY,
 and swapping the network driver while the machine runs.
 - [SSH](cpm/SSH): a terminal to other computers, saved connections, keys and sharing drives.
+- [WEB](cpm/WEB): a simple HTML browser with images over HTTP, HTTPS and local files.
+- [TRACKER](cpm/TRACKER): the ProTracker and FastTracker music tracker for the X3 sound card and Side Z80.
 
 ## The assembler
 - [HCASM](asm/HCASM): the Z80 assembler that runs on the machine.
@@ -37,6 +49,8 @@ and swapping the network driver while the machine runs.
 - [Turbo Pascal: TPC and TPE](pas/TURBO): the compiler, the editor and programs larger than 64 KiB.
 
 ## Games
+- [FRAGHOLD](game/FRAGHOLD): arena deathmatch: the start menu, bots and difficulty, options,
+  controls and hosting or joining multiplayer matches.
 Coming later: the 3D engine, the game link that puts every game online, writing your first game, and
 a guide for building a game with an AI agent.
 

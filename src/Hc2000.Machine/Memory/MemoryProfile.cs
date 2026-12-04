@@ -68,6 +68,28 @@ public static class BankPolicy
     public const byte Disabled = 0xff;
 }
 
+/// <summary>Provisional 64-KiB bank identity; common and ROM remain under the faithful latches.</summary>
+public sealed record BankedRamDevice(string PolicyId, int BankCount, int BankBytes)
+{
+    internal void Validate()
+    {
+        if (PolicyId != BankedRamPolicy.PolicyId) throw new ArgumentException("Unknown banked-RAM policy.", nameof(PolicyId));
+        if (BankCount != BankedRamPolicy.BankCount) throw new ArgumentOutOfRangeException(nameof(BankCount));
+        if (BankBytes != BankedRamPolicy.BankBytes) throw new ArgumentOutOfRangeException(nameof(BankBytes));
+    }
+}
+
+public static class BankedRamPolicy
+{
+    public const string PolicyId = "hc2000-banked-64k-v1";
+    public const int BankCount = 2;
+    public const int BankBytes = 0x10000;
+    public const int BaseRamBytes = 0x10000;
+    public const int RamBytes = BaseRamBytes + BankCount * BankBytes;
+    public const int SelectorPort = 0x8f;
+    public const byte Disabled = 0xff;
+}
+
 /// <summary>Memory choices only; a MachineProfile can compose these without bank-port assumptions.</summary>
 public sealed record MemoryProfile(
     HcRomLayout RomLayout = HcRomLayout.V2,
@@ -77,7 +99,8 @@ public sealed record MemoryProfile(
     int ShadowRamBytes = 0x400,
     string RomProvenance = "unverified supplied images",
     RamBankDevice? RamBanks = null,
-    PagedRamDevice? RamPaged = null)
+    PagedRamDevice? RamPaged = null,
+    BankedRamDevice? BankedRam = null)
 {
     public If1TrapProfile If1Traps { get; init; } = new();
 
@@ -90,16 +113,23 @@ public sealed record MemoryProfile(
         if (RamPaged is { } paged)
         {
             paged.Validate();
-            if (RamBanks is not null) throw new ArgumentException("ram.paged and ram.banks cannot compose.");
+            if (RamBanks is not null || BankedRam is not null) throw new ArgumentException("ram.paged cannot compose with another RAM bank device.");
             if (RamBytes != PagedRamPolicy.RamBytes) throw new ArgumentOutOfRangeException(nameof(RamBytes));
             if (RomLayout != HcRomLayout.V2) throw new ArgumentException("ram.paged requires HC2000 v2.");
         }
         if (RamBanks is { } banks)
         {
             banks.Validate();
+            if (BankedRam is not null) throw new ArgumentException("RAM bank devices cannot compose.");
             // Fail-not-repair: the active policy pins the exact physical store size.
             if (RamBytes != BankPolicy.RamBytes)
                 throw new ArgumentOutOfRangeException(nameof(RamBytes), $"With {banks.PolicyId} the physical RAM must be exactly 110000h (1,114,112) bytes; got {RamBytes:x}.");
+        }
+        else if (BankedRam is { } banked)
+        {
+            banked.Validate();
+            if (RamBytes != BankedRamPolicy.RamBytes) throw new ArgumentOutOfRangeException(nameof(RamBytes));
+            if (RomLayout != HcRomLayout.V2) throw new ArgumentException("Banked RAM requires HC2000 v2.");
         }
         else if (RamBytes < 0x10000 || RamBytes % 0x2000 != 0) throw new ArgumentOutOfRangeException(nameof(RamBytes));
         if (RomBytes < 0x8000 || RomBytes % 0x2000 != 0) throw new ArgumentOutOfRangeException(nameof(RomBytes));

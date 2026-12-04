@@ -13,11 +13,13 @@
 ;              program that talks to the card INCLUDE it once, where its code
 ;              and data may sit (it has no ORG and its data is part of the
 ;              program). The program also INCLUDEs
-;              src-library/shared/machineid/1/machineid.inc before it and
-;              expands MACHINEID_CODE once.
-; Runs on:     any CP/M 2.2 machine: on anything but an extended HC2000 with
-;              the full X5, x6_call refuses (0xFE) without reading or writing
-;              a single port of the root. It reaches the card on such a
+;              src-library/shared/machineid/1/machineid.inc and
+;              src-library/shared/clock/1/clock.inc before it and expands
+;              MACHINEID_CODE and CLOCK_CODE once.
+; Runs on:     any CP/M 2.2 machine, and CP/M 3 on the extended HC2000: on
+;              anything but an extended HC2000 with the full X5, x6_call
+;              refuses (0xFE) without reading or writing a single port of
+;              the root. It reaches the card on such a
 ;              machine with the X6 card, after NETX6 started the driver on
 ;              unit 18.
 ; Interface:   x6_call: HL = request frame, D = its length (4..64).
@@ -28,8 +30,9 @@
 ;                refused, the reply never came); A = 0xFF bad length.
 ;                Clobbers BC, DE, HL.
 ;              x6_machine: is this an extended HC2000 with the X5? Out: A =
-;                0 yes; 1 not an HC2000 with its supplied BIOS (known by
-;                memory, no port read); 2 no valid identity record; 3 no X5
+;                0 yes; 1 not an HC2000 with its supplied BIOS, CP/M 2.2's
+;                or the house CP/M 3's (known by memory, no port read); 2 no
+;                valid identity record; 3 no X5
 ;                (capability bit 10). Checked once, then remembered; the
 ;                record is left at x6_record. Clobbers BC, DE, HL.
 ;              x6_root: A = root operation, HL = payload, DE = its length,
@@ -88,10 +91,12 @@ X6_LIFE_RESET   EQU 0
 X6_LIFE_RUNNING EQU 1
 X6_LIFE_WAITING EQU 6
 
-; The driver unit, and how long to wait for its reply: RECEIVE polls, each
-; a full root request (some thousands of T-states).
+; The driver unit, and how long to wait for its reply: X6_REPLY_MS by the
+; clock (clock.inc: the X3's master clock, else the frame interrupt), the
+; same at every speed of the main Z80 (hc2000-clock-based-timing).
 X6_DRIVER_UNIT  EQU 18
-X6_POLL_LIMIT   EQU 0x1000
+X6_REPLY_MS     EQU 5000
+    ASSERT LIB_CLOCK_VERSION == 1
 X6_RDATA_MAX    EQU 96
 X6_MAIL_BYTES   EQU 73
 
@@ -121,6 +126,9 @@ x6_call_length:
 x6_call_length_ok:
     LD (x6_frame_len),A
     LD (x6_frame_ptr),HL
+    LD DE,x6_deadline
+    LD HL,X6_REPLY_MS
+    CALL clock_set
     LD A,(x6_synced)
     OR A
     JR NZ,x6_call_mail
@@ -149,10 +157,7 @@ x6_call_mail:
     LDIR
 
 ; SEND (operation 11) the frame to the unit's inbox. "Busy" means the job
-; has not yet taken the previous request; try again, within the same
-; bound as the reply.
-    LD HL,X6_POLL_LIMIT
-    LD (x6_polls),HL
+; has not yet taken the previous request; try again, within the reply's time.
 x6_call_send:
     LD A,X6_OP_SEND
     LD HL,x6_mail
@@ -168,8 +173,6 @@ x6_call_send:
 
 ; RECEIVE (operation 12) until the reply is there: "busy" means not yet.
 x6_call_sent:
-    LD HL,X6_POLL_LIMIT
-    LD (x6_polls),HL
 x6_call_poll:
     LD A,X6_OP_RECEIVE
     LD HL,0
@@ -255,14 +258,16 @@ x6_call_failed:
     LD A,0xFE
     RET
 
-; x6_count: count one poll down. Out: Z when the bound is spent.
-; Clobbers A, HL.
+; x6_count: one more poll for the job: Z when the reply's time is up
+; (clock_look: with the X3 the clock is read every 32nd poll, a poll being
+; quick and a read of the clock a frame to the card; with the frame
+; interrupt each poll waits for the next interrupt). Clobbers A, BC, DE, HL.
 x6_count:
-    LD HL,(x6_polls)
-    DEC HL
-    LD (x6_polls),HL
-    LD A,H
-    OR L
+    LD DE,x6_deadline
+    CALL clock_look
+    SBC A,A                   ; 0xFF when the time is up
+    CPL
+    OR A                      ; Z then
     RET
 
 ; x6_ack_rdata: ACK the reply at x6_rdata by its own id (x6_rdata+1).
@@ -326,9 +331,12 @@ x6_sync_failed:
 ; in x6_machine_state (0xFF until the first call). By memory first, so a
 ; machine whose ports mean something else (a COBRA's floppy controller
 ; answers there) is never read: the warm-boot vector at 0x0001 points into
-; the stock BIOS at 0xD300, which holds its warm-boot error text at 0xD3AE.
-; Then the identity record (machineid.inc): signature and checksum, and
-; capability bit 10, the X5 (record byte 8, bit 2).
+; a BIOS at 0xD300 that is the HC2000's own: the stock CP/M 2.2 BIOS holds
+; its warm-boot error text at 0xD3AE, the house CP/M 3 BIOSes (nonbanked and
+; banked, bios/src/hc2000/upgrade/cpm3.bios.asm and cpm3.bnkbios.asm) their
+; signature right after the 33 vectors, at 0xD363. Then the identity record
+; (machineid.inc): signature and checksum, and capability bit 10, the X5
+; (record byte 8, bit 2).
 x6_machine:
     LD A,(x6_machine_state)
     CP 0xFF
@@ -342,13 +350,14 @@ x6_machine:
     LD HL,0xD3AE
     LD DE,x6_warm_text
     LD B,16
-x6_machine_text:
-    LD A,(DE)
-    CP (HL)
+    CALL x6_same
+    JR Z,x6_machine_bios
+    LD HL,0xD363
+    LD DE,x6_cpm3_text
+    LD B,14
+    CALL x6_same
     JR NZ,x6_machine_done
-    INC DE
-    INC HL
-    DJNZ x6_machine_text
+x6_machine_bios:
     MACHINEID_PROBE
     LD C,2
     JR Z,x6_machine_done
@@ -363,6 +372,16 @@ x6_machine_text:
 x6_machine_done:
     LD A,C
     LD (x6_machine_state),A
+    RET
+; x6_same: Z when the B bytes at HL are the B bytes at DE. Clobbers A, B,
+; DE, HL.
+x6_same:
+    LD A,(DE)
+    CP (HL)
+    RET NZ
+    INC DE
+    INC HL
+    DJNZ x6_same
     RET
 
 ; ---------------------------------------------------------------------------
@@ -434,7 +453,8 @@ x6_root_free:
     LD BC,X6_ROOT_CONTROL
     LD A,2
     OUT (C),A
-; Wait for "reply ready" (status bit 1), at most 65535 reads.
+; Wait for "reply ready" (status bit 1). The root answers a request at once,
+; as it is submitted; the 65535 reads guard the protocol, they are not a time.
     LD BC,X6_ROOT_STATUS
     LD DE,0xFFFF
 x6_root_wait:
@@ -538,8 +558,9 @@ x6_read_loop:
 ; id 0x3658, "X6"; the unit's epochs, from x6_query). x6_rhdr / x6_rdata /
 ; x6_rlen: the last reply. x6_mail_id: the next mailbox id. x6_synced: set
 ; once x6_sync has run. x6_mail: the outgoing mailbox frame. x6_reply: the
-; last X6 reply frame. x6_machine_state / x6_record / x6_warm_text: what
-; x6_machine found, the identity record, the stock BIOS text it looks for.
+; last X6 reply frame. x6_machine_state / x6_record / x6_warm_text /
+; x6_cpm3_text: what x6_machine found, the identity record, the stock BIOS
+; text and the house CP/M 3 BIOS signature it looks for.
 x6_unit:        DW X6_DRIVER_UNIT
 x6_hdr:
     DB 1,0,0,0, 0,0,0,0
@@ -554,9 +575,10 @@ x6_synced:      DB 0
 x6_frame_len:   DB 0
 x6_frame_ptr:   DW 0
 x6_payload_ptr: DW 0
-x6_polls:       DW 0
+x6_deadline:    DS 4,0
 x6_mail:        DS X6_MAIL_BYTES,0
 x6_reply:       DS 64,0
 x6_machine_state: DB 0xFF
 x6_record:      DS 16,0
 x6_warm_text:   DB "WARM BOOT ERROR$"
+x6_cpm3_text:   DB "HC2000 CP/M 3$"

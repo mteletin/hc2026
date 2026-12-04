@@ -18,10 +18,11 @@
 ;   6. MAIL (op 11): send the 73-byte request frame: length 1, round 1,
 ;      17*round at byte 9 (the existing side responder's protocol).
 ;   7. START (op 7): start the loaded responder after the inbox is populated.
-;   8. Poll QUERY (op 1) within a finite budget of 4096 queries until the
-;      lifecycle reads 6 (WaitingMailbox = reply pending). Budget exhaustion
-;      prints the finite-budget refusal and never a success:
-;      XJOB: TIMEOUT (BUDGET EXHAUSTED).
+;   8. Poll QUERY (op 1) until the lifecycle reads 6 (WaitingMailbox =
+;      reply pending), for at most XjobReplyMs by the clock (clock.inc, the
+;      same at every speed), the next interrupt passing between two looks.
+;      A reply that never comes prints the refusal and never a success:
+;      XJOB: TIMEOUT (NO REPLY IN 10 S).
 ;   9. READ (op 12): the 73-byte reply frame must be exactly
 ;      {2, 1, 0*7, 1, EE, 0*62} - the responder computed 17*1 and its
 ;      complement mask. Any deviation is XJOB: FAULT.
@@ -38,10 +39,16 @@
 ; interrupted collection aborted (79FD=3) before any other request.
 
 org 0x100
+    INCLUDE "../../../shared/clock/1/clock.inc"
+    INCLUDE "../../../shared/rowwait/1/rowwait.inc"
+XjobReplyMs EQU 10000
 
 entry:
-    ; Keep work below the combined workstation's 0x4000 TPA ceiling. The
-    ; supplied CP/M return trampoline at 0x7EF0 is restored only on exit.
+    ; Keep work below the combined workstation's 0x4000 TPA ceiling, on its own
+    ; stack. The caller's stack (the CCP's, or on the combined workstation its
+    ; return trampoline at 0x7EF0) is taken back on exit, so XJOB returns to
+    ; its caller under any CP/M, CP/M 3 included.
+    LD (caller_sp),SP
     LD SP,0x3FF0
     LD BC,0x76FD
     IN A,(C)
@@ -126,18 +133,73 @@ identity_checked:
     LD DE,73
     CALL rpc
     JP C,abort
+    ; Arm row interrupt wait for unit 1 WaitingMailbox (0x41) or UnitDone (0x21)
+    ; BEFORE START so even an instant reply cannot race past the arming step.
+    LD A,ROWWAIT_CLASS_MWAIT|1
+    LD E,ROWWAIT_CLASS_UNIT_DONE|1
+    CALL rowwait_begin
     ; START: begin the responder now that the request frame is in the inbox. The
     ; responder HALTs on an empty inbox, so the MAIL must precede the START; the
     ; mailbox wake alone does not start a ResetStopped compute (it only leaves
-    ; WaitingMailbox), so without this the bounded job never runs and the finite
-    ; budget is exhausted.
+    ; WaitingMailbox), so without this the bounded job never runs and the wait
+    ; for its reply times out.
     LD A,7
     LD HL,zero_byte
     LD DE,0
     CALL rpc
     JP C,abort
-    LD HL,4096
-    LD (budget),HL
+    LD DE,deadline
+    LD HL,XjobReplyMs
+    CALL clock_set
+    LD A,(rw_mode)
+    OR A
+    JR Z,poll
+wait_int:
+    CALL rowwait_sleep
+    JR C,poll
+    OR A
+    JR Z,wait_int_tick
+    ; Matching unit-1 row interrupt arrived: disarm and confirm lifecycle once.
+    CALL rowwait_end
+    LD A,1
+    LD HL,zero_byte
+    LD DE,0
+    CALL rpc
+    JP C,polltimeout
+    LD A,(response+2)
+    CP 6
+    JR Z,read_reply
+    CP 1
+    JP NZ,fault
+    ; Still running (spurious/earlier wake): re-arm and continue waiting.
+    LD A,ROWWAIT_CLASS_MWAIT|1
+    LD E,ROWWAIT_CLASS_UNIT_DONE|1
+    CALL rowwait_begin
+    JR NC,wait_int
+    JR poll
+wait_int_tick:
+    ; 50 Hz frame tick while unit is still computing: check deadline only (no port poll).
+    LD A,(clock_kind)
+    CP CLOCK_KIND_FRAMES
+    JR NZ,wait_int_tick_x3
+    LD HL,(deadline)
+    LD BC,CLOCK_FRAME_MS
+    OR A
+    SBC HL,BC
+    JR C,wait_int_tick_exp
+    LD (deadline),HL
+    LD A,H
+    OR L
+    JR NZ,wait_int
+wait_int_tick_exp:
+    CALL rowwait_end
+    JR polltimeout
+wait_int_tick_x3:
+    LD DE,deadline
+    CALL clock_passed
+    JR NC,wait_int
+    CALL rowwait_end
+    JR polltimeout
 poll:
     LD A,1
     LD HL,zero_byte
@@ -149,13 +211,11 @@ poll:
     JR Z,read_reply
     CP 1
     JP NZ,fault
-    LD HL,(budget)
-    DEC HL
-    LD (budget),HL
-    LD A,H
-    OR L
-    JR NZ,poll
+    LD DE,deadline
+    CALL clock_pause
+    JR NC,poll
 polltimeout:
+    CALL rowwait_end
     LD DE,timeout_text
     JP print
 read_reply:
@@ -191,7 +251,7 @@ read_reply:
     JP print
 abort:
     ; A response or an interrupted collection may still be held: release it
-    ; or abort it, then report the finite-budget refusal.
+    ; or abort it, then report the refusal.
     LD BC,0x77FD
     IN A,(C)
     AND 2
@@ -226,10 +286,12 @@ fault_collect:
 absent:
     LD DE,absent_text
 print:
+    CALL rowwait_end
     LD C,9
     CALL 5
-    LD SP,0x7EF0
+    LD SP,(caller_sp)
     RET
+caller_sp: DW 0
 
 ; rpc: A=op, HL=payload pointer, DE=payload length (0 allowed).
 ; Returns C=0 on Accepted with the response read into `response`; C=1 on
@@ -476,7 +538,7 @@ load_end:
 ASSERT side_end-side_start <= 312
 ASSERT 312 <= side_end-side_start
 ASSERT $ <= 0x5F00
-budget: DW 0
+deadline: DS 4,0
 zero_byte: DB 0
 ; String terminators are '$' (36), the stop byte of the BDOS fn 9 console
 ; print in this CP/M (the proven convention of drvsel, ramstat, hdfmt, mfmt).
@@ -484,6 +546,8 @@ zero_byte: DB 0
 ; it hits a '$' in memory, and the machine stops answering the keyboard
 ; meanwhile (refusal4, 30 October: ~46 KB overprint, DIR keystrokes lost).
 absent_text: DB "XJOB: NO EXPANSION",13,10,36
-timeout_text: DB "XJOB: TIMEOUT (BUDGET EXHAUSTED)",13,10,36
+timeout_text: DB "XJOB: TIMEOUT (NO REPLY IN 10 S)",13,10,36
 fault_text: DB "XJOB: FAULT",13,10,36
 ok_text: DB "XJOB: OK ROUND=01 ANS=EE",13,10,36
+    CLOCK_CODE
+    ROWWAIT_CODE

@@ -296,6 +296,11 @@ CurlDiskClose:
     JR Z,CurlDiskCloseError
     XOR A
     LD (CurlDiskActive),A
+    ; /S stages only: the temporary file stays mounted for the host's verification,
+    ; and the install (rename) does not run.
+    LD A,(CurlArgStage)
+    OR A
+    JR NZ,CurlDiskFinishOk
     LD A,(CurlDiskHadTarget)
     OR A
     JR Z,CurlDiskInstall

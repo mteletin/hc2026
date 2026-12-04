@@ -7,7 +7,9 @@
 ; Builds:      HCASM.COM, by hc build (extended tools).
 ; Runs on:     HC2000 original and extended, CP/M 2.2.
 ; Interface:   HCASM NAME [V1|V2] assembles NAME.ASM to NAME.COM on the same
-;              drive and folder; V1 or V2 names the machine it is for. An error is printed as NAME.ASM(line): message and
+;              drive and folder; V1 or V2 names the machine it is for, and
+;              SZ makes a side process, NAME.SZ, for the extended machine's
+;              side Z80s (hc2000-side-processes). An error is printed as NAME.ASM(line): message and
 ;              leaves no output file.
 ; Parts:       hcasm.asm        the driver, the source reader, the line
 ;                               parser, the directives and the output
@@ -20,6 +22,12 @@
 ;                               catalogue the host assembler uses)
 ; Provenance:  house code (hc2000-emu).
 ; ===========================================================================
+
+; The paged store's pages HCASM uses while it runs (HcasmSymPage, HcasmOutPage,
+; HcasmMapPage, HcasmPages pages each) are named in the system's layout, beside
+; every other range of the store; the code below maps four pages of each.
+    INCLUDE "../../bios-upgrade/v2/v2.layout.inc"
+    ASSERT HcasmPages == 4
 
 BDOS        EQU 0x0005
 FCB1        EQU 0x005C
@@ -61,10 +69,7 @@ Start:
     LD DE,OutFcb
     LD BC,9
     LDIR
-    LD HL,TypeCom
-    LD DE,OutFcb+9
-    LD BC,3
-    LDIR
+    CALL SetOutType
     CALL LibInit          ; in the source library an INCLUDE is found by the library's map
     LD A,(LibMode)
     OR A
@@ -164,6 +169,8 @@ ParseCommandLine:
     CP 2
     JR NZ,.notTarget
     LD A,(DE)
+    CP 'S'
+    JR Z,.maybeSz
     CP 'V'
     JR NZ,.notTarget
     INC DE
@@ -196,6 +203,14 @@ ParseCommandLine:
     LD HL,DefineV1
     LD (TargetDefine),HL
     JP .tokLoop
+.maybeSz:
+    INC DE
+    LD A,(DE)
+    DEC DE
+    CP 'Z'
+    JR NZ,.notTarget
+    LD A,1
+    LD (OutSz),A                  ; a side process: the V2 machine, NAME.SZ
 .isV2:
     LD A,2
     LD (TargetId),A
@@ -633,10 +648,7 @@ RunSingleMainFile:
     LD DE,OutFcb
     LD BC,9
     LDIR
-    LD HL,TypeCom
-    LD DE,OutFcb+9
-    LD BC,3
-    LDIR
+    CALL SetOutType
     CALL LibInit
     LD A,(LibMode)
     OR A
@@ -954,6 +966,9 @@ RpcLoadMem:
     LD A,2
     OUT (C),A
 
+; The root answers a request as it is submitted: the 65536 reads guard the
+; protocol, they are not a time. A root that left it unanswered has no reply
+; to read (hc2000-clock-based-timing: this used to read it anyway).
     LD BC,0x77FD
     LD DE,0
 .waitLoad:
@@ -964,6 +979,7 @@ RpcLoadMem:
     LD A,D
     OR E
     JR NZ,.waitLoad
+    JP RpcNoAnswer
 .haveLoadResp:
     LD HL,RpcResponse
     LD DE,40
@@ -1017,10 +1033,7 @@ CollectSideUnit:
     EX DE,HL
     LD BC,9
     LDIR
-    LD HL,TypeCom
-    LD DE,OutFcb+9
-    LD BC,3
-    LDIR
+    CALL SetOutType
     LD HL,OutFcb+12
     LD B,24
 .zeroOutFcb:
@@ -1098,10 +1111,7 @@ CollectSideUnit:
     EX DE,HL
     LD BC,9
     LDIR
-    LD HL,TypeCom
-    LD DE,OutFcb+9
-    LD BC,3
-    LDIR
+    CALL SetOutType
     LD DE,OutFcb
     LD C,19
     CALL BDOS
@@ -1160,6 +1170,7 @@ StreamUnitToDisk:
     LD A,D
     OR E
     JR NZ,.waitStream
+    JP RpcNoAnswer
 .haveStream:
     LD HL,RpcResponse
     LD DE,40
@@ -1223,6 +1234,13 @@ StreamUnitToDisk:
     LD BC,24
     LDIR
     RET
+
+; RpcNoAnswer: the X5's root left a request unanswered; nothing from the
+; units can be trusted, so the run ends here and says so.
+RpcNoAnswer:
+    LD DE,MsgNoAnswer
+    CALL PrintZ
+    JP Exit
 
 SelectUnit:
     LD BC,0x7BFD
@@ -3018,11 +3036,11 @@ MapOutOffset:
     RLCA
     RLCA
     AND 3
-    ADD A,0x10
+    ADD A,HcasmOutPage&0xFF
     LD BC,0x7EFD
     OUT (C),A
     LD B,0x7D
-    LD A,0x40
+    LD A,HcasmOutPage/256
     OUT (C),A
     LD B,0x7C
     LD A,1
@@ -3202,7 +3220,21 @@ INCLUDE "hcasm.lib.inc"
 WordEqu:    DB 3,"EQU"
 WordMacro:  DB 5,"MACRO"
 TypeAsm:    DB "ASM"
+; SetOutType: the output's type: .COM, or .SZ for a side process.
+SetOutType:
+    LD HL,TypeCom
+    LD A,(OutSz)
+    OR A
+    JR Z,SetOutTypeCopy
+    LD HL,TypeSz
+SetOutTypeCopy:
+    LD DE,OutFcb+9
+    LD BC,3
+    LDIR
+    RET
 TypeCom:    DB "COM"
+TypeSz:     DB "SZ "
+OutSz:      DB 0
 
 Conditionals:
     DB 2,"IF"
@@ -3277,6 +3309,7 @@ MsgDone:        DB "HCASM: ",0
 MsgBytes:       DB " bytes",13,10,0
 MsgErrMid:      DB "): ",0
 MsgCrLf:        DB 13,10,0
+MsgNoAnswer:    DB "HCASM: the X5 did not answer.",13,10,0
 MsgNoSource:    DB "HCASM: the source file is not there",13,10,0
 MsgNoOutput:    DB "The output file cannot be made.",0
 MsgDiskFull:    DB "The disk is full.",0

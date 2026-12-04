@@ -37,7 +37,7 @@
 ;              examples/x2-bulk/.
 ; ===========================================================================
 
-; Working RAM cells (allocated in scratch RAM 0x9200..0x9260, outside stack/code)
+; Working RAM cells (allocated in scratch RAM 0x9200..0x9300, outside stack/code)
 x2_active_tag     EQU 0x9200   ; 4 bytes (tag: u32le)
 x2_query_receipt  EQU 0x9204   ; 20 bytes (latched query receipt)
 begin_frame       EQU 0x9218   ; 16 bytes
@@ -45,6 +45,13 @@ segment_frame     EQU 0x9228   ; 24 bytes
 cancel_frame      EQU 0x9240   ; 8 bytes
 ack_frame         EQU 0x9248   ; 8 bytes
 present_frame     EQU 0x9250   ; 8 bytes
+x2b_rw_mode       EQU 0x9260   ; row-interrupt wait state (ROM-safe RAM)
+x2b_rw_saved_i    EQU 0x9261
+x2b_rw_was_im1    EQU 0x9262
+x2b_rw_want       EQU 0x9263
+x2b_rw_hit        EQU 0x9264
+x2b_rw_chain      EQU 0x9270   ; 3-byte JP target in RAM
+x2b_rw_vec        EQU 0x92FF   ; 2-byte IM 2 vector (0x92FF..0x9300)
 
 ; ---------------------------------------------------------------------------
 ; x2_bulk_discover: test for X2 bulk upload support via port 0x779D query.
@@ -242,12 +249,41 @@ x2_bulk_segment:
     RET
 
 ; ---------------------------------------------------------------------------
-; x2_bulk_wait_done: polls 0x779D query until DMA state != Queued (2).
-; If Done (3), automatically acknowledges segment to return DMA channel to Idle.
+; x2_bulk_wait_done: waits in HALT for DmaComplete (0x60) until DMA state !=
+; Queued (2), falling back to bounded 0x779D polling when interrupts or row
+; interrupts are unavailable. If Done (3), automatically acknowledges segment.
 ; Out: A = 0 on Done, A = terminal state (Error/Cancel/TooLate) or 0xFE (timeout).
 ; Clobbers AF, BC, DE, HL.
 ; ---------------------------------------------------------------------------
 x2_bulk_wait_done:
+    LD A,0x60        ; ROWWAIT_CLASS_DMA_DONE
+    CALL x2b_rw_begin
+    JR C,x2_wait_done_poll
+    LD HL,1500
+x2_wait_done_int_loop:
+    PUSH HL
+    CALL x2_bulk_query
+    POP HL
+    OR A
+    JR NZ,x2_wait_done_int_err
+    LD A,(x2_query_receipt+16)
+    CP 2             ; 2 = Queued
+    JR NZ,x2_wait_done_int_term
+    CALL x2b_rw_sleep
+    DEC HL
+    LD A,H
+    OR L
+    JR NZ,x2_wait_done_int_loop
+    CALL x2b_rw_end
+    LD A,0xFE
+    RET
+x2_wait_done_int_term:
+    CALL x2b_rw_end
+    JR x2_wait_done_terminal
+x2_wait_done_int_err:
+    CALL x2b_rw_end
+    RET
+x2_wait_done_poll:
     LD HL,0xFFFF
 x2_wait_done_loop:
     PUSH HL
@@ -408,10 +444,37 @@ x2_bad_length:
     RET
 
 ; ---------------------------------------------------------------------------
-; x2_wait_idle: poll status bit 0 until card is not busy (max 65535 reads).
-; Out: A = 0 when idle, 0xFE on timeout. Clobbers AF, BC, HL.
+; x2_wait_idle: wait until status bit 0 is clear. Fast-paths already-idle with
+; one status read; otherwise HALTs on X2CardFree (0xA1) or falls back to
+; bounded polling (max 65535 reads). Out: A = 0 idle, 0xFE timeout.
 ; ---------------------------------------------------------------------------
 x2_wait_idle:
+    LD BC,0x759D
+    IN A,(C)
+    AND 1
+    JR Z,x2_ready
+    LD A,0xA1        ; ROWWAIT_CLASS_X2_FREE
+    CALL x2b_rw_begin
+    JR C,x2_wait_idle_poll
+    LD HL,1500
+x2_wait_int_loop:
+    CALL x2b_rw_sleep
+    LD BC,0x759D
+    IN A,(C)
+    AND 1
+    JR Z,x2_wait_int_ok
+    DEC HL
+    LD A,H
+    OR L
+    JR NZ,x2_wait_int_loop
+    CALL x2b_rw_end
+    LD A,0xFE
+    RET
+x2_wait_int_ok:
+    CALL x2b_rw_end
+    XOR A
+    RET
+x2_wait_idle_poll:
     LD BC,0x759D
     LD HL,0xFFFF
 x2_wait_loop:
@@ -427,3 +490,180 @@ x2_wait_loop:
 x2_ready:
     XOR A
     RET
+
+; ROM-safe row-interrupt HALT helper (matching rowwait/1). In: A = class mask.
+x2b_rw_begin:
+    LD (x2b_rw_want),A
+    XOR A
+    LD (x2b_rw_mode),A
+    LD (x2b_rw_hit),A
+    LD BC,0x76FD
+    IN A,(C)
+    CP 1
+    SCF
+    RET NZ
+    LD HL,-2
+    ADD HL,SP
+    LD (HL),0
+    INC HL
+    LD (HL),0
+    DEC HL
+    LD A,I
+    DI
+    JP PE,x2b_rw_iff_on
+    LD A,(HL)
+    INC HL
+    OR (HL)
+    JR NZ,x2b_rw_iff_on
+    SCF
+    RET
+x2b_rw_iff_on:
+    LD A,I
+    LD (x2b_rw_saved_i),A
+    OR A
+    JR NZ,x2b_rw_arm
+    LD A,(0x0038)
+    CP 0xC3
+    JR NZ,x2b_rw_arm
+    LD A,2
+    LD (x2b_rw_mode),A
+    EI
+    OR A
+    RET
+x2b_rw_arm:
+    LD BC,0x79FD
+    LD A,6
+    OUT (C),A
+    LD B,0x77
+    IN A,(C)
+    AND 0xF0
+    CP 0x60
+    JR NZ,x2b_rw_ok
+    EI
+    SCF
+    RET
+x2b_rw_ok:
+    LD BC,0x7F9D
+x2b_rw_drain:
+    IN A,(C)
+    OR A
+    JR NZ,x2b_rw_drain
+    LD A,(x2b_rw_saved_i)
+    CP 0x3F
+    JR Z,x2b_rw_im1
+    OR A
+    JR Z,x2b_rw_im1
+    LD H,A
+    LD L,0xFF
+    LD E,(HL)
+    INC HL
+    LD D,(HL)
+    XOR A
+    LD (x2b_rw_was_im1),A
+    JR x2b_rw_install
+x2b_rw_im1:
+    LD DE,0x0038
+    LD A,1
+    LD (x2b_rw_was_im1),A
+x2b_rw_install:
+    LD A,0xC3
+    LD (x2b_rw_chain),A
+    LD (x2b_rw_chain+1),DE
+    LD HL,x2b_rw_isr
+    LD (x2b_rw_vec),HL
+    LD A,HIGH(x2b_rw_vec)
+    LD I,A
+    IM 2
+    LD A,1
+    LD (x2b_rw_mode),A
+    EI
+    OR A
+    RET
+
+x2b_rw_sleep:
+    LD A,(x2b_rw_mode)
+    CP 2
+    JR Z,x2b_rw_passive
+    DI
+    LD A,(x2b_rw_hit)
+    OR A
+    JR NZ,x2b_rw_take
+    EI
+    HALT
+    DI
+x2b_rw_take:
+    XOR A
+    LD (x2b_rw_hit),A
+    EI
+    RET
+x2b_rw_passive:
+    HALT
+    RET
+
+x2b_rw_end:
+    PUSH AF
+    LD A,(x2b_rw_mode)
+    OR A
+    JR Z,x2b_rw_end_out
+    CP 2
+    JR Z,x2b_rw_end_clr
+    DI
+    LD BC,0x79FD
+    LD A,7
+    OUT (C),A
+    LD A,(x2b_rw_saved_i)
+    LD I,A
+    LD A,(x2b_rw_was_im1)
+    OR A
+    JR Z,x2b_rw_end_im2
+    IM 1
+    JR x2b_rw_end_ei
+x2b_rw_end_im2:
+    IM 2
+x2b_rw_end_ei:
+    XOR A
+    LD (x2b_rw_mode),A
+    EI
+    POP AF
+    RET
+x2b_rw_end_clr:
+    XOR A
+    LD (x2b_rw_mode),A
+x2b_rw_end_out:
+    POP AF
+    RET
+
+x2b_rw_isr:
+    PUSH AF
+    PUSH BC
+    LD BC,0x7F9D
+    IN A,(C)
+    OR A
+    JR Z,x2b_rw_frame
+x2b_rw_loop:
+    LD B,A
+    LD A,(x2b_rw_want)
+    CP B
+    JR Z,x2b_rw_match
+    LD A,B
+    AND 0xE0
+    LD B,A
+    LD A,(x2b_rw_want)
+    CP B
+    JR NZ,x2b_rw_next
+x2b_rw_match:
+    LD A,1
+    LD (x2b_rw_hit),A
+x2b_rw_next:
+    LD B,0x7F
+    IN A,(C)
+    OR A
+    JR NZ,x2b_rw_loop
+    POP BC
+    POP AF
+    EI
+    RETI
+x2b_rw_frame:
+    POP BC
+    POP AF
+    JP x2b_rw_chain

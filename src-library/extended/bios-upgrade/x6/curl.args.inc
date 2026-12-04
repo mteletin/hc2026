@@ -7,6 +7,7 @@ CurlParseArguments:
     LD (CurlArgInteractive),A
     LD (CurlArgOverwrite),A
     LD (CurlArgText),A
+    LD (CurlArgStage),A
     LD (CurlArgUrl),A
     LD (CurlArgUrl+1),A
     LD (CurlArgTarget),A
@@ -52,6 +53,8 @@ CurlArgAtEnd:
     JR Z,CurlArgO
     CP 'T'
     JR Z,CurlArgT
+    CP 'S'
+    JR Z,CurlArgS
     JR CurlArgBad
 CurlArgI:
     LD HL,(CurlArgUrl)
@@ -69,6 +72,9 @@ CurlArgO:
     JR CurlArgFlag
 CurlArgT:
     LD HL,CurlArgText
+    JR CurlArgFlag
+CurlArgS:
+    LD HL,CurlArgStage
 CurlArgFlag:
     LD A,(HL)
     OR A
@@ -297,6 +303,7 @@ CurlArgNextPtr: DW 0
 CurlArgInteractive: DB 0
 CurlArgOverwrite: DB 0
 CurlArgText: DB 0
+CurlArgStage: DB 0
 CurlTargetFcb: DS 36
 CurlTargetDerived: DB 0
 CurlTargetPart: DB 0

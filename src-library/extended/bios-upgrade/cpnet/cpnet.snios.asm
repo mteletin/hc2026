@@ -259,32 +259,14 @@ SendDescriptor:
     INC HL
     DEC D
     JR NZ,SendDescriptor
-; Command 0x11 starts the DMA. Poll the status: bit 7 = error (fail), bit 4
-; = the frame is in the card (go on). After 65535 polls, command 0x12
-; cancels the DMA and the send fails.
-    LD B,0x72
-    LD A,0x11
-    OUT (C),A
-    LD B,0x73
-    LD DE,0xFFFF
-SendDmaWait:
-    IN A,(C)
-    BIT 7,A
-    JR NZ,SendFail
-    BIT 4,A
-    JR NZ,SendDmaReady
-    DEC DE
-    LD A,D
-    OR E
-    JR NZ,SendDmaWait
-    LD B,0x72
-    LD A,0x12
-    OUT (C),A
-    JR SendFail
+; Start X0 DMA (command 0x11) and wait in HALT for DmaComplete (0x60) via the
+; island helper (falling back to bounded polling when row interrupts are off).
+    CALL SniosDmaWait
+    JR C,SendFail
 ; SendDmaReady: command 0x02 commits the frame; the card submits the
 ; exchange to the X0 service dispatcher. Fail if that latched an error.
 SendDmaReady:
-    LD B,0x72
+    LD BC,0x729D
     LD A,2
     OUT (C),A
     LD B,0x73
@@ -328,12 +310,15 @@ ReceiveMessage:
     OR A
     JP NZ,ReceiveFail
     LD (ReceiveAddress),BC
-; Wait for status bit 5 (reply ready): 8 rounds of 65536 polls; bit 7
-; (error) fails at once. On timeout command 0x03 cancels the exchange.
-    LD A,8
-    LD (WaitRounds),A
+; Wait for status bit 5 (reply ready); bit 7 (error) fails at once. The
+; server answers in machine time (hc2000-clock-based-timing): 65536 quick
+; looks first, which a quick answer never outlasts, then one look a frame
+; interrupt (HALT) for up to ReceiveFrames, 30 s at every speed. With
+; interrupts off there is no clock, and the quick looks are the whole wait.
+; Run out, command 0x03 cancels the exchange.
+ReceiveFrames EQU 1500
     LD BC,0x739D
-ReceiveNextRound:
+    LD HL,ReceiveFrames
     LD DE,0
 ReceiveWait:
     IN A,(C)
@@ -345,10 +330,15 @@ ReceiveWait:
     LD A,D
     OR E
     JR NZ,ReceiveWait
-    LD A,(WaitRounds)
-    DEC A
-    LD (WaitRounds),A
-    JR NZ,ReceiveNextRound
+    LD A,I
+    JP PO,ReceiveTimeout
+    HALT
+    INC E                   ; one look after each interrupt
+    DEC HL
+    LD A,H
+    OR L
+    JR NZ,ReceiveWait
+ReceiveTimeout:
     LD B,0x72
     LD A,3
     OUT (C),A
@@ -414,7 +404,6 @@ DriverResult: DB 0
 Poisoned: DB 0
 ReceiveAddress: DW 0
 ReceiveLength: DW 0
-WaitRounds: DB 0
 FaultLeftGlyph: DW 0
 FaultRightGlyph: DW 0
 FaultMessage:
@@ -431,10 +420,10 @@ Descriptor: DB 1,1,0,0,0x60,3,0,0,0,0,0,0,0,0,0,0
 ConfigTable:
     DB 0,1
     DEFS 171,0
-; Private 32-byte driver stack, below 0xC000 (see NetworkFault). Send and
+; Private 48-byte driver stack, below 0xC000 (see NetworkFault). Send and
 ; Receive switch to it on entry and back on return.
 DriverStack:
-    DEFS 32,0
+    DEFS 48,0
 DriverStackTop:
     ASSERT $ <= NativeIsland
 

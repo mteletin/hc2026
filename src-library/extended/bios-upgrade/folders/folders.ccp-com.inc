@@ -196,8 +196,46 @@ CcpLoadResetError:
     JP CcpError
 
 ; CcpNotFound: no folder searched has the command. Print its name and "?",
-; as the stock CCP does ("NAME?").
+; as the stock CCP does ("NAME?"). On the full workstation a NAME.SZ in this
+; folder is a side process first: the line runs as PROC RUN and the rest
+; (hc2000-side-processes, PROC.COM).
 CcpNotFound:
+IF FolderV2
+    CALL AliasFcbClear            ; a fresh FCB, in the one ALIASES was read with
+    LD HL,CcpCommandFcb+1         ; NAME.SZ, its name's bits as typed
+    LD DE,AliasFcb+1
+    LD B,8
+CcpSzName:
+    LD A,(HL)
+    AND 0x7F
+    LD (DE),A
+    INC HL
+    INC DE
+    DJNZ CcpSzName
+    EX DE,HL
+    LD (HL),'S'                   ; the type
+    INC HL
+    LD (HL),'Z'
+    INC HL
+    LD (HL),' '
+    LD A,(0x0004)                 ; in the person's folder: 0x40 + its user (page zero's high half)
+    RRCA
+    RRCA
+    RRCA
+    RRCA
+    AND 0x0F
+    OR 0x40
+    LD (AliasFcb+13),A
+    LD DE,AliasFcb
+    LD C,15
+    CALL 5
+    INC A
+    JR Z,CcpNotFoundSay           ; (open to read: no close needed)
+    CALL AliasRunLine
+    LD SP,CcpStackTop
+    JP CcpJobRun
+CcpNotFoundSay:
+ENDIF
     LD HL,CcpCommandFcb+1
     LD B,8
 CcpNotFoundName:

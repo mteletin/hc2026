@@ -2,8 +2,8 @@
 
 The prompt you type at, C:/>, is the folder shell. It is CP/M's command line with three things the
 HC2000 never had: folders with names, a search path for programs, and the comforts of a Unix shell
-(short names for the usual commands, output to a file, pipes, a compact coloured listing). Every
-CP/M command and program works as before.
+(short names for the usual commands, pipelines, redirection and command lists, a compact coloured
+listing). Every CP/M command and program works as before.
 
 ## Folders
 A CP/M drive has 16 user areas. The shell gives each a folder name, from the file FOLDERS.CFG in
@@ -34,6 +34,7 @@ then along C:'s path: what is in C:/bin and C:/sbin runs from any drive and fold
 | CD fm, CD .., CD / | under this one, above it, the top |
 | CD | says the current folder |
 | PWD | says the drive and the folder |
+| VER | says the CP/M version, 2.9 |
 | DIR | lists the folder, folders first |
 | DIR /bin, DIR *.COM | another folder, some files |
 | TYPE NAME.TXT | shows a text file |
@@ -43,7 +44,7 @@ then along C:'s path: what is in C:/bin and C:/sbin runs from any drive and fold
 | USER n | the folder of area n |
 | MODE, MODE 640 | the VGA console's mode |
 | FONT, FONT 2 | the VGA console's font |
-| CLEAR, CLS | clears the screen |
+| CLEAR, CLS | clears the screen, its colours back |
 
 DIR lists down columns, as wide as the screen allows, folders with a / after their names and
 programs in their own colour. MODE 320, MODE 640 and MODE 1280 (or MODE 0, 1 and 2) switch the
@@ -51,6 +52,34 @@ programs in their own colour. MODE 320, MODE 640 and MODE 1280 (or MODE 0, 1 and
 shows the HC screen instead; MODE alone says which, with the console's size. FONT 0, 1 or 2 picks
 the console's cell (8 x 8, 8 x 16, or the HC2000's own 4 x 8), which stays across MODE and sets the
 console's size; FONT alone says which.
+
+CLEAR and CLS give a fresh console: cleared, bright green on black, the cursor shown and the
+card's sixteen console colours as the theme has them, whatever a program left (FRAGHOLD and ROOM
+put them back themselves when they end; MODE does too).
+
+## Themes
+THEME, in C:/bin, chooses the console's colours:
+
+| command | does |
+|---|---|
+| THEME | lists the themes and names the one in use |
+| THEME GREEN | gives the console that theme now |
+
+| theme | looks like |
+|---|---|
+| DARK | bright green on black, as the workstation comes |
+| GRAY | shades of gray on black |
+| GREEN | a green phosphor screen |
+| AMBER | an amber phosphor screen |
+| LIGHT | dark text on a light paper |
+| CLASSIC | black on white, as the HC2000 itself |
+| BLUE | white on blue |
+
+Programs ask the card for its sixteen colours by number, and a theme gives all sixteen new values,
+so TPE, FM, READ and SSH follow it: GRAY, GREEN and AMBER are one hue in shades, each colour as
+bright as it was; LIGHT and CLASSIC turn dark into light. The choice is kept in THEME.CFG in C:/etc;
+at every cold boot BOOTSCR.SYS gives it to the console, and MODE, CLS and CLEAR keep it. THEME
+DARK goes back to the workstation's own colours.
 
 ## Short names
 | you type | runs |
@@ -60,6 +89,11 @@ console's size; FONT alone says which.
 | rm NAME | ERA NAME |
 | cp A B | PIP B=A |
 | mv A B | REN B=A |
+| CLS | CLEAR |
+| PS | PROC PS |
+| KILL N | PROC KILL N |
+| FG N | PROC FG N |
+| OUT N | PROC OUT N |
 
 Your own short names go in a file named ALIASES in C:/etc, read at every boot: one name=text a line,
 a name of up to 8 letters, # starting a comment. In the text, $1 and $2 are the first and second
@@ -70,16 +104,90 @@ e=TPE $1
 doc=READ $1
 ```
 
-## Output to a file, and pipes
+A line that ends in & runs in the background: NAME & is PROC RUN NAME, which starts NAME.SZ on
+a side Z80 and answers its process id (see [side processes](cpm/PROC)). PS, KILL, FG and OUT,
+above, manage it.
+
+## Pipelines, redirection and command lists
 ```
-DIR > LIST.TXT       the listing into a new LIST.TXT
-DIR >> LIST.TXT      added at the end of LIST.TXT
-PROG < IN.TXT        PROG reads IN.TXT as its keyboard
-TYPE IN.TXT | PROG   PROG reads what TYPE printed
+DIR | SORT | MORE          each output the next input
+SORT < IN.TXT > OUT.TXT    input and output together
+DIR | SORT >> ALL.TXT      a pipeline added to a file's end
+HCASM X ; X                X runs after HCASM, whatever
+HCASM X && X               X runs only if HCASM succeeded
 ```
-CP/M runs one program at a time, so this works as it did on MS-DOS: a program's output is kept in
-paged RAM and written to the file, or fed to the second program, when the next prompt comes. A line
-takes one sign, and a file name without wildcards. Captured output has no colours.
+- `|` feeds a command's console output to the next one's console input, through as many commands as the
+line holds.
+- `<`, `>` and `>>` go with the command they follow, wherever it stands in the line, each with a file
+name without wildcards.
+- `;` runs the next command after this one; `&&` runs it only if this one succeeded, and after a
+failure the line goes on after its next `;`.
+- A line is up to 126 characters. A key pressed between the commands of a line stops the rest of it,
+as it stops a SUBMIT batch.
+
+CP/M runs one program at a time, so a line runs a command at a time, as MS-DOS ran its pipes: a
+command's output is kept in paged RAM, 63.5 KiB at most (what comes past that is dropped), and fed to
+the next command, or written to its file, when the command ends. Captured output has no colours.
+
+A command succeeded unless it was refused (a `?`, a program not found, a file not there) or the
+program said it failed. A program says so with the BDOS call 117, E = its status, 0 for success; a
+CP/M 2.2 program never does, so it counts as having succeeded.
+
+What is captured is what a program writes to the console through the BDOS (functions 2, 6 and 9) or
+through the BIOS's CONOUT, as Turbo Pascal's programs and its compiler do. A program that writes to the
+screen hardware itself, the X2 card's ports or the HC screen's bytes, is not captured: its output shows
+on the screen. Input is fed to the BDOS's console input (functions 1, 6, 10 and 11); a program that
+reads the keyboard through the BIOS still reads the keyboard.
+
+## CP/M 2.9
+This CP/M is CP/M 2.9: CP/M 2.2 with the shell's pipelines, redirection and command lists, and a
+program's way to run a command and come back. VER says so, SYSINFO shows it, and the first line after a
+cold boot names it. Every CP/M 2.2 program runs as before: BDOS 12 still answers 22h, which programs
+test, and every CP/M 2.2 call does what it did. The original HC2000's own CP/M 2.2 disks are CP/M 2.2.
+
+After a power-on or a reset, the boot screen shows the machine for ten seconds before the console
+moves to the VGA. BOOTSCR OFF switches it off, BOOTSCR ON back on, and BOOTSCR SHOW shows it now (see
+[The boot screen](cpm/BOOT)).
+
+A program asks for 2.9 with the new BDOS calls:
+
+| call | does |
+|---|---|
+| 116 | A = 29h on CP/M 2.9 (CP/M 2.2 gives 0); |
+|     | H = what it has: bit 0 pipelines, 1 combined |
+|     | redirection, 2 command lists, 3 run and come |
+|     | back, 4 the BIOS's console output captured |
+| 117 | E = the program's status, 0 succeeded |
+| 118 | run and come back, DE = the request (below); |
+|     | A = 0 queued, FFh too long |
+| 121 | the shell calls it before it runs a program: |
+|     | it puts in the X4 glue for a Turbo Pascal |
+|     | program or MBASIC: HL = 1 Turbo, 2 MBASIC, |
+|     | 0 neither, or no X4 |
+
+## Run and come back
+A program can run any command on the machine and get its output back, which is how the machine's
+coding agent uses the machine's own programs as its tools. It calls 118 with DE at two lines, each
+ended with a 0: the command, then the line that starts the program again. Then it ends (JP 0). The
+shell runs the command with its output captured into $OUT.$$$, goes back to the drive and folder the
+program was in, and runs the program's line with two more words: `/O $OUT.$$$` (where the output is)
+and `/S n` (the command's status, 0 if it succeeded). The program reads the file and erases it.
+```
+REQUEST: DB "HCASM HELLO",0,"MYPROG",0
+         LD DE,REQUEST
+         LD C,118
+         CALL 5
+         JP 0
+; then: MYPROG /O $OUT.$$$ /S 0
+```
+The command may be a pipeline; it should not change the folder, since $OUT.$$$ is written in the
+folder the command ends in.
+
+After the line back the request may give a time limit: a byte FEh, then the seconds (1-255). The
+command then runs watched by the frame interrupt: past its limit it is stopped, at once when it is
+in its own code, or within two more seconds when it is in the system. Its output so far stays in
+$OUT.$$$, and its status is 254, or 253 when the BDOS call it was in reads the keyboard (1, 3, 6
+with E FDh-FFh, 10 or 11): it was waiting for a key nobody gives.
 
 ## Batches
 SUBMIT NAME runs the lines of NAME.SUB one after another, as on CP/M; the short names work in them.
@@ -120,7 +228,8 @@ current folder, or in another one when the program names it in the file control 
 | D:/lib/bios/FOLDERSS.INC | the shell's body |
 | D:/lib/bios/FOLDERSB.INC | the filter in front of the BDOS |
 | D:/lib/bios/FOLDERSA.INC | the short names |
-| D:/lib/bios/FOLDERSP.INC | output to files and pipes |
+| D:/lib/bios/FOLDERSP.INC | pipelines and redirection |
+| D:/lib/bios/CPM29.INC | CP/M 2.9's calls and lines |
 | D:/lib/bios/FOLDERSM.INC | MODE and FONT |
 | D:/lib/tools/FOLDERS.ASM | FOLDERS |
 | D:/lib/tools/MKDIR.ASM | MKDIR |

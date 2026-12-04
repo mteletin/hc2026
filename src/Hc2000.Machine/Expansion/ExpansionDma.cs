@@ -194,6 +194,21 @@ public sealed partial class ExpansionDma
             : new(c.State, c.Refusal, c.Tag, c.EndpointEpoch, c.DueTick, c.State == X0DmaState.Queued && c.Token != 0);
     }
 
+    internal bool TryGetQueuedDueTick(ushort cardId, out long dueTick)
+    {
+        for (var i = 0; i < channels.Count; i++)
+        {
+            var c = channels[i];
+            if (c.CardId == cardId && c.State == X0DmaState.Queued && c.Token != 0)
+            {
+                dueTick = c.DueTick;
+                return true;
+            }
+        }
+        dueTick = 0;
+        return false;
+    }
+
     /// <summary>
     /// Stage one descriptor byte at the bounded cursor. Programming state only; writes from any
     /// other state change nothing.

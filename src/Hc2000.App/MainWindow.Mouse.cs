@@ -18,7 +18,10 @@ public partial class MainWindow
         var hint = this.FindControl<Border>("MouseCaptureHint")!;
         mouseCapture = new MouseCapture(screen,
             () => CurrentSession.Worker is { Completion.IsCompleted: false } ? CurrentSession.InputQueue : null,
-            () => CurrentSession.HasMouse);
+            () => CurrentSession.HasMouse)
+        {
+            CoalesceMotion = true
+        };
         mouseCapture.CaptureChanged += captured => hint.IsVisible = captured;
         var sensitivity = this.FindControl<ComboBox>("MouseSensitivityBox")!;
         sensitivity.SelectedIndex = Array.IndexOf(MouseCapture.Sensitivities, mouseCapture.Sensitivity);

@@ -22,6 +22,10 @@ public sealed class HostClockPort : IPortDevice
     private int index;
     private long lastReadTick = -1;
 
+    /// <summary>Optional deterministic session-time override (hc2000-game-link): when set, port 0x709D returns
+    /// session time instead of host wall time so machines in a lockstep session stay identical.</summary>
+    public Func<DateTime>? SessionTimeOverride { get; set; }
+
     public HostClockPort(Func<DateTime>? timeProvider = null)
     {
         this.timeProvider = timeProvider ?? (() => DateTime.Now);
@@ -31,7 +35,7 @@ public sealed class HostClockPort : IPortDevice
 
     public void Latch()
     {
-        var now = timeProvider();
+        var now = (SessionTimeOverride ?? timeProvider)();
         var year = (ushort)Math.Clamp(now.Year, 1, 9999);
         buffer[0] = (byte)(year & 0xff);
         buffer[1] = (byte)(year >> 8);

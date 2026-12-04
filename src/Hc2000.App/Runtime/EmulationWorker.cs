@@ -250,9 +250,13 @@ public sealed class EmulationWorker : IDisposable
                 // command checks read published frames), so only a frame's own consumer hands it back
                 // (hc2000-app-frame-recycling).
                 Interlocked.Exchange(ref latest, new PublishedVideoFrame(generation, result!.Video));
-                Interlocked.Exchange(ref latestExpansion, result.ExpansionVideo is { } expansionVideo
-                    ? new PublishedVideoFrame(generation, expansionVideo) : null);
-                expansionShowsUla = result.ExpansionVideo is null;
+                PublishedVideoFrame? nextExpansion = result.PendingExpansion is { } pendingExpansion
+                    ? new PublishedVideoFrame(generation, pendingExpansion)
+                    : result.ExpansionVideo is { } expansionVideo
+                        ? new PublishedVideoFrame(generation, expansionVideo)
+                        : null;
+                Interlocked.Exchange(ref latestExpansion, nextExpansion);
+                expansionShowsUla = !result.HasExpansionVideo;
                 // Honest rate reporting (hc2000-accelerated-clock-domains): one observation per
                 // rendered frame, on the owner, from the committed CPU counter and the same
                 // monotonic clock the pacer paces from. Observation only: it never skips or
@@ -314,7 +318,15 @@ public sealed class EmulationWorker : IDisposable
     }
 }
 
-internal sealed record PublishedVideoFrame(long Generation, VideoFrame Frame);
+internal sealed class PublishedVideoFrame
+{
+    private readonly VideoFrame? ready;
+    private readonly Hc2000.Machine.Expansion.X2PendingFrame? pending;
+    public long Generation { get; }
+    public VideoFrame Frame => pending is not null ? pending.WaitResult() : ready!;
+    internal PublishedVideoFrame(long generation, VideoFrame frame) { Generation = generation; ready = frame; }
+    internal PublishedVideoFrame(long generation, Hc2000.Machine.Expansion.X2PendingFrame pending) { Generation = generation; this.pending = pending; }
+}
 
 /// <summary>A debugger boundary copy stamped with the owner generation and capture sequence it was
 /// taken at, and whether the machine was paused when the owner captured it. The sequence advances

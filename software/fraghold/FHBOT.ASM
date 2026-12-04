@@ -13,9 +13,29 @@
 ; Provenance:  house code (hc2000-emu), hc2000-3d-game.
 ; ===========================================================================
 
-BOT_EVERY   EQU 6             ; ticks between looks round
-BOT_REACT   EQU 9             ; ticks before it fires at a new target
-BOT_TURN    EQU 40            ; the most it turns a tick (quarter steps)
+BOT_EVERY   EQU 6             ; default (NORMAL) ticks between looks round
+BOT_REACT   EQU 9             ; default (NORMAL) ticks before firing at a new target
+BOT_TURN    EQU 40            ; default (NORMAL) max turn a tick (quarter steps)
+
+; Difficulty tables indexed by CFG_DIFF & 3: 0=EASY, 1=NORMAL, 2=HARD, 3=NIGHTMARE.
+; Entry 1 (NORMAL) matches the baseline constants above.
+bd_every:   DB 10, 6, 4, 2    ; ticks between bot_look scans
+bd_react:   DB 20, 9, 4, 1    ; reaction ticks before firing at a new target
+bd_aim_m:   DB 15, 7, 3, 1    ; aim error RNG mask
+bd_aim_s:   DB 7, 3, 1, 0     ; aim error bias subtracted (-7..8, -3..4, -1..2, 0..1)
+bd_turn_s:  DB 6, 10, 15, 20  ; max yaw steps/tick (quarter steps = 4x)
+bd_fire_w:  DB 6, 3, 3, 2     ; fire aim window +/- steps
+bd_plan:    DB 1, 1, 2, 2     ; max path searches per tick
+
+; bot_diff_byte: A = table HL's entry for CFG_DIFF (0..3). Clobbers D, E, HL.
+bot_diff_byte:
+    LD A,(CFG_DIFF)
+    AND 3
+    LD E,A
+    LD D,0
+    ADD HL,DE
+    LD A,(HL)
+    RET
 
 ; bot_think: bot IY's input for this tick.
 bot_think:
@@ -42,7 +62,16 @@ bot_think:
 bt_look:
     DEC (IY+PL_BSEE)
     JP P,bt_go
-    LD (IY+PL_BSEE),BOT_EVERY
+    LD HL,bd_every
+    CALL bot_diff_byte
+    LD B,A
+    LD A,(CFG_BOTS)
+    CP 5
+    LD A,B
+    JR C,bt_lset
+    ADD A,3               ; 5-7 bots: spread scans across 9+ ticks
+bt_lset:
+    LD (IY+PL_BSEE),A
     CALL bot_look
 bt_go:
     LD A,(IY+PL_BREACT)
@@ -147,6 +176,7 @@ bot_edges:
     AND 0xE0
     RET NZ                ; a jump, a drop, a lift or a rocket jump: meant
 be_keys:
+    CALL pl_to_cam
     LD C,B_FWD
     LD B,0
     CALL be_way
@@ -191,10 +221,11 @@ be_mask:
     RET
 
 ; bot_ledge: CF = 1 when 24 units from bot IY along yaw A the floor is more
-; than 40 below (and no wall is there).
+; than 40 below (and no wall is there). Expects pl_to_cam already called.
+; Checks QY - 40 first: solid floor is the common case and exits in one call
+; with the exact same (!wall && !floor) result.
 bot_ledge:
     PUSH AF
-    CALL pl_to_cam
     CALL e3d_here
     POP AF
     PUSH AF
@@ -211,27 +242,73 @@ bot_ledge:
     LD DE,(E3D_P_QZ)
     ADD HL,DE
     LD (E3D_P_QZ),HL
-    CALL e3d_blocked
-    CCF
-    RET NC                ; a wall: no ledge
     LD HL,(E3D_P_QY)
     LD DE,-40
     ADD HL,DE
     LD (E3D_P_QY),HL
     CALL e3d_blocked
-    CCF                   ; nothing under it: a ledge
+    CCF
+    RET NC                ; solid floor under it: no ledge
+    LD HL,(E3D_P_QY)
+    LD DE,40
+    ADD HL,DE
+    LD (E3D_P_QY),HL
+    CALL e3d_blocked
+    CCF                   ; no wall there: a ledge
     RET
 
 ; bot_look: bot IY's target: the nearest living enemy it can see.
 bot_look:
     CALL rand
-    AND 7
-    SUB 3
-    LD (IY+PL_BAIM),A     ; its aim's error for a while: -3..4 quarter steps
+    LD B,A
+    LD HL,bd_aim_m
+    CALL bot_diff_byte
+    AND B
+    LD B,A
+    LD HL,bd_aim_s
+    CALL bot_diff_byte
+    LD C,A
+    LD A,B
+    SUB C
+    LD (IY+PL_BAIM),A     ; its aim's error for a while (yaw steps)
     LD A,0xFF
     LD (G_SEEN),A
     LD HL,1600
     LD (G_SEEND),HL
+    ; Check current target first to tighten G_SEEND before scanning others
+    LD A,(IY+PL_BTGT)
+    CP 0xFF
+    JR Z,bl_scan
+    CALL pl_at
+    LD A,(IX+PL_ST)
+    CP 1
+    JR NZ,bl_scan
+    CALL bot_dist
+    LD DE,(G_SEEND)
+    OR A
+    SBC HL,DE
+    JR NC,bl_scan
+    ADD HL,DE
+    LD A,(IX+PL_INV)
+    OR (IX+PL_INV+1)
+    JR Z,bl_cvis
+    PUSH HL
+    LD DE,129
+    OR A
+    SBC HL,DE
+    POP HL
+    JR NC,bl_scan
+bl_cvis:
+    PUSH HL
+    PUSH IX
+    CALL bot_sees
+    POP IX
+    POP HL
+    JR C,bl_scan
+    LD (G_SEEND),HL
+    LD A,(IX+PL_NUM)
+    LD (G_SEEN),A
+bl_scan:
     LD IX,PLAYERS
     LD B,NPL
 bl_one:
@@ -242,6 +319,8 @@ bl_one:
     LD A,(IX+PL_NUM)
     CP (IY+PL_NUM)
     JR Z,bl_next
+    CP (IY+PL_BTGT)
+    JR Z,bl_next          ; already checked above
     CALL bot_dist         ; HL = how far
     LD DE,(G_SEEND)
     OR A
@@ -303,7 +382,9 @@ bl_lost:
     LD A,0xFF
 bl_new:
     LD (IY+PL_BTGT),A
-    LD (IY+PL_BREACT),BOT_REACT
+    LD HL,bd_react
+    CALL bot_diff_byte
+    LD (IY+PL_BREACT),A
     RET
 
 ; bot_dist: HL = how far player IX is from bot IY.
@@ -446,21 +527,36 @@ bf_left:
     OR 1 << B_LEFT
 bf_keys:
     LD B,A
-    ; now and then a jump
+    ; now and then a jump (more often on NIGHTMARE)
     CALL rand
-    CP 6
+    LD C,6
+    LD E,A
+    LD A,(CFG_DIFF)
+    AND 3
+    CP 3
+    JR NZ,bf_jchk
+    LD C,14
+bf_jchk:
+    LD A,E
+    CP C
     LD A,B
     JR NC,bf_nojump
     OR 1 << B_JUMP
 bf_nojump:
     LD B,A
-    ; fire: reacted, and on target within 3 steps
+    ; fire: reacted, and on target within the difficulty's aim window
     LD A,(IY+PL_BREACT)
     OR A
     JR NZ,bf_hold
+    LD HL,bd_fire_w
+    CALL bot_diff_byte
+    LD C,A
+    ADD A,A
+    INC A
+    LD E,A
     LD A,(G_T+24)
-    ADD A,3
-    CP 7
+    ADD A,C
+    CP E
     JR NC,bf_hold
     SET B_FIRE,B
 bf_hold:
@@ -470,6 +566,9 @@ bf_hold:
 ; bot_lead: with a weapon whose shots fly (nails, grenades, rockets), the
 ; target IX's speed times the shot's time to it added to (G_T+18, G_T+20).
 bot_lead:
+    LD A,(CFG_DIFF)
+    AND 3
+    RET Z                 ; EASY: no shot leading
     LD A,(IY+PL_WPN)
     LD E,40               ; nails: 40 units a tick
     CP 2
@@ -507,26 +606,33 @@ bld_t:
     LD (G_T+20),HL
     RET
 
-; bot_turn_to: bot IY turns toward yaw A, at most BOT_TURN quarter steps a
+; bot_turn_to: bot IY turns toward yaw A, at most the difficulty's max turn a
 ; tick: A = how far off it was (s8, steps).
 bot_turn_to:
     SUB (IY+PL_YAW+1)
     PUSH AF
-    ; quarter steps: x 4, held to the most
-    CP 10
-    JR C,btt_pos
-    CP -10
-    JR NC,btt_neg
-    BIT 7,A
-    LD A,BOT_TURN
-    JR Z,btt_put
-    LD A,-BOT_TURN
-    JR btt_put
-btt_pos:
-btt_neg:
+    LD C,A                ; signed delta in steps
+    LD HL,bd_turn_s
+    CALL bot_diff_byte
+    LD D,A                ; max yaw steps/tick
+    BIT 7,C
+    JR NZ,btt_is_neg
+    LD A,C
+    CP D
+    JR C,btt_scale
+    LD A,D
+    JR btt_scale
+btt_is_neg:
+    LD A,C
+    NEG
+    CP D
+    LD A,C
+    JR C,btt_scale
+    LD A,D
+    NEG
+btt_scale:
     ADD A,A
     ADD A,A
-btt_put:
     LD (IY+PL_IN+IN_TURN),A
     POP AF
     RET
@@ -563,7 +669,7 @@ bot_roam:
     LD HL,(G_NAVN)
     LD A,H
     OR L
-    JR Z,br_straight
+    JP Z,br_straight
     LD A,(IY+PL_BGOAL)
     CP 0xFE
     JR NC,brg_new         ; none yet
@@ -614,12 +720,33 @@ brg_done:
 brg_lost:
     LD (IY+PL_BGOAL),0xFE
     JP bot_weapon_best
-; brg_turn: Z when this bot may search for a path this tick (one search a
-; tick among the bots: each costs a good part of one); it is then taken.
+; brg_turn: Z when this bot may search for a path this tick (EASY: every 4th
+; tick, 1/tick; NORMAL: 1/tick; HARD/NIGHTMARE: up to 2/tick).
 brg_turn:
-    LD A,(G_PLANNED)
-    OR A
+    LD A,(CFG_DIFF)
+    AND 3
+    JR NZ,brgt_chk
+    LD A,(G_TICK)
+    AND 3
     RET NZ
+    JR brgt_cnt
+brgt_chk:
+    LD A,(CFG_BOTS)
+    CP 5
+    JR C,brgt_cnt
+    LD A,(G_TICK)
+    AND 7
+    RET NZ                ; 5-7 bots: at most one BFS every 8 ticks (prevents spike)
+brgt_cnt:
+    LD HL,bd_plan
+    CALL bot_diff_byte
+    LD C,A
+    LD A,(G_PLANNED)
+    CP C
+    JR C,brgt_ok
+    OR 1
+    RET
+brgt_ok:
     INC A
     LD (G_PLANNED),A
     XOR A
@@ -878,9 +1005,16 @@ bwn_armor:
 
 ; bot_weapon: bot IY asks for the weapon that suits the distance G_T+16.
 bot_weapon:
-    LD HL,(G_T+16)
-    ; the lightning gun within 550
+    LD A,(CFG_DIFF)
+    AND 3
+    JR Z,bw_close         ; EASY: sticks to shotgun/nails/grenades/pistol
     LD DE,550
+    CP 2
+    JR C,bw_lchk
+    LD DE,650             ; HARD/NIGHTMARE: uses lightning farther
+bw_lchk:
+    LD HL,(G_T+16)
+    ; the lightning gun within DE
     OR A
     SBC HL,DE
     JR NC,bw_far
@@ -888,9 +1022,15 @@ bot_weapon:
     CALL bw_try
     RET Z
 bw_far:
-    ; the rockets beyond 130
-    LD HL,(G_T+16)
+    ; the rockets beyond 130 (110 on HARD/NIGHTMARE)
+    LD A,(CFG_DIFF)
+    AND 3
     LD DE,130
+    CP 2
+    JR C,bw_rchk
+    LD DE,110
+bw_rchk:
+    LD HL,(G_T+16)
     OR A
     SBC HL,DE
     JR C,bw_close

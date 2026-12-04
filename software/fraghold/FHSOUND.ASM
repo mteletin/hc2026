@@ -138,7 +138,11 @@ snd_at:
     PUSH AF
     LD A,(snd_ok)
     OR A
+    JR Z,sa_off
+    LD A,(CFG_VOL)
+    OR A
     JR NZ,sa_on
+sa_off:
     POP AF
     RET
 sa_on:
@@ -146,8 +150,8 @@ sa_on:
     PUSH IX
     PUSH IY
     LD (snd_id),A
-    LD A,B
-    OR A
+    LD A,(CFG_ME)
+    CP B
     JR NZ,sa_other
     ; yours: channels 0 and 1, full
     LD A,64
@@ -160,7 +164,9 @@ sa_on:
 sa_other:
     ; from where: less your eye; its side along your right (cos y, -sin y)
     PUSH DE
-    LD IY,PLAYERS
+    PUSH HL
+    CALL fh_me_iy
+    POP HL
     LD E,(IY+PL_X)
     LD D,(IY+PL_X+1)
     OR A
@@ -269,9 +275,21 @@ snd_start:
     LD (snd_req+13),A
     LD A,E
     LD (snd_req+12),A
-    ; the volume: the sound's own, scaled by snd_vol / 64
+    ; the volume: the sound's own, scaled by snd_vol / 64, then by CFG_VOL / 4
     LD E,(HL)
     LD A,(snd_vol)
+    LD D,A
+    CALL snd_scale
+    LD E,A
+    LD A,(CFG_VOL)
+    CP 4
+    JR C,ss_vok
+    LD A,4
+ss_vok:
+    ADD A,A
+    ADD A,A
+    ADD A,A
+    ADD A,A
     LD D,A
     CALL snd_scale
     LD (snd_req+28),A
@@ -327,4 +345,3 @@ snd_req:
     DB 0,0, 0,0, 0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0
     DW 1608
     DB 0,0,0,0
-snd_table:  DS 256,0

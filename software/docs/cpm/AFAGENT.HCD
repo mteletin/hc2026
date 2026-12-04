@@ -8,6 +8,9 @@ It belongs to the HC2000 that af-agent opens with its /hc2000 command: that mach
 its hard disks with no setup window, has the network on, and carries AF-AGENT.COM in its C:/bin.
 The full workstation does not carry the program; it carries its source.
 
+AF-AGENT's agent works on the PC's files. For an agent that works on this machine's own drives,
+with HCASM and TPC, see [AGENT](cpm/AGENT).
+
 ## Starting it
 ```
 AF-AGENT 0     the agent on the HC console, 64 x 24

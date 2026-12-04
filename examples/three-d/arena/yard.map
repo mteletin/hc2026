@@ -9,7 +9,7 @@
 {
 "classname" "worldspawn"
 "pictures" "pl00 pl01 pl02 pl03 pl04 pl05 pl06 pl07 pl10 pl11 pl12 pl13 pl14 pl15 pl16 pl17 pl20 pl21 pl22 pl23 pl24 pl25 pl26 pl27 pldead nail rocket grenade boom0 boom1 boom2 spark health megahp armor shield invis shells nails grenbox rockbox cells wshotgun wnailgun wgrenade wrocket wlightning vpist fpist vshot fshot vnail fnail vgren fgren vrock frock vligh fligh"
-"colours" "c81e1e 2850e0 28b428 e0c020"
+"colours" "c81e1e 2850e0 28b428 e0c020 20d0d0 d030d0 e07820 c8d4e8"
 "light" "24"
 {
 ( -32 -32 -32 ) ( 800 -32 -32 ) ( 800 800 -32 ) floor1 0 0 0 1 1
@@ -417,6 +417,16 @@
 "classname" "spawn"
 "origin" "320 -256 24"
 "angle" "90"
+}
+{
+"classname" "spawn"
+"origin" "640 384 24"
+"angle" "180"
+}
+{
+"classname" "spawn"
+"origin" "128 384 24"
+"angle" "0"
 }
 {
 "classname" "pickup"

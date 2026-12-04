@@ -96,6 +96,43 @@ public sealed class MachineSnapshot(
         return SaveCore(wavPolicy, limits ?? DefaultLimits(), null, false);
     }
 
+    /// <summary>
+    /// Fast deterministic 64-bit state checksum at a drained boundary (hc2000-game-link).
+    /// Covers scheduler time, main CPU registers/flags/PC/SP/IM/IFF, base 64 KiB RAM, shadow RAM,
+    /// paging latches, ULA border/flash, and shared game-link state (excluding local player slot/authority).
+    /// </summary>
+    public ulong ComputeStateChecksum()
+    {
+        VerifyOwner();
+        expansion?.SettleBursts();
+        ulong hash = 14695981039346656037UL;
+        void Mix(ulong value)
+        {
+            hash ^= value;
+            hash *= 1099511628211UL;
+        }
+        Mix((ulong)scheduler.Now);
+        var c = cpu.Capture();
+        Mix(((ulong)c.Af) | ((ulong)c.Bc << 16) | ((ulong)c.De << 32) | ((ulong)c.Hl << 48));
+        Mix(((ulong)c.Ix) | ((ulong)c.Iy << 16) | ((ulong)c.Sp << 32) | ((ulong)c.Pc << 48));
+        Mix(((ulong)c.AfShadow) | ((ulong)c.BcShadow << 16) | ((ulong)c.DeShadow << 32) | ((ulong)c.HlShadow << 48));
+        Mix(((ulong)c.Wz) | ((ulong)c.I << 16) | ((ulong)c.R << 24) | ((ulong)c.Q << 32) | ((ulong)(uint)c.Im << 40) |
+            ((ulong)c.EiDelay << 48) | ((ulong)(c.Iff1 ? 1 : 0) << 56) | ((ulong)(c.Iff2 ? 1 : 0) << 57) |
+            ((ulong)(c.Halted ? 1 : 0) << 58));
+        Mix((ulong)c.TStates);
+        Mix((ulong)memory.Latches.Port7E | ((ulong)memory.Latches.PagedBank << 8) | ((ulong)memory.Latches.PagedControl << 24) |
+            (memory.Latches.Cpm ? 1UL << 32 : 0UL) | (memory.Latches.Shadow ? 1UL << 33 : 0UL) |
+            (memory.Latches.PagedEnabled ? 1UL << 34 : 0UL) | (ula.Beeper.Speaker ? 1UL << 40 : 0UL) |
+            (ula.FlashInverted ? 1UL << 48 : 0UL));
+        // Base 64 KiB RAM + shadow RAM as 64-bit words for speed (~10 us/frame).
+        var baseRam = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, ulong>(memory.Ram.Span[..Math.Min(0x10000, memory.Ram.Length)]);
+        for (var i = 0; i < baseRam.Length; i++) Mix(baseRam[i]);
+        var shadow = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, ulong>(memory.ShadowRam.Span);
+        for (var i = 0; i < shadow.Length; i++) Mix(shadow[i]);
+        expansion?.GameLink?.HashSharedState(Mix);
+        return hash;
+    }
+
     /// <summary>Streaming HCS1 output avoids a second GiB-sized container allocation.</summary>
     public void Save(Stream destination, HcsWavPolicy? wavPolicy = null, HcsLimits? limits = null)
     {
@@ -685,7 +722,8 @@ public sealed class MachineSnapshot(
             sp1 = (byte)Num(f, "specify1"); sp2 = (byte)Num(f, "specify2");
             units = f.GetProperty("headLoadedUnits").EnumerateArray().Select(u => (int)u.GetUInt32()).ToArray();
             if (units.Distinct().Count() != units.Length) Fail(HcsError.StateInconsistent, "fdc");
-            if (floppy.DriveA.HeadLoaded != units.Contains(0) || floppy.DriveB.HeadLoaded != units.Contains(1))
+            if (components["drive-a"].GetProperty("headLoaded").GetBoolean() != units.Contains(0)
+                || components["drive-b"].GetProperty("headLoaded").GetBoolean() != units.Contains(1))
                 Fail(HcsError.StateInconsistent, "fdc");
             var unload = events.Where(e => e.DeviceId == floppy.FdcDeviceId && e.Kind == 5).Select(e => (int)e.Payload).ToHashSet();
             if (!unload.SetEquals(units)) Fail(HcsError.StateInconsistent, "fdc");
@@ -724,7 +762,7 @@ public sealed class MachineSnapshot(
             {
                 volumeState = volumeJson.Deserialize<TapeVolumeState>() ?? throw new ArgumentException("volume state");
                 tapeVolume!.ValidateState(volumeState);
-                var pagingEngaged = profile.Name == MachineProfile.Hc2000V2FullWorkstationV1.Name || volumeState.WindowEngaged;
+                var pagingEngaged = MachineProfile.IsFullWorkstation(profile.Name) || volumeState.WindowEngaged;
                 if (pagingEngaged != components["memory"].TryGetProperty("paged", out _))
                     throw new ArgumentException("Tape window engagement disagrees with paging state.");
             }

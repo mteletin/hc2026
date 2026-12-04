@@ -1,0 +1,82 @@
+# FRAGHOLD: arena deathmatch
+
+FRAGHOLD is a first-person arena deathmatch for the full HC2000 workstation. You fight up to seven
+bots (or other players over the game link) across five arenas with six weapons, health, armor, a
+shield and invisibility. Run `FRAGHOLD` from `C:/prog/games`, where the five `.W3D` arenas and
+`FRAGHOLD.SND` live beside it.
+
+## The start menu
+Run `FRAGHOLD` with no arena number to open the graphical start menu on the X2 card. Drive the menu
+with either the keyboard (arrows or WASD to move, Left/Right to change a setting, Enter or Space to
+choose, Esc or EDIT to go back or quit) or the mouse pointer (hover to highlight, click to choose
+or click the left/right side of a setting row to change it).
+
+- **Single player:** pick an arena (with a live layout preview), bot count, difficulty, frag limit
+  and time limit, then choose **Start match**.
+- **Multiplayer:** host or join a 2 to 4 player match over the game link (with bots filling any
+  empty places).
+- **Options:** set mouse speed, invert mouse, sound volume and review the controls.
+- **Quit:** leave FRAGHOLD and return cleanly to the CP/M console.
+
+Your choices are saved automatically in `FRAGHOLD.CFG` beside `FRAGHOLD.COM` whenever you start a
+match or leave Options, and restored the next time you run the game.
+
+## Single player setup
+- **Arena (1-5):** 1 Greywatch Keep (best 2-4 players), 2 Dockside Store (best 2 players),
+  3 The Gorge (best 4 players), 4 Four Towers (best 2 players), 5 Crossways (best 4-6 players).
+  Press 1-5 directly or click the preview card to step through the five arenas; each preview shows
+  the recommended player count for its size.
+- **Bots (0-7):** from 0 (solo practice) up to 7 bots (8 players total). Each arena has eight spawn
+  points and the end-of-match scoreboard shows all players in their own colours.
+- **Skill:** four bot difficulty levels:
+  - `EASY`: slower reaction, wider aim spread, no shot leading, slower path search, basic weapons.
+  - `NORMAL`: balanced reaction, aim, shot leading, path search and weapon choice.
+  - `HARD`: quick reaction, tight aim, full shot leading, faster path search and aggressive weapons.
+  - `NIGHTMARE`: near-instant reaction, surgical aim, rapid turning and aggressive movement.
+- **Frags:** frag limit (`NONE`, 5, 10, 15, 20, 30 or 50).
+- **Time:** match time limit in minutes (`NONE`, 3, 5, 10, 15 or 20).
+
+## Options
+- **Mouse speed (1-16):** sixteenths of a quarter turn step per mouse count (default 8).
+- **Invert mouse (`OFF`/`ON`):** reverses vertical mouse look.
+- **Sound volume (`OFF`, `25`, `50`, `75`, `100`):** scales X3 sound effects, or mutes them at `OFF`.
+
+## Multiplayer (host and join)
+Multiplayer uses the workstation's game link to run deterministic lock-step matches for 2 to 4
+players across connected emulators, with bots filling the remaining places:
+
+- **Host:** open Multiplayer -> Host to see this machine's live `host:port` address and player
+  count (`1/4` to `4/4`), name the match, pick the arena, bot count, difficulty and frag/time
+  limits, then choose **Start match** once the other players have joined.
+- **Join:** open Multiplayer -> Join, type the host's `host:port` address (or connect first via
+  the App's Game link panel) and choose **Connect**; the match launches automatically when the
+  host starts.
+
+## Controls in a match
+| key / button | does |
+|---|---|
+| W, A, S, D | walk forward, left, back, right |
+| Mouse / arrows | look and turn |
+| Space | jump (rocket at feet to rocket-jump) |
+| C or Ctrl | crouch (fits through low vents) |
+| Left click | fire |
+| Right / wheel / 1-6 | change weapon |
+| EDIT | leave the match and return to CP/M |
+
+## Command-line options
+Scripts and tests can bypass the menu by naming an arena on the command line:
+
+```
+FRAGHOLD 3 B4 D2 F20 T5 M8 I0 V4
+```
+
+- `1`-`5`: start that arena directly (skipping the start menu).
+- `B0`-`B7`: number of bots.
+- `D0`-`D3`: difficulty (`0` Easy, `1` Normal, `2` Hard, `3` Nightmare).
+- `F0`-`F99`: frag limit (`0` for no limit).
+- `T0`-`T99`: time limit in minutes (`0` for no limit).
+- `M1`-`M16`: mouse speed.
+- `I0`-`I1`: invert mouse (`0` off, `1` on).
+- `V0`-`V4`: sound volume (`0` off to `4` full).
+
+Command-line flags override the saved values in `FRAGHOLD.CFG` for that run.

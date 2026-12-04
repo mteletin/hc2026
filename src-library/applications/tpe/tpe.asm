@@ -3327,14 +3327,24 @@ TextAt:
 ; program (TPC puts its procedures into pages of paged RAM). Left as it was
 ; when the text's start is out in the paged store.
 TargetIs:
+    XOR A
+    LD (TargetSide),A
+    LD HL,TargetMarkSide          ; {side}: a side process (hc2000-side-processes)
+    CALL TargetMatch
+    LD A,(TargetPaged)
+    LD (TargetSide),A
+    LD HL,TargetMark
+; TargetMatch: TargetPaged = 1 when the text starts with the line at HL.
+TargetMatch:
+    LD (TargetAt),HL
+    XOR A
+    LD (TargetPaged),A
     LD HL,BefLen
     CALL Zero24
     RET NZ
-    XOR A
-    LD (TargetPaged),A
     LD B,0
 .next:
-    LD HL,TargetMark
+    LD HL,(TargetAt)
     LD E,B
     LD D,0
     ADD HL,DE
@@ -3366,16 +3376,23 @@ TargetRefresh:
     LD HL,TargetClassic
     LD A,(TargetPaged)
     OR A
-    JR Z,.copy
+    JR Z,.side
     LD HL,TargetPages
+.side:
+    LD A,(TargetSide)
+    OR A
+    JR Z,.copy
+    LD HL,TargetSides
 .copy:
     LD DE,TargetHint
     LD BC,12
     LDIR
     RET
 
-; TargetToggle: the other target: {$P+} goes in as the text's first line, or
-; comes out. The cursor ends on the line it was on.
+; TargetToggle: the next target: classic, then paged ({$P+} goes in as the
+; text's first line), then a side process ({side} in its place: Compile
+; then makes NAME.SZ with PROC SZ, hc2000-side-processes), then classic
+; again (the line comes out). The cursor ends on the line it was on.
 TargetToggle:
     CALL TargetIs
     LD HL,(LineNo)
@@ -3392,9 +3409,19 @@ TargetToggle:
     JR .top
 .attop:
     CALL CmdHome
+    LD A,(TargetSide)
+    OR A
+    JR NZ,.remove
     LD A,(TargetPaged)
     OR A
     JR Z,.add
+    CALL CmdDelLine               ; paged: {$P+} out, {side} in, the lines as many
+    LD HL,(BackLine)
+    DEC HL
+    LD (BackLine),HL
+    LD HL,TargetMarkSide
+    JR .char
+.remove:
     CALL CmdDelLine
     LD HL,(BackLine)
     DEC HL
@@ -3770,7 +3797,9 @@ ItemsHelp:
     DB 0
 TargetClassic: DB "classic .COM"
 TargetPages:   DB "paged   .PGS"
+TargetSides:   DB "side Z80 .SZ"
 TargetMark:    DB "{$P+}",13,0
+TargetMarkSide: DB "{side}",13,0
 HelpText:
     DB " EDIT            the menus; in them EDIT goes back        ",0
     DB " ^E ^X ^S ^D     up, down, left, right (the arrow keys)   ",0
@@ -5117,6 +5146,38 @@ Resume:
     XOR A
     RET
 
+; SideWrap (hc2000-side-processes): the side target compiled to NAME.COM:
+; CP/M 2.9 runs PROC SZ NAME, which makes NAME.SZ, and comes back to the
+; editor with the file (TPE NAME).
+SideWrap:
+    LD HL,SideSz
+    LD DE,SideLine
+    LD BC,8
+    LDIR
+    EX DE,HL
+    LD DE,Rec+TbMain+1
+    LD B,8
+    CALL NamePart
+    LD (HL),0
+    INC HL
+    EX DE,HL
+    LD HL,SideTpe
+    LD BC,4
+    LDIR
+    EX DE,HL
+    LD DE,FileFcb+1
+    LD B,8
+    CALL NamePart
+    LD (HL),0
+    CALL Leave
+    LD DE,SideLine
+    LD C,118
+    CALL 5
+    JP 0
+SideSz:     DB "PROC SZ "
+SideTpe:    DB "TPE "
+SideLine:   DS 40,0
+
 ; AfterCompile: once the screen is drawn, with the messages window open: a
 ; program to run is run; with an error the cursor goes to its line, which is
 ; marked, and ENTER is offered to go on in the text.
@@ -5124,6 +5185,10 @@ AfterCompile:
     LD A,(Rec+TbStatus)
     CP 2
     JR Z,.error
+    CALL TargetIs
+    LD A,(TargetSide)
+    OR A
+    JP NZ,SideWrap
     LD A,(Rec+TbRun)
     OR A
     JP NZ,RunNow
@@ -5592,6 +5657,8 @@ ErrLineNo:  DW 0              ; the line an error is on (marked), 0 none
 DrawLineNo: DW 0              ; the line of the row being drawn
 NoInk:      DB 0
 TargetPaged: DB 0
+TargetSide:  DB 0
+TargetAt:    DW 0
 BackLine:   DW 0
 BackCol:    DB 0
 CompPtr:    DW FileFcb        ; the file a compile is for

@@ -48,6 +48,8 @@ current version. A program floats with `INCLUDE "bdos/bdos.inc"` or pins with
 | `console/1` | `CHAR_CR`, `CHAR_LF`, `CHAR_EOS`; `CONSOLE_PRINT_CODE name` (print to '$'); `CONSOLE_CRLF_TEXT name` | `bdos` |
 | `disk/1` | the BIOS jump-table entries (`BIOS_SELDSK` ...), drive numbers, the DPH and DPB layouts | `targets.inc` |
 | `machineid/1` | the identity bank reader (`MACHINEID_PROBE`, `MACHINEID_READ`, `MACHINEID_CODE`) | nothing |
+| `clock/1` | deadlines timed by a clock, never by counting: the X3's master clock, else the frame interrupt (`clock_set`, `clock_passed`, `clock_pause`, `clock_look`; `CLOCK_CODE` once); D:/docs/dev/TIMING.HCD | nothing |
+| `rowwait/1` | HALT-based wait for expansion row interrupts at 7F9Dh (unit done, mailbox wait, DMA complete, X2 card free), chaining 50 Hz ticks with automatic polling fallback (`rowwait_begin`, `rowwait_sleep`, `rowwait_end`; `ROWWAIT_CODE` or `ROWWAIT_CODE_AT` once); D:/docs/dev/X0.HCD | nothing |
 | `e3d/1` | the 3D engine for the full workstation: rooms joined by doors drawn by the compute units and shown on the X2 (`e3d_init`, `e3d_frame`, `e3d_leave`, the camera calls; `E3D_CODE` once); its worlds come from `hc world` | `targets.inc` |
 
 `targets.inc` is generated (`hc build --facts`) from the records the running

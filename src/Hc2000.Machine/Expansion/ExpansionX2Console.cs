@@ -87,26 +87,20 @@ internal sealed class ExpansionX2Console
     /// never written: the cursor's cell in inverse video, its ink and paper swapped as the HC2000's own console blinks
     /// its cursor (the console's colours, no new ones), while <see cref="CursorVisible"/> (ESC t, ESC u) and the console
     /// is what a program last showed (<see cref="TextLive"/>). <paramref name="palette"/> is the palette shown.</summary>
-    internal void DrawCursorOver(VideoFrame frame, long masterTick, ReadOnlySpan<uint> palette)
+    internal X2ConsoleCursorOverlay CaptureCursorOverlay(long masterTick, ReadOnlySpan<uint> palette)
     {
-        if (!CursorVisible || !TextLive) return;
-        if (CursorRow < 0 || CursorRow >= Rows || CursorCol < 0 || CursorCol >= Columns) return;
+        if (!CursorVisible || !TextLive) return default;
+        if (CursorRow < 0 || CursorRow >= Rows || CursorCol < 0 || CursorCol >= Columns) return default;
         var frames = (masterTick - textTick) / FrameTiming.FrameTicks;
-        if (frames > 0 && frames / BlinkFrames % 2 == 1) return;
+        if (frames > 0 && frames / BlinkFrames % 2 == 1) return default;
         var cell = cells[CursorRow * Columns + CursorCol];
         var ink = palette[GetForegroundColour(cell.Attribute, cell.Inverse) % palette.Length];
         var paper = palette[GetBackgroundColour(cell.Attribute, cell.Inverse) % palette.Length];
-        var pixels = MemoryMarshal.AsMemory(frame.Pixels).Span;
-        var left = CursorCol * FontWidth;
-        var top = CursorRow * FontHeight;
-        for (var y = top; y < top + FontHeight && y < frame.Height; y++)
-            for (var x = left; x < left + FontWidth && x < frame.Width; x++)
-            {
-                ref var pixel = ref pixels[y * frame.Width + x];
-                // Ink and paper the same colour (an invisible cell): the picture's colour inverted, so the cursor shows.
-                pixel = ink == paper ? pixel ^ 0x00ffffffu : pixel == paper ? ink : paper;
-            }
+        return new(true, CursorCol * FontWidth, CursorRow * FontHeight, FontWidth, FontHeight, ink, paper);
     }
+
+    internal void DrawCursorOver(VideoFrame frame, long masterTick, ReadOnlySpan<uint> palette) =>
+        CaptureCursorOverlay(masterTick, palette).DrawOver(frame);
     private byte pendingEscCode;
     private int pendingRow = -1;
     private int wideDigits, wideValue;

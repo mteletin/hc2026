@@ -22,6 +22,14 @@ internal static partial class ExpansionX4Math
     internal static X4NumericResult EvaluateFloat(byte operation, byte sourceFormat, byte destinationFormat,
         bool allowRounding, ReadOnlySpan<byte> first, ReadOnlySpan<byte> second)
     {
+        if (sourceFormat == 7 && destinationFormat == 7 && operation is >= 1 and <= 4)
+            return TurboArithmetic(operation, first, second);
+        if (sourceFormat == 7 && destinationFormat == 7 && operation is 6 or (>= 8 and <= 12))
+            return TurboFunction(operation, first);
+        if (sourceFormat == destinationFormat && sourceFormat is 5 or 6 && operation is >= 1 and <= 4)
+            return MbasicArithmetic(operation, sourceFormat == 5 ? 4 : 8, first, second);
+        if (sourceFormat == 5 && destinationFormat == 5 && operation is 6 or (>= 8 and <= 12))
+            return MbasicFunction(operation, first);
         try
         {
             var source = GetFormat(sourceFormat);
@@ -34,6 +42,7 @@ internal static partial class ExpansionX4Math
                 status = Decode(sourceFormat, source, second, out right);
                 if (status != X4NumericStatus.Success) return X4NumericResult.Error(status);
             }
+            if (operation is >= 8 and <= 12) return Function(operation, destinationFormat, destination, left);
             Rational value;
             switch (operation)
             {
@@ -69,6 +78,58 @@ internal static partial class ExpansionX4Math
         {
             return X4NumericResult.Error(X4NumericStatus.InternalFailure);
         }
+    }
+
+    // The functions (hc2000-x4-workstation): 8 sine, 9 cosine, 10 arctangent, 11 natural logarithm, 12 exponent, of the
+    // operand taken to the nearest double, by .NET's Math, the result rounded to the format. The logarithm of 0 or less
+    // is out of the domain; an exponent past the format's range is an overflow (out of range, for the native formats).
+    private static X4NumericResult Function(byte operation, byte code, Format format, Rational operand)
+    {
+        var x = ToDouble(operand);
+        double result;
+        switch (operation)
+        {
+            case 8: result = Math.Sin(x); break;
+            case 9: result = Math.Cos(x); break;
+            case 10: result = Math.Atan(x); break;
+            case 11:
+                if (operand.Numerator.IsZero || operand.Negative) return X4NumericResult.Error(X4NumericStatus.Domain);
+                result = Math.Log(x);
+                break;
+            default:
+                result = Math.Exp(x);
+                if (double.IsPositiveInfinity(result))
+                    return X4NumericResult.Error(format.Native ? X4NumericStatus.NativeRange : X4NumericStatus.Overflow);
+                break;
+        }
+        if (!double.IsFinite(result)) return X4NumericResult.Error(X4NumericStatus.Domain);
+        return Quantize(code, format, FromDouble(result), false, true);
+    }
+
+    // The nearest double to a decoded operand (its denominator is a power of two).
+    private static double ToDouble(Rational value)
+    {
+        if (value.Numerator.IsZero) return value.Negative ? -0.0 : 0.0;
+        var shift = checked((int)value.Denominator.GetBitLength() - 1);
+        var bits = checked((int)value.Numerator.GetBitLength());
+        var numerator = value.Numerator;
+        var drop = Math.Max(0, bits - 60);
+        if (drop > 0) numerator >>= drop;
+        var magnitude = Math.ScaleB((double)(ulong)numerator, drop - shift);
+        return value.Negative ? -magnitude : magnitude;
+    }
+
+    private static Rational FromDouble(double value)
+    {
+        var bits = BitConverter.DoubleToInt64Bits(value);
+        var negative = bits < 0;
+        var exponent = (int)((bits >> 52) & 0x7ff);
+        var fraction = bits & 0xfffffffffffffL;
+        if (exponent == 0) exponent = 1; else fraction |= 1L << 52;
+        var scale = exponent - 1075;
+        return scale >= 0
+            ? new(negative, new BigInteger(fraction) << scale, BigInteger.One)
+            : new(negative, new BigInteger(fraction), BigInteger.One << -scale);
     }
 
     private static X4NumericStatus Decode(byte code, Format format, ReadOnlySpan<byte> bytes, out Rational value)

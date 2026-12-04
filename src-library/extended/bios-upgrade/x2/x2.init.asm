@@ -34,6 +34,7 @@ ORG 0x0100
 
     INCLUDE "x2.layout.inc"
     INCLUDE "machineid/1/machineid.inc"
+    INCLUDE "rowwait/1/rowwait.inc"
 
 ; The resident's entry points, at fixed offsets from X2Base (its jump table).
 ResidentConOut EQU X2Base+3

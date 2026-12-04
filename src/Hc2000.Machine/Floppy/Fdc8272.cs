@@ -517,6 +517,7 @@ public sealed class Fdc8272
         if (item.Kind == Unload)
         {
             if (loadedDrives[(int)item.Payload] is { } drive) drive.HeadLoaded = false;
+            loadedDrives[(int)item.Payload] = null;
             return;
         }
         if (Phase != FdcPhase.Execution) return;
@@ -674,7 +675,7 @@ public sealed class Fdc8272
         if (activeDrive is not null)
         {
             scheduler.Cancel(unloadTokens[unit]);
-            if (instant || HeadUnloadCycles == 0) activeDrive.HeadLoaded = false;
+            if (instant || HeadUnloadCycles == 0) { activeDrive.HeadLoaded = false; loadedDrives[unit] = null; }
             else unloadTokens[unit] = scheduler.Schedule(new(checked(scheduler.Now + TimingOf(unit).ControlCycles(HeadUnloadCycles)),
                 EventPhase.Controller, deviceId, Unload, scheduler.Generation(deviceId), unit));
         }

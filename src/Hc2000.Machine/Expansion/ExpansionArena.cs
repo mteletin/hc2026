@@ -379,7 +379,7 @@ public sealed partial class ExpansionArena
     private static int Physical(ushort page) => checked(0x10000 + page * PageBytes);
     private void VerifyOwner()
     {
-        if (Environment.CurrentManagedThreadId != owner)
+        if (Environment.CurrentManagedThreadId != owner && !OwnerDelegation.IsDelegatedFor(owner))
             throw new InvalidOperationException("Expansion arena access belongs to the emulation owner.");
     }
 }

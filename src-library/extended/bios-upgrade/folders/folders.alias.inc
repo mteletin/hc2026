@@ -17,7 +17,7 @@
 ;              CcpInput+2); returns HL at the line to run, rewritten in place
 ;              when it was an alias. AliasLoad: from CcpEnter, after the disk
 ;              reset; leaves C: and user 0 selected. Clobbers everything.
-;              CcpPwdCommand and CcpClearCommand: the built-ins, entered with
+;              CcpPwdCommand, CcpClearCommand (CLEAR, and CLS by its alias) and CcpVerCommand: the built-ins, entered with
 ;              the rest of the line on the stack.
 ; Provenance:  house code (hc2000-emu).
 ; ===========================================================================
@@ -26,6 +26,9 @@ AliasFileMax EQU 4             ; records of ALIASES read
 
 AliasExpand:
     LD (AliasLine),HL
+    CALL AliasAmp
+    RET Z
+    LD HL,(AliasLine)
     LD DE,AliasWord
     LD B,9
 AliasWordNext:
@@ -102,6 +105,63 @@ AliasBuilt:
     LD HL,CcpInput+2
     RET
 
+; AliasAmp (hc2000-side-processes): a line ending in & runs in the background
+; as PROC RUN and the rest, NAME.SZ on a side Z80 (PROC.COM). Z with HL at
+; the line rewritten; NZ for any other line. HL = the line's start.
+AliasAmp:
+    LD D,H
+    LD E,L
+    XOR A
+    LD B,A
+    LD C,A
+    CPIR                          ; past the line's 0
+    DEC HL
+AliasAmpPrev:
+    OR A
+    SBC HL,DE
+    JR Z,AliasAmpNo
+    ADD HL,DE
+    DEC HL
+    LD A,(HL)
+    CP ' '
+    JR Z,AliasAmpPrev
+    CP '&'
+    JR NZ,AliasAmpNo
+    LD (HL),0
+; AliasRunLine: the line at (AliasLine) as PROC RUN and the line, built (Z).
+AliasRunLine:
+    LD HL,AliasRun
+    LD DE,AliasOut
+    LD BC,9
+    LDIR
+    LD HL,(AliasLine)
+    LD B,AliasMax-9
+AliasAmpCopy:
+    LD A,(HL)
+    OR A
+    JR Z,AliasAmpBuilt
+    LD (DE),A
+    INC HL
+    INC DE
+    DJNZ AliasAmpCopy
+AliasAmpBuilt:
+    CALL AliasBuilt
+    XOR A
+    RET
+AliasAmpNo:
+    OR 1
+    RET
+AliasRun: DB "PROC RUN "
+; AliasFcbClear: AliasFcb's bytes after its name, zero.
+AliasFcbClear:
+    LD HL,AliasFcb+12
+    LD B,24
+AliasFcbClearByte:
+    LD (HL),0
+    INC HL
+    DJNZ AliasFcbClearByte
+    RET
+
 ; AliasFind: Z with HL at the text of AliasWord's alias in the table at HL;
 ; NZ when the table has none.
 AliasFind:
@@ -142,12 +202,7 @@ AliasLoad:
     LD E,A
     LD C,32
     CALL 5
-    LD HL,AliasFcb+12
-    LD B,24
-AliasLoadClear:
-    LD (HL),0
-    INC HL
-    DJNZ AliasLoadClear
+    CALL AliasFcbClear
     LD DE,AliasFcb
     LD C,15
     CALL 5
@@ -375,11 +430,18 @@ CcpPwdCommand:
     CALL FolderPrintCurrent
     CALL CcpNewline
     JP CcpPrompt
-; CcpClearCommand: hc-term SUB clears the window and homes the cursor.
+; CcpVerCommand (CP/M 2.9): the version, with what CP/M 2.2 programs see.
+; Its text is in BDOS.SYS's page (call 115, E = 0xFA), where it costs the
+; shell nothing.
+CcpVerCommand:
+    LD E,0xFA
+    JR CcpVideoCall
+; CcpClearCommand: a fresh console, its colours back (call 115, E = 0xFD).
 CcpClearCommand:
+    LD E,0xFD
+CcpVideoCall:
     POP HL
-    LD E,0x1A
-    LD C,2
+    LD C,115
     CALL 5
     JP CcpPrompt
 
@@ -390,6 +452,11 @@ AliasTable:
     DB "RM",0,"ERA $*",0
     DB "CP",0,"PIP $2=$1",0
     DB "MV",0,"REN $2=$1",0
+    DB "CLS",0,"CLEAR",0
+    DB "PS",0,"PROC PS",0
+    DB "KILL",0,"PROC KILL $*",0
+    DB "FG",0,"PROC FG $*",0
+    DB "OUT",0,"PROC OUT $*",0
     DB 0
 AliasEtc: DB "/etc",0
 AliasFcb: DB 0,"ALIASES    "
@@ -398,7 +465,7 @@ AliasFcb: DB 0,"ALIASES    "
 AliasUser: DEFS AliasFileMax*128+2,0
 CcpPwdName: DB "PWD        "
 CcpClearName: DB "CLEAR      "
-CcpClsName: DB "CLS        "
+CcpVerName: DB "VER        "
 AliasLine: DW 0
 AliasArgs: DW 0
 AliasWord: DEFS 9,0

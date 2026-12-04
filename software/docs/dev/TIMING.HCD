@@ -1,0 +1,114 @@
+# Timing: by a clock, never by speed
+
+The extended HC2000 runs at 3.5 MHz, as the HC2000 did, and at 7, 14, 28, 140 and 280 MHz, and the
+emulator may run it as fast as the PC can. Whatever a program times (how long it waits for a reply,
+how long a message stays, how fast a game's world moves) must take the same time at every one of
+these speeds. So it is timed by a clock, never by how many instructions, loop rounds or polls have
+gone by.
+
+## The clocks
+| clock | use it for |
+|---|---|
+| the frame interrupt, 50/s | pacing, animation, short waits |
+| the X3's master clock | game ticks, timeouts, intervals |
+| the clock port 709Dh | dates, the time of day, long spans |
+
+- **The frame interrupt** comes 50 times a second. HALT waits for it, and a wait that HALTs also lets
+the PC rest. It needs interrupts on.
+- **The X3 card's master clock** counts 17,734,475 ticks a second of machine time. A program reads it
+with a QUERY to the card (see [the X3 card](dev/X3)); it keeps time with interrupts off too. The
+full workstation has the X3.
+- **The clock port 709Dh** gives the PC's date and time (the time library in D:/lib/shared).
+
+A loop that counts its own rounds, a number of polls, or the CPU's cycles is not a clock: it lasts
+forty times less at 140 MHz than at 3.5 MHz. The CPU's cycle counter (the X0 feature CYCLE COUNTER)
+measures work, as the 3D engine's bands do; it does not measure time.
+
+## The clock library
+src-library/shared/clock/1/clock.inc (D:/lib/shared on the full workstation; D:/lib/NAMES.TXT
+gives each file's 8.3 name) times waits with the X3's master clock when the card answers, else with
+the frame interrupt. A deadline is four bytes the program keeps:
+```
+    INCLUDE "clock/1/clock.inc"
+    LD DE,Wait
+    LD HL,5000          ; five seconds
+    CALL clock_set
+Look:
+    ...                 ; look for what you wait for
+    JR Z,Arrived
+    LD DE,Wait
+    CALL clock_pause    ; HALT, then carry if passed
+    JR NC,Look
+    ...                 ; it did not come in time
+Wait: DS 4
+    CLOCK_CODE          ; once, where code may sit
+```
+| routine | does |
+|---|---|
+| clock_set | DE = a deadline, HL = ms from now (1-65535) |
+| clock_passed | carry when the deadline has passed |
+| clock_pause | waits for the next interrupt, then |
+|  | carry when the deadline has passed |
+| clock_look | for a loop that asks again at once: with |
+|  | the X3 every 32nd call looks at the |
+|  | clock; else each call waits as clock_pause |
+| clock_find | A = 1 the X3, 2 the frame interrupt, 0 none |
+
+Without the X3, a deadline is counted down by the frame interrupts clock_pause waits for, so a loop
+that waits that way must have interrupts on. With neither the X3 nor interrupts there is no clock: a
+deadline has then passed as soon as it is asked about, and a wait tries once rather than hang.
+
+## Waiting for X0, DMA and X2 in HALT
+A program waiting for a side Z80, a DMA transfer or the X2 card must not spin on a status port: at
+140 and 280 MHz a tight IN loop burns host CPU doing nothing. Include `rowwait/1/rowwait.inc` from
+D:/lib/shared (see [X0](dev/X0)):
+```
+    INCLUDE "rowwait/1/rowwait.inc"
+    LD A,ROWWAIT_CLASS_X2_FREE
+    LD E,0
+    CALL rowwait_begin  ; CF=1 if DI or no row int
+    JR C,PollFallback
+Wait:
+    CALL rowwait_sleep  ; HALT until event or tick
+    ...                 ; check status once
+    JR NZ,Wait
+    CALL rowwait_end    ; restore I, IM and 79FDh
+    ROWWAIT_CODE        ; once, in writable RAM
+```
+| routine | does |
+|---|---|
+| rowwait_begin | A, E = wanted 7F9Dh sources; CF=0 armed |
+| rowwait_sleep | HALT until match (A=source) or tick (A=0) |
+| rowwait_end | disables 7F9Dh, restores I and IM mode |
+
+When interrupts are off or the row interrupt is not present, `rowwait_begin` returns with carry set
+so the program falls back to its bounded polling loop cleanly.
+
+## Waits that are not times
+Some waits count reads of hardware that answers at once: the X5's root as a request is submitted,
+the X3 card to a QUERY, the floppy controller between the bytes of a command. The count there guards
+the protocol against a fault; it is not a time, and a program does not lean on how long it lasts.
+When it runs out, the program says the hardware did not answer and stops; it never reads on as if the
+answer had come.
+
+## Games
+A game's world moves in ticks of the X3's master clock, a fixed number of them a second, and the
+screen is drawn as often as the machine can: at 3.5 MHz the world moves as fast as at 280 MHz, only
+drawn less often. FRAGHOLD steps its world 25 times a second this way. Without the X3, a game ticks
+with the frame interrupt. A bot thinks once a tick, never once a drawn frame.
+
+## How long the house programs wait
+| program | waits for | at most |
+|---|---|---|
+| every X6 program | the driver's reply | 5 s |
+| NETECHO | the connection | 15 s |
+| NETECHO | the echo | 10 s silent |
+| NETRATE | connection, first byte, answer | 15 s |
+| NETRATE | more bytes while they flow | 10 s silent |
+| CURL | the connection; each piece | 20 s |
+| SSH, AF-AGENT | the connection | 30 s |
+| SSH | the drive share's stage | 5 s |
+| XJOB | the job's reply | 10 s |
+| CP/NET | the server's reply | 30 s |
+
+Each is the same at every speed.

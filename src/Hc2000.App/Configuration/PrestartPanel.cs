@@ -18,7 +18,7 @@ public sealed class PrestartPanel : UserControl
     private readonly WorkspaceSettings workspace;
     private readonly MachineConfiguration original;
     private readonly SettingsEditor editor;
-    private readonly TextBox name, speed, scale, border;
+    private readonly TextBox name, speed, scale, border, displayPolish, phosphorFade;
     private readonly SoundSpeedNotice soundNotice;
     private readonly StartupMediaPanel media;
     private readonly StartupHardwarePanel hardware;
@@ -172,9 +172,13 @@ public sealed class PrestartPanel : UserControl
         var display = new StackPanel { Spacing = 6 };
         scale = Field(display, "Zoom", editor.Scale, "PrestartScale");
         border = Field(display, "Border", editor.Border, "PrestartBorder");
+        displayPolish = Field(display, "Display", original.DisplayPolish, "PrestartDisplayPolish");
+        phosphorFade = Field(display, "Phosphor fade", original.PhosphorFade, "PrestartPhosphorFade");
         foreach (var child in display.Children) child.IsVisible = false; // keep the field as the source, out of sight
         ChoiceSegments.Zoom(display, scale);
         ChoiceSegments.Border(display, border);
+        ChoiceSegments.DisplayPolish(display, displayPolish);
+        ChoiceSegments.PhosphorFade(display, phosphorFade);
         border.PropertyChanged += (_, change) =>
         {
             if (change.Property != TextBox.TextProperty || syncingBorder) return;
@@ -333,7 +337,9 @@ public sealed class PrestartPanel : UserControl
         {
             Name = name.Text ?? "",
             SpeedPercent = preferences.SpeedPercent, Scale = preferences.Scale,
-            KeyboardMode = keyboard.SelectedIndex == 0 ? "Positional" : "Symbolic"
+            KeyboardMode = keyboard.SelectedIndex == 0 ? "Positional" : "Symbolic",
+            DisplayPolish = string.IsNullOrWhiteSpace(displayPolish.Text) ? DisplayPolishOptions.DefaultDisplay : displayPolish.Text.Trim(),
+            PhosphorFade = string.IsNullOrWhiteSpace(phosphorFade.Text) ? DisplayPolishOptions.DefaultPhosphorFade : phosphorFade.Text.Trim()
         };
         draft = media.ApplyTo(draft);
         draft = hardware.ApplyTo(draft);

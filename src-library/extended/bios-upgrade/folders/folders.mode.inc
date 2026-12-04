@@ -21,13 +21,14 @@ CcpModeCommand:
     POP HL
     CALL CcpSkipSpaces
     OR A
-    JR Z,CcpModeShow
-; ULA (any case), then nothing: the card shows the ULA (mode 4).
+    JP Z,CcpModeShow
+; ULA (any case), then nothing: the card shows the direct ULA (mode 4).
+; POLISH (any case), then nothing: polished ULA at 1280x960 (mode 5).
     LD B,A
     OR 0x20
     CP 'u'
     LD A,B
-    JR NZ,CcpModeDigits
+    JR NZ,CcpModeCheckPolish
     INC HL
     LD A,(HL)
     OR 0x20
@@ -43,7 +44,43 @@ CcpModeCommand:
     OR A
     JP NZ,CcpError
     LD E,4
-    JR CcpModeSet
+    JP CcpModeSet
+CcpModeCheckPolish:
+    OR 0x20
+    CP 'p'
+    LD A,B
+    JR NZ,CcpModeDigits
+    INC HL
+    LD A,(HL)
+    OR 0x20
+    CP 'o'
+    JP NZ,CcpError
+    INC HL
+    LD A,(HL)
+    OR 0x20
+    CP 'l'
+    JP NZ,CcpError
+    INC HL
+    LD A,(HL)
+    OR 0x20
+    CP 'i'
+    JP NZ,CcpError
+    INC HL
+    LD A,(HL)
+    OR 0x20
+    CP 's'
+    JP NZ,CcpError
+    INC HL
+    LD A,(HL)
+    OR 0x20
+    CP 'h'
+    JP NZ,CcpError
+    INC HL
+    CALL CcpSkipSpaces
+    OR A
+    JP NZ,CcpError
+    LD E,5
+    JP CcpModeSet
 ; A number, then nothing: one of CcpModeValues, two to a mode.
 CcpModeDigits:
     SUB '0'
@@ -75,11 +112,13 @@ CcpModeNumber:
     CALL CcpSkipSpaces
     OR A
     JP NZ,CcpError
-    LD A,E
-    CP 4
-    JR NZ,CcpModeTable
     LD A,D
     OR A
+    JR NZ,CcpModeTable
+    LD A,E
+    CP 4
+    JR Z,CcpModeSet
+    CP 5
     JR Z,CcpModeSet
 CcpModeTable:
     LD HL,CcpModeValues
@@ -113,6 +152,8 @@ CcpModeShow:
     CALL 5
     CP 4
     JR Z,CcpModeUla
+    CP 5
+    JR Z,CcpModePolished
     CP 3
     JR NC,CcpModeNone
     ADD A,A
@@ -133,6 +174,9 @@ CcpModeNone:
     JR CcpModeSay
 CcpModeUla:
     LD DE,CcpModeU
+    JR CcpModeSay
+CcpModePolished:
+    LD DE,CcpModeP
 CcpModeSay:
     LD C,9
     CALL 5
@@ -227,4 +271,5 @@ CcpFont0: DB "FONT 0: 8X8, $"
 CcpFont1: DB "FONT 1: 8X16, $"
 CcpFont2: DB "FONT 2: 4X8, THE HC2000'S OWN, $"
 CcpModeU: DB "MODE ULA: THE HC SCREEN, 256X192 IN 15 COLOURS",13,10,'$'
+CcpModeP: DB "MODE POLISH: POLISHED HC SCREEN, 1280X960",13,10,'$'
 CcpModeNoCard: DB "NO X2 VGA CARD",13,10,'$'

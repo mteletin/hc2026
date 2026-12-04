@@ -103,6 +103,9 @@ public sealed class FloppyDrive
         return checked(RotationOrigin + FdcTiming.Ceil(next * periodNumerator, denominator));
     }
 
+    /// <summary>Passive host-side observer invoked before a sector byte is mutated (null when idle).</summary>
+    internal Action<FloppyDrive, DiskSector, int, int, int, byte, byte>? BeforeSectorWrite { get; set; }
+
     internal (byte ST1, byte ST2) Status(DiskSector sector) => status.GetValueOrDefault(sector, (sector.ST1, sector.ST2));
     internal void Write(DiskSector sector, int side, int index, int offset, byte value, bool deleted)
         => WriteAt(sector, MediaCylinder, side, index, offset, value, deleted);
@@ -110,9 +113,25 @@ public sealed class FloppyDrive
     internal void WriteAt(DiskSector sector, int cylinder, int side, int index, int offset, byte value, bool deleted)
     {
         if (WriteProtected) throw new InvalidOperationException("Write protected.");
+        if (BeforeSectorWrite is { } observer)
+        {
+            var (st1, st2) = Status(sector);
+            observer(this, sector, cylinder, side, index, st1, st2);
+        }
         sector.Data[offset] = value;
         status[sector] = (0, deleted ? (byte)0x40 : (byte)0);
         dirty.Add(new(cylinder, side, index));
+    }
+
+    /// <summary>Restores a previously recorded physical sector before-image in place.</summary>
+    internal void RestoreSector(int cylinder, int side, int index, ReadOnlySpan<byte> data, byte st1, byte st2)
+    {
+        var track = TrackAt(cylinder, side);
+        if (track is null || index < 0 || index >= track.Sectors.Count) return;
+        var sector = track.Sectors[index];
+        if (data.Length != sector.Data.Length) return;
+        data.CopyTo(sector.Data);
+        status[sector] = (st1, st2);
     }
 
     internal void Format(int side, IReadOnlyList<(byte C, byte H, byte R, byte N)> ids, byte gap, byte fill, byte sizeCode)

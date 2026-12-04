@@ -8,6 +8,7 @@
 
 TURN_KEY    EQU 12            ; the arrows turn 3 steps a tick (quarter steps)
 LOOK_KEY    EQU 8
+MAX_FRAME_TURN EQU 64         ; max mouse turn/look per drawn frame (quarter steps = 16 yaw steps)
 INK_WHITE   EQU 15            ; the palette: ramp 0 (greys) shade 15
 INK_RED     EQU 16+13         ; ramp 1 (the first colour)
 INK_BLUE    EQU 32+13
@@ -190,27 +191,41 @@ ri_row:
     POP BC
     RET
 
-; fh_human_input: player 0's input record for this tick: the frame's keys,
-; the mouse's motion not yet taken (a count a quarter step), the arrows.
+; fh_me_iy: IY = local player's struct (PLAYERS[CFG_ME]). Clobbers A, IX.
+fh_me_iy:
+    LD A,(CFG_ME)
+    CALL pl_at
+    PUSH IX
+    POP IY
+    RET
+
+; fh_human_input: local player's input record for this tick: the frame's keys,
+; the mouse's motion scaled by CFG_MOUSE (sixteenths of a quarter step a
+; count, consumed once per drawn frame and bounded to +/-MAX_FRAME_TURN so a
+; late frame never jumps the view), and the arrows.
 fh_human_input:
-    LD IY,PLAYERS
+    CALL fh_me_iy
     LD A,(G_KEYS)
     LD (IY+PL_IN+IN_B),A
     LD A,(G_WANT)
     LD (IY+PL_IN+IN_W),A
-    LD HL,(G_MX)
-    CALL hi_take
+    LD DE,(G_MX)
+    LD HL,0
     LD (G_MX),HL
+    LD HL,G_MXF
+    CALL hi_scale
     LD HL,G_TURNK
     ADD A,(HL)
     LD (IY+PL_IN+IN_TURN),A
     LD HL,(G_MY)
-    CALL neg_hl           ; towards the user is down
-    CALL hi_take
-    PUSH AF
-    CALL neg_hl
-    POP AF
-    LD (G_MY),HL
+    LD DE,0
+    LD (G_MY),DE
+    LD A,(CFG_INVERT)
+    OR A
+    CALL Z,neg_hl         ; towards the user is down (inverted: up)
+    EX DE,HL
+    LD HL,G_MYF
+    CALL hi_scale
     LD HL,G_LOOKK
     ADD A,(HL)
     LD (IY+PL_IN+IN_LOOK),A
@@ -219,32 +234,65 @@ fh_human_input:
     LD (IY+PL_IN+IN_TICK),L
     LD (IY+PL_IN+IN_TICK+1),H
     RET
-; hi_take: A = HL held to -100..100, HL what is left of it.
-hi_take:
+; hi_scale: A = quarter steps DE counts make at CFG_MOUSE sixteenths a count,
+; the sixteenths left over kept at (HL) for the next drawn frame; clamped to
+; -MAX_FRAME_TURN..+MAX_FRAME_TURN (remainder cleared when clamped).
+hi_scale:
+    LD A,(CFG_MOUSE)
+    OR A
+    RET Z
+    CP 17
+    JR C,hs_sens
+    LD A,16
+hs_sens:
+    LD B,A
+    LD A,D                ; DE held to -2048..2047, so 16 x DE fits
+    ADD A,8
+    CP 16
+    JR C,hs_held
+    CP 0x88
+    LD DE,0x07FF
+    JR C,hs_held
+    LD DE,0xF800
+hs_held:
+    LD A,(HL)
+    PUSH HL
+    LD L,A
+    LD H,0
+hs_mul:
+    ADD HL,DE
+    DJNZ hs_mul
+    POP DE
+    LD A,L
+    AND 15
+    LD (DE),A
+    LD B,4
+hs_shift:
+    SRA H
+    RR L
+    DJNZ hs_shift
+    LD A,L
+    INC H
+    DEC H
+    JR Z,hs_pos           ; 0..255
     BIT 7,H
-    JR NZ,ht_neg
-    LD DE,100
-    OR A
-    SBC HL,DE
-    JR NC,ht_more
-    ADD HL,DE
-    LD A,L
-    LD HL,0
+    JR Z,hs_top           ; >= 256
+    INC H
+    JR NZ,hs_low          ; <= -257
+    CP -MAX_FRAME_TURN
+    RET NC                ; -MAX_FRAME_TURN..-1
+hs_low:
+    XOR A
+    LD (DE),A
+    LD A,-MAX_FRAME_TURN
     RET
-ht_more:
-    LD A,100
-    RET
-ht_neg:
-    LD DE,-100
-    OR A
-    SBC HL,DE
-    JP P,ht_less
-    LD A,-100
-    RET
-ht_less:
-    ADD HL,DE
-    LD A,L
-    LD HL,0
+hs_pos:
+    CP MAX_FRAME_TURN+1
+    RET C                 ; 0..MAX_FRAME_TURN
+hs_top:
+    XOR A
+    LD (DE),A
+    LD A,MAX_FRAME_TURN
     RET
 
 ; --- The clock: the X3 card's master tick (17,734,475 a second) ---
@@ -407,10 +455,10 @@ x3_query:   DB 1,4,4,0, 0,0,0,0, 0,0,0,0   ; QUERY channel 0
 
 ; --- What a frame shows ---
 
-; fh_view: the camera at player 0's eye, the things the units draw, the
+; fh_view: the camera at the local player's eye, the things the units draw, the
 ; weapon in view.
 fh_view:
-    LD IY,PLAYERS
+    CALL fh_me_iy
     CALL pl_to_cam
     LD HL,(E3D_CAMY)
     LD A,(IY+PL_CROUCH)
@@ -426,30 +474,92 @@ fv_up:
     ADD HL,DE
 fv_eye:
     LD (E3D_CAMY),HL
+    ; E3D_CELL is already current unless crouched or dead shifted the eye Y
+    LD A,(IY+PL_CROUCH)
+    OR A
+    JR NZ,fv_fc
+    LD A,(IY+PL_ST)
+    CP 2
+    JR NZ,fv_nfc
+fv_fc:
     CALL e3d_find_cell
+fv_nfc:
     LD A,(IY+PL_YAW+1)
     LD (E3D_YAW),A
     LD A,(IY+PL_PIT)
     SRA A
     SRA A
     LD (E3D_PITCH),A
-    ; the things
+    ; the things: cache camera forward (fx, fz) Q14 for behind-camera culling
+    LD A,(E3D_YAW)
+    CALL sin_a
+    LD (G_T+20),DE
+    LD A,(E3D_YAW)
+    CALL cos_a
+    LD (G_T+22),DE
     XOR A
     LD (G_NTH),A
     LD HL,THINGTAB
     LD (G_T+30),HL
-    ; the other players
-    LD IX,PLAYERS+PL_SIZE
-    LD B,NPL-1
+    ; the pickups first (stable slot indices at start of THINGTAB so
+    ; e3d_gt_build caches their cells across frames; cap at NTH-10 to keep
+    ; 10 slots for in-front players, beams, explosions and projectiles)
+    LD A,(G_NPK)
+    OR A
+    JR Z,fv_players
+    LD B,A
+    LD IX,PICKS
+fv_pk:
+    PUSH BC
+    LD A,(G_NTH)
+    CP NTH-10
+    JR NC,fv_pk_end
+    LD A,(IX+PK_T)
+    OR (IX+PK_T+1)
+    JR NZ,fv_pkn
+    LD L,(IX+PK_X)
+    LD H,(IX+PK_X+1)
+    LD (G_SX),HL
+    LD L,(IX+PK_Y)
+    LD H,(IX+PK_Y+1)
+    LD (G_SY),HL
+    LD L,(IX+PK_Z)
+    LD H,(IX+PK_Z+1)
+    LD (G_SZ),HL
+    LD A,(IX+PK_ITEM)
+    ADD A,PIC_WSHOT-1     ; a weapon: 41 + item
+    CP PIC_WSHOT+5
+    JR C,fv_pkp
+    SUB PIC_WSHOT-1-(PIC_HEALTH-6)   ; the others: 26 + item
+fv_pkp:
+    LD BC,0x0080
+    CALL th_add
+fv_pkn:
+    LD DE,PK_SIZE
+    ADD IX,DE
+    POP BC
+    DJNZ fv_pk
+    JR fv_players
+fv_pk_end:
+    POP BC
+fv_players:
+    ; the other players (all slots except local CFG_ME, culled outside 90 deg)
+    LD IX,PLAYERS
+    LD B,NPL
 fv_pl:
     PUSH BC
     LD A,(IX+PL_ST)
     OR A
+    JR Z,fv_pln
+    LD A,(CFG_ME)
+    CP (IX+PL_NUM)
     CALL NZ,fv_player
+fv_pln:
     LD DE,PL_SIZE
     ADD IX,DE
     POP BC
     DJNZ fv_pl
+fv_combat:
     ; the lightning: sparks along each beam firing
     LD IX,PLAYERS
     LD B,NPL
@@ -488,7 +598,7 @@ fv_ef:
     LD (G_SZ),HL
     LD A,(IX+EF_PIC)
     LD BC,0x00FF          ; flags 0, light 255
-    CALL th_add
+    CALL th_add_vis
 fv_efn:
     LD DE,EF_SIZE
     ADD IX,DE
@@ -521,45 +631,12 @@ fv_prp:
     LD (G_SZ),HL
     LD A,C
     LD BC,0x00FF
-    CALL th_add
+    CALL th_add_vis
 fv_prn:
     LD DE,PR_SIZE
     ADD IX,DE
     POP BC
     DJNZ fv_pr
-    ; the pickups that are there
-    LD A,(G_NPK)
-    OR A
-    JP Z,fv_weapon
-    LD B,A
-    LD IX,PICKS
-fv_pk:
-    PUSH BC
-    LD A,(IX+PK_T)
-    OR (IX+PK_T+1)
-    JR NZ,fv_pkn
-    LD L,(IX+PK_X)
-    LD H,(IX+PK_X+1)
-    LD (G_SX),HL
-    LD L,(IX+PK_Y)
-    LD H,(IX+PK_Y+1)
-    LD (G_SY),HL
-    LD L,(IX+PK_Z)
-    LD H,(IX+PK_Z+1)
-    LD (G_SZ),HL
-    LD A,(IX+PK_ITEM)
-    ADD A,PIC_WSHOT-1     ; a weapon: 41 + item
-    CP PIC_WSHOT+5
-    JR C,fv_pkp
-    SUB PIC_WSHOT-1-(PIC_HEALTH-6)   ; the others: 26 + item
-fv_pkp:
-    LD BC,0x0080
-    CALL th_add
-fv_pkn:
-    LD DE,PK_SIZE
-    ADD IX,DE
-    POP BC
-    DJNZ fv_pk
 fv_weapon:
     LD A,(G_NTH)
     LD (E3D_THINGN),A
@@ -626,7 +703,7 @@ fv_player:
     LD A,PIC_DEAD
     LD B,(IX+PL_COLOUR)
     LD C,128
-    JP th_add
+    JP th_add_vis
 fvp_alive:
     LD DE,-20             ; its centre
     ADD HL,DE
@@ -681,7 +758,7 @@ fvp_pic:
     LD C,64
 fvp_add:
     POP AF
-    JP th_add
+    JP th_add_vis
 
 ; fv_beam: three sparks along player IX's lightning, from its eye to the
 ; beam's end.
@@ -713,7 +790,7 @@ fvb_one:
     LD (G_SZ),HL
     LD A,PIC_SPARK
     LD BC,0x00FF
-    CALL th_add
+    CALL th_add_vis
     POP BC
     INC C
     DJNZ fvb_one
@@ -738,6 +815,66 @@ fvbp_add:
     JR NZ,fvbp_add
     POP DE
     ADD HL,DE
+    RET
+
+; th_add_vis: like th_add, but culls moving things outside the 90-degree
+; horizontal frustum (fwd < -48 or |right| > fwd + 64).
+th_add_vis:
+    PUSH AF
+    PUSH BC
+    LD HL,(G_SX)
+    LD DE,(E3D_CAMX)
+    OR A
+    SBC HL,DE
+    LD (G_T+16),HL        ; dx
+    LD B,H
+    LD C,L
+    LD DE,(G_T+20)        ; fx = sin(yaw) Q14
+    CALL mul_q14
+    PUSH HL
+    LD HL,(G_SZ)
+    LD DE,(E3D_CAMZ)
+    OR A
+    SBC HL,DE
+    LD (G_T+18),HL        ; dz
+    LD B,H
+    LD C,L
+    LD DE,(G_T+22)        ; fz = cos(yaw) Q14
+    CALL mul_q14
+    POP DE
+    ADD HL,DE             ; HL = fwd
+    LD (G_T+14),HL
+    LD DE,48
+    ADD HL,DE
+    BIT 7,H               ; fwd + 48 < 0?
+    JR NZ,tav_skip
+    ; right = dx * fz - dz * fx
+    LD BC,(G_T+16)
+    LD DE,(G_T+22)
+    CALL mul_q14
+    PUSH HL
+    LD BC,(G_T+18)
+    LD DE,(G_T+20)
+    CALL mul_q14
+    POP DE
+    EX DE,HL
+    OR A
+    SBC HL,DE             ; HL = right
+    CALL abs_hl           ; HL = |right|
+    EX DE,HL              ; DE = |right|
+    LD HL,(G_T+14)        ; HL = fwd
+    LD BC,64
+    ADD HL,BC             ; HL = fwd + 64
+    OR A
+    SBC HL,DE             ; (fwd + 64) - |right| < 0 -> outside 90-deg cone
+    BIT 7,H
+    JR NZ,tav_skip
+    POP BC
+    POP AF
+    JR th_add
+tav_skip:
+    POP BC
+    POP AF
     RET
 
 ; th_add: a thing at G_S: picture A, flags B, light C (24 at most).
@@ -782,7 +919,7 @@ ta_room:
 ; fh_hud: the crosshair, health, armor, ammunition and frags, the latest
 ; message, and the scoreboard once the match is over.
 fh_hud:
-    LD IY,PLAYERS
+    CALL fh_me_iy
     LD A,(G_OVER)
     OR A
     JP NZ,hud_scores
@@ -1005,7 +1142,7 @@ hud_scores:
     LD (DE),A
     LD HL,G_MSGBUF
     LD DE,96
-    LD B,56
+    LD B,32
     LD A,(G_TALLY)
     CALL ink_of
     CALL hud_text
@@ -1053,14 +1190,15 @@ hs_num:
     PUSH DE
     LD A,E
     ADD A,A
+    ADD A,A               ; 4 a line
+    LD B,A
     ADD A,A
-    ADD A,A
-    ADD A,A
-    ADD A,A               ; 32 a line
-    ADD A,96
+    ADD A,A               ; 16 a line
+    ADD A,B               ; 20 a line
+    ADD A,60
     LD B,A
     LD HL,G_MSGBUF
-    LD DE,112
+    LD DE,104
     CALL hud_text
 hs_next:
     POP BC
@@ -1141,25 +1279,29 @@ hso_key:
     POP IX
     RET
 
-; ink_of: C = player A's ink.
+; ink_of: C = player A's ink (ramp A+1, shade 13).
 ink_of:
-    LD C,INK_RED
-    OR A
-    RET Z
-    LD C,INK_BLUE
-    DEC A
-    RET Z
-    LD C,INK_GREEN
-    DEC A
-    RET Z
-    LD C,INK_GOLD
+    INC A
+    ADD A,A
+    ADD A,A
+    ADD A,A
+    ADD A,A
+    ADD A,13
+    LD C,A
     RET
 
-; name_of: HL = player A's name.
+; name_of: HL = player A's name ("YOU" for slot 0 in single player, "RED" in multiplayer).
 name_of:
-    LD HL,names
     OR A
+    JR NZ,no_other
+    LD A,(CFG_NET)
+    OR A
+    LD HL,names
     RET Z
+    LD HL,name_red
+    RET
+no_other:
+    LD HL,names
 no_skip:
     LD B,A
 no_char:
@@ -1169,7 +1311,8 @@ no_char:
     JR NZ,no_char
     DJNZ no_char
     RET
-names:      DB "YOU",0,"BLUE",0,"GREEN",0,"GOLD",0
+name_red:   DB "RED",0
+names:      DB "YOU",0,"BLUE",0,"GREEN",0,"GOLD",0,"CYAN",0,"PINK",0,"ORANGE",0,"SILVER",0
 
 ; msg_frag: the message for player A fragging player C (A = C: it died by
 ; its own hand or the arena's).
@@ -1211,6 +1354,23 @@ mf_copy:
 mf_fragged: DB " FRAGGED ",0
 mf_died_t:  DB " DIED",0
 
+; hud_hdr: fill G_GLYPH[0..7] with (1, A=op, C=len, 0, 0, 0, 0, 0), IX = G_GLYPH.
+; Preserves DE, HL.
+hud_hdr:
+    LD IX,G_GLYPH
+    LD (IX+0),1
+    LD (IX+1),A
+    LD (IX+2),C
+    PUSH HL
+    LD HL,G_GLYPH+3
+    LD B,5
+hh_z:
+    LD (HL),0
+    INC HL
+    DJNZ hh_z
+    POP HL
+    RET
+
 ; hud_text: the text at HL (0-terminated) at x DE, y B, ink C, each
 ; character 8 x 16 (a 4 x 8 glyph twice its size) on black.
 hud_text:
@@ -1221,15 +1381,9 @@ hud_text:
     PUSH DE
     PUSH BC
     CALL glyph_of         ; HL = its 4 bytes
-    LD IX,G_GLYPH
-    LD (IX+0),1
-    LD (IX+1),6           ; DrawGlyph
-    LD (IX+2),12
-    LD (IX+3),0
-    LD (IX+4),0
-    LD (IX+5),0
-    LD (IX+6),0
-    LD (IX+7),0
+    LD A,6                ; DrawGlyph
+    LD C,12
+    CALL hud_hdr
     POP BC
     POP DE
     PUSH DE
@@ -1240,17 +1394,9 @@ hud_text:
     LD (IX+11),0
     LD (IX+12),C
     LD (IX+13),0          ; black
-    LD A,(HL)
-    LD (IX+14),A
-    INC HL
-    LD A,(HL)
-    LD (IX+15),A
-    INC HL
-    LD A,(HL)
-    LD (IX+16),A
-    INC HL
-    LD A,(HL)
-    LD (IX+17),A
+    LD DE,G_GLYPH+14
+    LD BC,4
+    LDIR
     LD (IX+18),2
     LD (IX+19),2
     LD HL,G_GLYPH
@@ -1269,15 +1415,11 @@ hud_text:
 
 ; hud_rect: a rectangle at (HL, DE), B wide, C high, white.
 hud_rect:
-    LD IX,G_GLYPH
-    LD (IX+0),1
-    LD (IX+1),2           ; FillRectangle
-    LD (IX+2),9
-    LD (IX+3),0
-    LD (IX+4),0
-    LD (IX+5),0
-    LD (IX+6),0
-    LD (IX+7),0
+    PUSH BC
+    LD A,2                ; FillRectangle
+    LD C,9
+    CALL hud_hdr
+    POP BC
     LD (IX+8),L
     LD (IX+9),H
     LD (IX+10),E

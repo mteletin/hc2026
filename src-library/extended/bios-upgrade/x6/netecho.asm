@@ -33,14 +33,16 @@ Lf   EQU 10
 Tail EQU 0x0080
     INCLUDE "../../../shared/targets/hc2000-v2/targets.inc"
     INCLUDE "../../../shared/machineid/1/machineid.inc"
+    INCLUDE "../../../shared/clock/1/clock.inc"
 
-; The session slot, the most bytes one RECV asks for, and the poll bounds:
-; each poll is one x6_call plus Pause (about 40,000 T-states), so 2000
-; polls are about half a minute of machine time.
+; The session slot, the most bytes one RECV asks for, and how long to wait
+; by the clock (clock.inc, the same at every speed): for the connection, and
+; for the echo while nothing comes. Between two looks a wait lets the next
+; interrupt pass.
 Slot      EQU 1
 RecvMax   EQU 56
-ConnPolls EQU 2000
-RecvPolls EQU 2000
+ConnMs    EQU 15000
+RecvMs    EQU 10000
 HostPiece EQU 59
 TextMax   EQU 60
 RxMax     EQU 255
@@ -135,8 +137,9 @@ HostDone:
 ; STATUS until the session is open (state 2). Connecting (1) waits; closed
 ; by the peer (3), failed (4) or closed (5) prints the runtime's reason,
 ; the text after the state and the bytes-waiting count.
-    LD HL,ConnPolls
-    LD (Polls),HL
+    LD DE,Deadline
+    LD HL,ConnMs
+    CALL clock_set
 StatusLoop:
     LD A,X6_STATUS
     LD B,0
@@ -147,9 +150,9 @@ StatusLoop:
     JR Z,Opened
     CP 1
     JR NZ,NotOpened
-    CALL Pause
-    CALL CountDown
-    JR NZ,StatusLoop
+    LD DE,Deadline
+    CALL clock_pause
+    JR NC,StatusLoop
     LD DE,ConnTimeout
     JP CloseSay
 NotOpened:
@@ -194,8 +197,9 @@ Opened:
 ; added to Rx (at most RxMax bytes are kept); an empty reply waits a little.
     XOR A
     LD (RxLen),A
-    LD HL,RecvPolls
-    LD (Polls),HL
+    LD DE,Deadline
+    LD HL,RecvMs
+    CALL clock_set
 RecvLoop:
     LD A,RecvMax
     LD (Request+4),A
@@ -210,11 +214,15 @@ RecvLoop:
     CALL Holds
     JR Z,Received
     JR RecvNext
-RecvEmpty:
-    CALL Pause
 RecvNext:
-    CALL CountDown
-    JR NZ,RecvLoop
+    LD DE,Deadline
+    LD HL,RecvMs
+    CALL clock_set
+    JR RecvLoop
+RecvEmpty:
+    LD DE,Deadline
+    CALL clock_pause
+    JR NC,RecvLoop
     LD DE,RecvTimeout
     CALL Print
     CALL ShowRx
@@ -507,25 +515,6 @@ WordEnd:
     LD A,B
     RET
 
-; CountDown: one poll less. Out: NZ while polls remain. Clobbers A, HL.
-CountDown:
-    LD HL,(Polls)
-    DEC HL
-    LD (Polls),HL
-    LD A,H
-    OR L
-    RET
-
-; Pause: about 40,000 T-states of nothing, so a poll gives the host time.
-; Clobbers A, BC.
-Pause:
-    LD BC,1500
-PauseLoop:
-    DEC BC
-    LD A,B
-    OR C
-    JR NZ,PauseLoop
-    RET
 
 ; ---------------------------------------------------------------------------
 ; DecHL: print HL in decimal, leading zeros left out. Each digit counts how
@@ -644,6 +633,7 @@ Pow10:
 ; The identity bank's routines (machineid.inc), then the X6 client
 ; (x6.client.inc), which uses them to check the machine before any root port.
     MACHINEID_CODE
+    CLOCK_CODE
     INCLUDE "x6.client.inc"
 
 ; Working storage.
@@ -656,7 +646,7 @@ TextPtr: DW 0
 TextLen: DB 0
 Piece:   DW 0
 Left:    DB 0
-Polls:   DW 0
+Deadline: DS 4,0
 AskOp:   DB 0
 RxLen:   DB 0
 Request: DS 64

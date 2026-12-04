@@ -45,6 +45,14 @@ up to that many.
 - 16h CLOSE: closes the session and frees it.
 - 17h USE DEFAULT: puts the default SSH connection into the session's fields, as PARAM would.
 - 18h SHARE: the drives an SSH session shares: the stage, the port, then the drives or why not.
+- 20h-27h: the machine agent's operations (see [AGENT](cpm/AGENT)): START (the console's columns and
+rows, flags, the drive and folder; the reply: the state, how full the context is, the model's name),
+SAY (the request in pieces), NEXT (the next event: wait, text, a tool, done or an error), GIVE (a
+tool's answer in pieces), TAKE (a tool's input in pieces), STOP, NEW and STATE. They take no
+session. Result 8: no model is set.
+- 30h-37h: host-side image decoding and scaling (see [WEB](cpm/WEB)): IMG_BEGIN, IMG_FEED,
+IMG_FINISH, IMG_READ, IMG_URL, IMG_FETCH, IMG_STATUS and IMG_REWIND across 8 cached image slots
+(0-7), decoding PNG, JPEG, GIF, BMP and WebP to the X2 palette. They take no TCP session slot.
 
 PARAM's payload is a field number and its bytes. Text fields add to what is there, so a long host
 name can take several frames.

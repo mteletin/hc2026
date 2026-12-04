@@ -1,22 +1,25 @@
 ; ===========================================================================
-; folders.pipe.inc -- redirection and pipes (shell v2)
+; folders.pipe.inc -- pipelines, redirection and command lists (CP/M 2.9)
 ;
-; What it is:  the v2 shell's "a > file", "a >> file", "a < file" and "a | b"
-;              (system v2). CP/M runs one program at a time, so they work as
-;              MS-DOS's did: the stub in
-;              front of the BDOS (v2/bdos.stub.inc, call 112) captures a
-;              command's console output into paged RAM, or feeds its console
-;              input from there, and both survive the warm boot that ends the
-;              command. At the next prompt the shell finishes the job: it writes
-;              the capture to the file, or feeds it to the second command of a
-;              pipe, or switches the pipe off. Captured output carries no hc-term
-;              colours (DIR asks, folders.ls.inc).
+; What it is:  the shell's side of CP/M 2.9 (hc2000-cpm-29), grown from shell
+;              v2's one sign a line: pipelines of any length, < > >> on every
+;              command, ; and &&. CP/M runs one program at a time, so a line
+;              runs a command at a time, as MS-DOS ran its pipes: the line is
+;              the job, kept in the BDOS's page (call 119, ../v2/cpm29.inc),
+;              which hands the commands back one by one. The stub in front of
+;              the BDOS (../v2/bdos.stub.inc, call 112) captures a command's
+;              console output into one of two runs of paged RAM, and feeds its
+;              input from the other; both survive the warm boot that ends a
+;              command. At the next prompt the shell finishes the command (its
+;              capture to its file) and takes the next one, before any prompt
+;              shows. Captured output carries no hc-term colours (DIR asks,
+;              folders.ls.inc).
 ; Builds:      included by folders.shell.inc when FolderV2 is set.
-; Interface:   PipeParse: HL = the line to run (zero-ended, in CcpInput+2);
-;              takes a "> name", ">> name", "< name" or "| command" off it
-;              and sets the pipe up; returns HL at the line, or jumps to
-;              CcpError.
-;              PipeAfter: at every prompt, before anything is printed.
+; Interface:   PipeLine: from CcpLineRead, the line in CcpInput (zero-ended at
+;              its count): it becomes the job and its first command runs.
+;              PipeAfter: at every prompt, before anything is printed; it
+;              runs the job's next command instead of returning, when there
+;              is one.
 ; Provenance:  house code (hc2000-emu).
 ; ===========================================================================
 PipeOff         EQU 0
@@ -25,136 +28,137 @@ PipeFeed        EQU 2
 PipeNextByte    EQU 3
 PipeAppend      EQU 4
 PipeModeQuery   EQU 6
-; The note the pipe keeps for the shell across a warm boot.
-PipeNoteKind    EQU PipeNoteBuf       ; 0 none, 1 write the file, 2 append to it, 3 run the command
+PipeBoth        EQU 7
+PipeRolesSet    EQU 8
+; The note the pipe keeps for the shell across a warm boot (in the BDOS's page).
+PipeNoteKind    EQU PipeNoteBuf       ; 0 none, 1 write the file, 2 append to it
 PipeNoteFcb     EQU PipeNoteBuf+1     ; the file (36 bytes)
-PipeNoteLine    EQU PipeNoteBuf+40    ; the command, zero-ended (up to 87 characters)
+PipeNoteRun     EQU PipeNoteBuf+40    ; the run the command was captured into
 
 PipeCall:
     LD C,PipeFunction
     JP 5
 
-; PipeParse: the first "|", ">" or "<" in the line decides. The second
-; command of a pipe, already fed, takes no sign of its own: one pipe buffer.
-PipeParse:
-    PUSH HL
-PipeParseScan:
-    LD A,(HL)
-    OR A
-    JR Z,PipeParseNone
-    CP '|'
-    JR Z,PipeParseSign
-    CP '>'
-    JR Z,PipeParseSign
-    CP '<'
-    JR Z,PipeParseSign
-    INC HL
-    JR PipeParseScan
-PipeParseNone:
-    POP HL
-    RET
-PipeParseSign:
-    PUSH HL
-    LD E,PipeModeQuery
-    CALL PipeCall
-    POP HL
-    CP PipeFeed
-    JP Z,PipeParseError
-    LD A,(HL)
-    LD (HL),0
-    INC HL
-    CP '>'
-    JR Z,PipeParseOut
-    CP '<'
-    JR Z,PipeParseIn
-; a | b: b waits in the note; a's output is captured.
-    CALL CcpSkipSpaces
-    LD A,(HL)
-    OR A
-    JP Z,PipeParseError
+; PipeLine: the line becomes the job; its first command comes back in CcpInput.
+PipeLine:
+    LD DE,CcpInput
+    LD C,JobFunction
+    CALL 5
+; PipeSetup: 119's answer in HL: L = 0xFF, no command (the prompt again); else
+; H says how it runs (../v2/cpm29.inc) and, with bit 7, L where it runs.
+PipeSetup:
+    LD A,L
+    INC A
+    JP Z,CcpPrompt
+    LD A,H
+    LD (PipeHow),A
+    RLCA
+    JR NC,PipeSetupHere
+; The folder a run-and-come-back started from, before its line back runs.
+    LD A,L
+    LD (4),A
+    PUSH AF
+    AND 0x0F
+    LD E,A
+    LD C,14
+    CALL 5
+    POP AF
+    RRCA
+    RRCA
+    RRCA
+    RRCA
+    AND 0x0F
+    LD E,A
+    LD C,32
+    CALL 5
+    CALL FolderLoadMap
+PipeSetupHere:
+    LD A,(PipeHow)
+    RRCA
+    RRCA
+    RRCA
+    RRCA
+    RRCA
+    AND 3
+    LD (PipeRoles),A
+; Into a file: its name in the note, for the prompt that ends the command.
     CALL PipeNoteClear
-    LD A,3
-    LD (PipeNoteKind),A
-    LD DE,PipeNoteLine
-    LD B,87
-PipeParseCopy:
-    LD A,(HL)
-    LD (DE),A
-    OR A
-    JR Z,PipeParseCopied
-    INC HL
-    INC DE
-    DJNZ PipeParseCopy
-    XOR A
-    LD (DE),A
-PipeParseCopied:
-    CALL PipeStartCapture
-    JR PipeParseDone
-; a > file, a >> file: the file waits in the note; a's output is captured.
-PipeParseOut:
-    LD C,1
-    LD A,(HL)
-    CP '>'
-    JR NZ,PipeParseOutName
-    INC HL
-    INC C
-PipeParseOutName:
-    PUSH BC
-    CALL PipeNoteClear
+    LD A,(PipeHow)
+    BIT 2,A
+    JR Z,PipeSetupNoOut
+    LD HL,CcpInput+2
+    CALL PipeNameAfter
+    CALL PipeNameAfter
     LD DE,PipeNoteFcb
     CALL PipeParseName
-    POP BC
-    JP NZ,PipeParseError
-    LD A,C
+    JR NZ,PipeSetupError
+    LD A,(PipeHow)
+    AND 0x08
+    LD A,1
+    JR Z,PipeSetupKind
+    INC A
+PipeSetupKind:
     LD (PipeNoteKind),A
-    CALL PipeStartCapture
-    JR PipeParseDone
-; a < file: the file into the pipe now, then fed to a.
-PipeParseIn:
+    LD A,(PipeRoles)
+    AND 1
+    LD (PipeNoteRun),A
+PipeSetupNoOut:
+    CALL PipeNoteStore
+; From a file: the file into the feeding run, which captures it first.
+    LD A,(PipeHow)
+    BIT 4,A
+    JR Z,PipeSetupNoIn
+    LD HL,CcpInput+2
+    CALL PipeNameAfter
     LD DE,PipeFcb
     CALL PipeParseName
-    JP NZ,PipeParseError
-    CALL PipeNoteClear
-    CALL PipeNoteStore
+    JR NZ,PipeSetupError
+    LD A,(PipeRoles)
+    AND 2
+    LD D,A
+    RRCA
+    OR D
+    LD D,A
+    LD E,PipeRolesSet
+    CALL PipeCall
     LD E,PipeCapture
     CALL PipeCall
     LD E,PipeOff
     CALL PipeCall
     CALL PipeLoadFile
-    JP NZ,PipeParseError
-    LD E,PipeFeed
+    JR NZ,PipeSetupError
+PipeSetupNoIn:
+    LD A,(PipeRoles)
+    LD D,A
+    LD E,PipeRolesSet
     CALL PipeCall
-PipeParseDone:
-; Trailing blanks before the sign go too.
-    POP HL
-    PUSH HL
-PipeParseEnd:
-    LD A,(HL)
+    LD A,(PipeHow)
+    AND 3
+    CP 3
+    JR NZ,PipeSetupMode
+    LD A,PipeBoth
+PipeSetupMode:
+    LD E,A
+    CALL PipeCall
+    LD HL,CcpInput+2
+    CALL CcpSkipSpaces
     OR A
-    JR Z,PipeParseTrim
-    INC HL
-    JR PipeParseEnd
-PipeParseTrim:
-    POP DE
-    PUSH DE
-    OR A
-    SBC HL,DE
-    JR Z,PipeParseTrimmed
-    ADD HL,DE
-    DEC HL
-    LD A,(HL)
-    CP ' '
-    JR NZ,PipeParseTrimmed
-    LD (HL),0
-    JR PipeParseTrim
-PipeParseTrimmed:
-    POP HL
-    RET
-PipeParseError:
-    POP HL
+    JP Z,CcpPrompt
+    JP CcpJobRun
+PipeSetupError:
     LD E,PipeOff
     CALL PipeCall
+    CALL PipeNoteClear
+    CALL PipeNoteStore
     JP CcpError
+
+; PipeNameAfter: HL past the next 0.
+PipeNameAfter:
+    LD A,(HL)
+    INC HL
+    OR A
+    JR NZ,PipeNameAfter
+    RET
 
 ; PipeParseName: one file name at HL into the FCB at DE, and nothing after
 ; it. NZ for none, a bad one, a wildcard, or more text.
@@ -184,14 +188,8 @@ PipeParseNameBad:
     OR 1
     RET
 
-; PipeStartCapture: the note kept, then capture from empty.
-PipeStartCapture:
-    CALL PipeNoteStore
-    LD E,PipeCapture
-    JP PipeCall
-
-; PipeLoadFile: the file named in PipeFcb into the pipe, up to its ^Z. NZ when
-; it cannot be opened.
+; PipeLoadFile: the file named in PipeFcb into the capturing run, up to its
+; ^Z. NZ when it cannot be opened.
 PipeLoadFile:
     LD DE,0x0080
     LD C,26
@@ -232,49 +230,58 @@ PipeLoadDone:
     XOR A
     RET
 
-; PipeAfter: what the last command left in the pipe.
+; PipeAfter: what the last command left: its capture to its file; then the
+; line's next command, if a key was not pressed.
 PipeAfter:
     LD E,PipeModeQuery
     CALL PipeCall
     OR A
-    RET Z
-    PUSH AF
+    JR Z,PipeAfterJob
     LD E,PipeOff
     CALL PipeCall
-    POP AF
-    CP PipeCapture
-    RET NZ
     CALL PipeNoteFetch
     LD A,(PipeNoteKind)
-    CP 1
-    JR Z,PipeWriteFile
-    CP 2
-    JR Z,PipeWriteFile
-    CP 3
-    RET NZ
-; The second command of a pipe: fed from the capture, as if typed.
-    XOR A
-    LD (PipeNoteKind),A
-    CALL PipeNoteStore
-    LD E,PipeFeed
+    OR A
+    JR Z,PipeAfterJob
+; The capture read back from its run (feeding and capturing roles both on it).
+    LD A,(PipeNoteRun)
+    LD D,A
+    RLCA
+    OR D
+    LD D,A
+    LD E,PipeRolesSet
     CALL PipeCall
-    LD HL,PipeNoteLine
-    LD DE,CcpInput+2
-    LD B,0
-PipeAfterCopy:
-    LD A,(HL)
-    LD (DE),A
+    LD A,(PipeNoteKind)
+    CALL PipeWriteFile
+    CALL PipeNoteClear
+    CALL PipeNoteStore
+PipeAfterJob:
+    LD A,0xFF
+    LD (CcpInput+1),A
+    LD DE,CcpInput
+    LD C,JobFunction
+    CALL 5
+    LD A,L
+    INC A
+    RET Z
+; A key pressed between the commands stops the rest of the line.
+    PUSH HL
+    LD C,11
+    CALL 5
+    POP HL
     OR A
     JR Z,PipeAfterRun
-    INC HL
-    INC DE
-    INC B
-    JR PipeAfterCopy
-PipeAfterRun:
-    LD A,B
+    LD C,1
+    CALL 5
+    LD A,0xFE
     LD (CcpInput+1),A
-    POP HL
-    JP CcpLineRead
+    LD DE,CcpInput
+    LD C,JobFunction
+    CALL 5
+    RET
+PipeAfterRun:
+    POP DE
+    JP PipeSetup
 
 ; PipeWriteFile: A = 1, the capture to the file in the note, ended with ^Z;
 ; A = 2, after the file's text, at its first ^Z (a new file if there is none).
@@ -411,5 +418,7 @@ PipeNoteFetch:
     JP 5
 
 PipeEnded: DB 0
+PipeHow: DB 0
+PipeRoles: DB 0
 PipeFcb: DEFS 36,0
 PipeNoteBuf: DEFS 128,0

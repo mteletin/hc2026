@@ -95,9 +95,10 @@ START with that page, the offset and the length. A sample longer than 1 MiB is s
 same pages.
 
 The other pages are not for samples: 0-511 are the M: drive, 512-863 the side Z80s, the tape and
-the driver Z80s, 864-882 CP/NET, the X2's screens and the system's own, and 1024 up the 3D engine's
-store. The card refuses a page another card claimed, or a side Z80's own page (result 4), unless
-that side Z80 lends it to the card (LEND, see [X0](dev/X0)).
+the driver Z80s, 864-886 CP/NET, the X2's screens and the system's own, 960-976 the side processes'
+table and output, and 1024 up the 3D engine's store. The card refuses a page another card claimed,
+or a side Z80's own page (result 4), unless that side Z80 lends it to the card (LEND, see
+[X0](dev/X0)).
 
 One program at a time uses the card: before writing pages a channel may still play from, STOP it.
 

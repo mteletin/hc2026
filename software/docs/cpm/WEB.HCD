@@ -1,0 +1,47 @@
+# WEB: the HC2000 web browser
+
+WEB.COM (in C:/bin) is a simple HTML browser with images. It shows headings, paragraphs, lists,
+links, preformatted text, simple tables and images, laid out for whichever console it runs on:
+64 x 24 on the ROM screen, or 40 x 30, 80 x 30 and 160 x 64 on the [X2 VGA card](dev/X2).
+
+No CSS, no JavaScript, no video and no sound: style sheets and scripts are skipped, and tags WEB
+does not know still show their text. Pages arrive over HTTP or HTTPS through the [X6 card](dev/X6),
+with TLS, redirects and image decoding done on the card's host side.
+
+## Starting WEB
+```
+WEB                           opens bookmarks (WEB.BMK)
+WEB http://example.com/       opens a web page
+WEB /I                        asks for a mixed-case URL
+WEB PAGE.HTM                  opens a local HTML file
+```
+Because CP/M's shell turns a command tail into upper case, use `/I` or press `G` inside WEB to type
+mixed-case paths.
+
+## Keys
+| key | does |
+|---|---|
+| Space, ^C, N | next page |
+| B, ^R, P | previous page |
+| ^X, ^E | down or up one line |
+| Tab | pick the next link on the page |
+| Enter | open the chosen link |
+| Esc, Backspace | go back through history |
+| G, L | enter a URL or local filename |
+| R | reload the current page |
+| K | open bookmarks (WEB.BMK) |
+| A | add the current page to WEB.BMK |
+| S | save page (.HTM) and images (.X2I) |
+| Q | quit to CP/M |
+
+## Images and offline pages
+On the X2 card, images (PNG, JPEG, GIF, BMP, WebP) are decoded and scaled by X6 to the X2 palette
+(240-colour cube at indices 16-255 in 256-colour modes, 16 colours in MODE 2) and placed directly
+on the page. On the 64 x 24 ROM screen, images show as their `[alt]` text.
+
+Press `S` to save the current page to disk as `NAME.HTM` alongside ready-to-display `NAME0.X2I`
+images; opening `NAME.HTM` later works completely offline with no network. Opening a local `.HTM`
+that links to local `.PNG`, `.JPG` or `.GIF` files converts them offline through X6 as well.
+
+## Building it on the machine
+WEB's source files sit in D:/lib/bios alongside CURL and X6CLIENT.INC; `HCASM WEB` builds WEB.COM.

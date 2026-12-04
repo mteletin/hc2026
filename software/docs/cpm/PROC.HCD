@@ -1,0 +1,98 @@
+# PROC: side processes
+
+The extended HC2000 has sixteen side Z80s beside the main one. A side process is a program made
+for one of them: it runs there in the background while you go on using the machine, and the main
+Z80 is never shared, so every CP/M program runs exactly as before.
+
+A side process is a file NAME.SZ. Start it with a & at the end of the line; PROC.COM, in C:/bin,
+does the rest, and PS, KILL, FG and OUT are the shell's short names for its commands.
+
+## Commands
+```
+TICK &            start TICK.SZ on a free side Z80
+PS                every process: pid, name, unit, state
+OUT 3             what process 3 wrote so far
+FG 3              its output as it comes, until it ends
+KILL 3            stop process 3 and free its unit
+PROC SEND 3 HI    give process 3 a message: HI
+PROC SZ SQUARES   SQUARES.SZ of SQUARES.COM (CP/M program)
+```
+TICK alone does what TICK & does when there is TICK.SZ and no TICK.COM.
+`TICK &` answers `[1] TICK on unit 16`: its process id and the side Z80 it runs on. The units are
+taken from 16 down; a unit another program is using (the 3D engine, a job) is left alone, and
+when none is free the answer is `no free side Z80`.
+
+PS lists them:
+```
+PID NAME     UNIT STATE      WAITING
+  1 TICK      16 waiting    15
+  2 CLOCK     15 running     0
+  3 SUM       14 ended   0   42
+```
+A process is running, waiting for a message, ended (with its exit code) or killed. WAITING is
+how many bytes of its output nobody has read yet. FG shows them and then the rest as it comes; a
+key leaves FG and the process runs on.
+
+To keep a process's output in a file, redirect OUT or FG: `OUT 3 > LOG` (or `>> LOG`) writes what
+is waiting, `FG 3 > LOG` writes the rest until it ends. Nothing writes the file by itself while
+the process runs: that would need room the resident shell does not have.
+
+## How it works
+A process writes its output into a buffer on its side Z80. At each line end, when the buffer is
+full and when the process ends, the expansion controller copies it into the process's own page of
+paged RAM (16 KiB, a ring) and tells the main Z80 by an interrupt. Nothing on the main side has to
+ask: OUT and FG read the page, and a program can have the output handed to a procedure of its
+own (below). When a page is full the process waits until it is read, so no output is lost.
+
+Messages go the other way, one at a time, up to 64 bytes: a process waits for the next one
+without using its Z80 meanwhile.
+
+## Writing one in assembly
+A process INCLUDEs the unit runtime, proc/szrt.inc on D:/lib, first and defines main:
+```
+        INCLUDE "szrt.inc"
+main:   LD HL,Hello
+        CALL SzPuts
+        CALL SzRecv       ; wait for a message
+        LD C,B            ; HL = its bytes, B = how many
+        LD B,0
+        CALL SzWrite
+        LD A,0
+        JP SzExit
+Hello:  DB "HELLO",10,0
+```
+| call      | what it does                                   |
+|-----------|------------------------------------------------|
+| SzPutc    | A to the output                                |
+| SzPuts    | the zero-ended text at HL                      |
+| SzWrite   | BC bytes from HL                               |
+| SzFlush   | deliver what the buffer holds now              |
+| SzRecv    | wait for a message: HL, B = its bytes, length  |
+| SzPoll    | the same without waiting: Z when there is none |
+| SzExit    | end with the exit code in A                    |
+
+Code and data stay below B000h (the stack and the buffer are above). HCASM NAME SZ assembles it
+to NAME.SZ.
+
+## A CP/M program as a process
+PROC SZ NAME makes NAME.SZ of a CP/M program, NAME.COM: a Turbo Pascal program from TPC, say (see
+[Turbo Pascal](pas/TURBO)). On the side Z80 it has CP/M around it: what it writes to the console
+is the process's output, a line at a time, and what it reads from the console is its messages,
+each one a line. It has no disks there.
+
+## From a main program
+proc/proclib.inc gives a CP/M program the same as PROC: ProcSpawn, ProcKill, ProcRead,
+ProcSend, ProcState and ProcFind. ProcOnOutput gives it the output as it comes:
+```
+        LD HL,Handler     ; the procedure
+        LD DE,Piece       ; a buffer for it
+        LD BC,64          ; its size
+        CALL ProcOnOutput
+```
+From then on, whenever a process's output arrives, the interrupt calls Handler with A = the pid,
+HL = the buffer and BC = the bytes in it. A handler is called with interrupts off, on the
+program's stack: it must be short (copy, count, set a flag), keep IX, IY and the second
+registers, call no BDOS and no BIOS, and leave the paging ports alone. Anything more, such as
+printing, belongs in the program's main loop. The program's code that the interrupt runs, and
+its buffers, must be below 8000h. CP/M 2.9's call 120 sets it; the warm boot at the program's
+end forgets it, and its processes go on.

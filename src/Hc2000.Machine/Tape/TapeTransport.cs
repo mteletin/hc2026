@@ -43,7 +43,7 @@ public sealed partial class TapeTransport : ITapeDeck
     }
     private void VerifyOwner()
     {
-        if (Environment.CurrentManagedThreadId != owner)
+        if (Environment.CurrentManagedThreadId != owner && !OwnerDelegation.IsDelegatedFor(owner))
             throw new InvalidOperationException("Tape commands belong to the emulation owner at a drained boundary.");
     }
 

@@ -2,8 +2,9 @@
 
 X2 is the extended HC2000's graphics card: three modes of its own, a drawing engine that takes
 commands, and a text console that speaks the same codes as CP/M's console. It also shows the
-HC2000's own screen as the ULA draws it (the ULA mode), from power-on until a program draws on the
-card. On the full workstation the CP/M console is on the X2.
+HC2000's own screen in two ULA tiers: direct ULA (mode 4, scanline-exact, the power-on mode) and
+polished ULA (mode 5), until a program draws on the card. On the full workstation the CP/M
+console is on the X2.
 
 ## The modes
 | mode | pixels | colours | text console | cell |
@@ -12,10 +13,12 @@ card. On the full workstation the CP/M console is on the X2.
 | 1 | 640 x 480 | 256 | 80 x 30 | 8 x 16 |
 | 2 | 1280 x 1024 | 16 | 160 x 64 | 8 x 16 |
 | 4 | the HC screen | 15 | the HC's own | |
+| 5 | 1280 x 960 ULA | 15 | the HC's own | |
 
 At the prompt, MODE 320, MODE 640 and MODE 1280 switch the mode, clear the screen and put CP/M's
-console on the card. MODE ULA (or MODE 4) shows the HC screen, with CP/M's console back on it. MODE
-alone says the mode and the console's size.
+console on the card. MODE ULA (or MODE 4) shows the direct scanline-exact HC screen, and MODE
+POLISH (or MODE 5) shows the polished 1280 x 960 ULA screen, with CP/M's console back on the HC
+screen. MODE alone says the mode and the console's size.
 
 ## The font
 FONT picks the console's cell, and the console's size is the screen divided into cells:
@@ -33,17 +36,23 @@ Until FONT is used, each mode keeps the cell in the first table. A chosen font s
 and FONT alone says the font and the console's size.
 
 From a program, BDOS call 115 does all this:
-- E = 0, 1 or 2 switches to that mode, E = 4 to the ULA mode.
+- E = 0, 1 or 2 switches to that mode, E = 4 to direct ULA, E = 5 to polished ULA.
 - E = 10h, 11h or 12h picks FONT 0, 1 or 2.
-- E = FFh returns the mode in A (4 for the ULA mode), E = FEh the font.
+- E = FFh returns the mode in A (4 direct ULA, 5 polished ULA), E = FEh the font.
 - E = 20h to 24h run the pointer: the mouse driver (below).
 - A = FFh when there is no card.
 
 The console is on the card when the IOBYTE's console bits (address 3, bits 0-1) are 3.
 
-**The ULA mode.** The card leaves it when a program draws on the card: a mode 0 to 2, a drawing
-command, console text or attribute, a font, a picture load. Receipts never take it out. A program
-that finds mode 4 in the B2h receipt knows the HC screen is the one in front of the person.
+**The ULA modes (4 and 5).** The card powers on in mode 4: the direct, scanline-exact ULA frame,
+the HC screen itself, which the emulator shows with its own display polish and zoom. Mode 5
+(MODE POLISH, or BDOS 115 with E = 5) is the polished ULA: each frame the card DMAs the
+6,144-byte bitmap, 768 attributes and border colour from main RAM and renders the 320 x 240 screen
+4x to 1280 x 960 with a 4x xBR pixel-art upscaler, calibrated period colours, optional CRT look
+(scanlines, shadow mask, glow) and optional phosphor fade (Off, Low, Heavy). Mode 4 (MODE ULA)
+keeps mid-frame border and colour effects. The card leaves mode 4 or 5 when a program draws on the
+card; receipts and polish settings never take it out. A program that finds mode 4 or 5 in the B2h
+receipt knows the HC screen is in front of the person.
 
 ## The ports
 - 759Dh: a read is the status (below); a write of 1 opens a command frame and 2 sends it.
@@ -101,10 +110,16 @@ tag of four bytes of your own, then the payload. A frame holds 32 bytes at most.
 - 6 DrawGlyph (x, y, ink, paper, the glyph's 4 bytes, and optionally sx, sy): a 4 x 8 glyph, each
 dot sx by sy pixels (1 to 4).
 - 7 ScrollUp (x, y, w, h, by, colour): moves a rectangle up.
-- 16 SetMode (mode): switches the mode; refused while the engine is busy.
+- 16 SetMode (mode): switches the mode (0-2, 4, 5); refused while the engine is busy.
+- 17 SetPolish (filter, calibrated, crt, fade): mode 5 options (filter 0 nearest / 1 xBR4x,
+  calibrated 0/1, crt 0/1, fade 0 off / 1 low / 2 heavy). Leaves the current mode unchanged.
 - 32 Text (the characters): to the console.
 - 33 Attribute (attribute): the console's ink and paper.
 - 34 Font (0, 1, 2, or FFh for each mode's own cell): the console's cell; the console is cleared.
+- 35 ImageRect (x, y, w, h): opens a pixel-stream rectangle directly on the live console surface.
+- 36 ImagePixels (1 to 24 palette indices): streams pixels into the active ImageRect across rows.
+- 37 ImagePalette (empty: loads the 240-colour web cube at 16-255; or index, r, g, b): immediate
+  palette update without touching console colours 0-15.
 
 Numbers x, y, w, h and "by" are two bytes, low byte first; colours and the rest are one byte.
 Commands 8 to 12 load a whole 320 x 240 picture by DMA from a side Z80's memory (see the X0 document
@@ -115,23 +130,27 @@ shown picture directly, so text needs no Present.
 
 **Time.** Each drawing command keeps the engine busy for 1 tick plus one tick for every pixel it
 touches, on the 17,734,475 Hz master clock: an 8 x 16 glyph about 7 microseconds, a scroll of the
-whole MODE 2 screen about 74 milliseconds. Present stays busy until the frame ends. At 140 MHz do
-not read 759Dh in a tight loop while the card is busy: pause between looks, or wait for the next
-interrupt with HALT. Each port access is costly to the emulator at that speed.
+whole MODE 2 screen about 74 milliseconds. Present stays busy until the frame ends. When the card's
+busy state ends (after Present reaches the video boundary, or after any other command finishes), it
+raises row interrupt A1h on 7F9Dh (X2 class A0h, sub-id 1). At 140 and 280 MHz do not read 759Dh in a tight loop
+while the card is busy: arm the row interrupt and HALT with `rowwait/1/rowwait.inc` (see
+[X0](dev/X0) and [timing](dev/TIMING)). Each port access is costly to the emulator at that speed.
 
 ## Receipts
 Write the receipt's number to 779Dh, then read its bytes from 779Dh.
 
-- B2h, the mode: B2h, 1, the mode (4 in the ULA mode), bits per pixel, width (2), height (2),
-console columns (2), rows (2), cell width, cell height.
+- B2h, the mode: B2h, 1, the mode (4 direct ULA, 5 polished ULA), bits per pixel, width (2),
+  height (2), console columns (2), rows (2), cell width, cell height.
 - B3h, the console: B3h, 1, cursor row, cursor column, columns (2), rows (2), attribute, cursor
-shown, inverse, alternate shapes. Past column 255 the cursor column reads 255.
+  shown, inverse, alternate shapes. Past column 255 the cursor column reads 255.
 - B4h, the console, wide: B4h, 2, cursor row (2), cursor column (2), columns (2), rows (2),
-attribute, cursor shown, inverse, alternate shapes, font, cell width, cell height.
+  attribute, cursor shown, inverse, alternate shapes, font, cell width, cell height.
 - B1h, the picture load: B1h, 1, the load's phase, its result, progress (4), total (4), tag (4), DMA
-state, DMA refusal.
+  state, DMA refusal.
 
 - B5h, the pointer: see the pointer, below.
+- B6h, polished ULA: B6h, 1, filter, calibrated, crt, fade, DMA copy count (4), border, flash,
+  polished width (2), polished height (2).
 
 (2) and (4) are numbers of two and four bytes, low byte first.
 

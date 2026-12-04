@@ -17,12 +17,88 @@ public sealed partial class Z80
     private bool nmiPending;
     private readonly Opcodes opcodes = new();
 
-    public Registers R;
-    public long TStates;
-    public bool Halted;
-    public bool IntLine;
+    internal Registers R;
+    internal long TStates;
+    internal bool Halted;
+    internal bool IntLine;
+    public long CpuTStates => TStates;
+    public Registers CurrentRegisters => R;
 
-    public Z80(IBus bus)
+    /// <summary>Drives the interrupt input line. Owner-verified like every other operation on a
+    /// claimed CPU: a cross-thread write is a mutation attempt, latched and refused (doc
+    /// receipt-window-enforcement). Unclaimed CPUs (legacy and demo compositions) are unaffected.</summary>
+    public void SetInterruptLine(bool asserted) => SetInterruptLine(asserted, null);
+
+    internal void SetInterruptLine(bool asserted, object? authority)
+    {
+        VerifyOwnerThread(authority);
+        IntLine = asserted;
+    }
+    private int ownerThread = -1;
+    private volatile bool ownershipViolationLatched;
+
+    /// <summary>Latches when a foreign thread attempted to claim, execute, reset or NMI a CPU it
+    /// does not own. The attempt is refused (thrown), not silently proceeded, and the latch is
+    /// permanent for the CPU's lifetime: continuity and receipt capture on a latched CPU are
+    /// refused. This is the CPU's side of the receipt window's exclusive ownership (doc
+    /// receipt-window-enforcement): a comparison of registers or T-states cannot provide it,
+    /// because a comparison observes and the ownership boundary excludes. It is not the whole
+    /// boundary: the machine's internal state access and synchronous receipt consumption
+    /// must still be closed before receipts can be authorized.</summary>
+    public bool OwnershipViolationLatched => ownershipViolationLatched;
+
+    /// <summary>Claims single ownership of this CPU for the calling thread (the emulation owner
+    /// thread). Reclaiming from the owning thread is idempotent; a claim from any other thread is
+    /// a cross-thread mutation attempt: it latches and is refused.</summary>
+    internal void ClaimOwnership()
+    {
+        if (ownerThread == -1) { ownerThread = Environment.CurrentManagedThreadId; return; }
+        if (ownerThread != Environment.CurrentManagedThreadId)
+        {
+            ownershipViolationLatched = true;
+            throw new InvalidOperationException("The CPU is single-owned; a foreign thread cannot claim it.");
+        }
+        VerifyOwnerThread();
+    }
+
+    private object? exclusiveFrontierOwner;
+
+    internal void EnterExclusiveFrontier(object authority)
+    {
+        ArgumentNullException.ThrowIfNull(authority);
+        VerifyOwnerThread();
+        if (ownerThread == -1) throw new InvalidOperationException("Claim CPU ownership first.");
+        exclusiveFrontierOwner = authority;
+    }
+
+    internal void LeaveExclusiveFrontier(object authority)
+    {
+        VerifyOwnerThread(authority);
+        if (!ReferenceEquals(exclusiveFrontierOwner, authority))
+            throw new InvalidOperationException("No matching exclusive frontier section.");
+        exclusiveFrontierOwner = null;
+    }
+
+    internal void VerifyOwnerThread() => VerifyOwnerThread(null);
+
+    private void VerifyOwnerThread(object? authority)
+    {
+        if (ownerThread != -1 && Environment.CurrentManagedThreadId != ownerThread && !Z80OwnerDelegation.IsDelegatedFor(ownerThread))
+        {
+            ownershipViolationLatched = true;
+            throw new InvalidOperationException("The CPU is single-owned; a foreign thread may not access this operation.");
+        }
+        if (exclusiveFrontierOwner is not null && !ReferenceEquals(exclusiveFrontierOwner, authority))
+        {
+            ownershipViolationLatched = true;
+            throw new InvalidOperationException("An exclusive frontier section owns this CPU.");
+        }
+    }
+
+    public Z80(IBus bus) : this(bus, null) { }
+
+    /// <summary>Construct a CPU with optional cold-entry registers, before the instance escapes.</summary>
+    public Z80(IBus bus, Registers? coldEntry)
     {
         ArgumentNullException.ThrowIfNull(bus);
         this.bus = bus;
@@ -32,6 +108,7 @@ public sealed partial class Z80
         fastNoContend = arrayBus is { Contends: false } || bus is IUncontendedBus;
         fastTimer = new FastTimer();
         Reset();
+        if (coldEntry is { } registers) R = registers;
     }
 
     /// <summary>Points the core's memory reads and writes at <paramref name="pages"/> (null: back to the bus), at an
@@ -44,7 +121,35 @@ public sealed partial class Z80
     }
 
     /// <summary>Latch an NMI edge until an instruction boundary.</summary>
-    public void Nmi() => nmiPending = true;
+    public void Nmi()
+    {
+        VerifyOwnerThread();
+        nmiPending = true;
+    }
+
+    /// <summary>Rises on every successful reset or frontier restore. Observers that hold
+    /// in-flight pairing state must treat a change as a discontinuity, because a reset or a
+    /// restored frontier can install any boundary, register file or partial instruction. An
+    /// exhausted generation cannot wrap; subsequent lifecycle changes are refused.</summary>
+    public ulong LifecycleGeneration { get; private set; }
+    public bool LifecycleGenerationExhausted { get; private set; }
+
+    private void AdvanceLifecycleGeneration()
+    {
+        if (LifecycleGeneration == ulong.MaxValue)
+        {
+            LifecycleGenerationExhausted = true;
+            throw new InvalidOperationException("CPU lifecycle generation is exhausted.");
+        }
+        LifecycleGeneration++;
+    }
+
+    /// <summary>Records a host-side logical restore (a snapshot seam installing any boundary or
+    /// register file) as a lifecycle discontinuity, exactly like a reset or a frontier restore:
+    /// it can install any register file, T-state epoch or partial instruction, so observers treat
+    /// the generation change the same way. An exhausted generation refuses the restore instead
+    /// of wrapping.</summary>
+    internal void NoteLogicalRestore() => AdvanceLifecycleGeneration();
 
     /// <summary>
     /// Reset state and the T-state epoch. Unspecified power-on registers are
@@ -52,6 +157,8 @@ public sealed partial class Z80
     /// </summary>
     public void Reset()
     {
+        VerifyOwnerThread();
+        AdvanceLifecycleGeneration();
         R = default;
         R.AF = R.SP = 0xffff;
         TStates = 0;
@@ -67,11 +174,13 @@ public sealed partial class Z80
         frontierOpcode = 0;
         frontierEffect = default;
         if (frontierTemps is not null) Array.Clear(frontierTemps);
+        turboEngine?.Cache.Clear();
     }
 
     /// <summary>Execute one instruction. Prefixes are not interrupt boundaries.</summary>
     public int Step()
     {
+        VerifyOwnerThread();
         if (frontierActive) throw new InvalidOperationException("A partial frontier instruction cannot use Step.");
         var start = TStates;
         // Interrupt boundary: NMI takes priority, then INT.

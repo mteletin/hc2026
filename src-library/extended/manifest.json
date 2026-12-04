@@ -80,7 +80,7 @@
       "provenance": "house",
       "publish": "house",
       "originalBytes": 2048,
-      "originalSha256": "596b931756530a976cdc04afb2211839d18ab5f5239cf46409983069b76770e4",
+      "originalSha256": "87d3f9edad083b79dce354b9026ea8be58e54e7c56151d230aa7cb93e4d12c1c",
       "description": "SNIOS.SPR, the CP/NET network I/O driver for the X0 card",
       "targets": [
         "extended-cpm22"
@@ -92,7 +92,7 @@
       "provenance": "house",
       "publish": "house",
       "originalBytes": 754,
-      "originalSha256": "d366046005b98a1ad1852b3c08ac77fb42a84b33c88cc5f6055c64c9a7e1f172",
+      "originalSha256": "dc5f643d02d1fdf61f68aa7001c086a657549f0d3ebef9de97328af0a733d750",
       "description": "the staging island: copy a frame into the card's page",
       "targets": [
         "extended-cpm22"
@@ -283,8 +283,8 @@
       "path": "examples/side-worker/main.com.asm",
       "provenance": "house",
       "publish": "public",
-      "originalBytes": 2769,
-      "originalSha256": "407cb7a8463ef9ea512e754b4b2a7f67bb412bdc7d2e71ef8894f6d0b9e3354a",
+      "originalBytes": 3330,
+      "originalSha256": "47fae55f22d555c99498e9cd30651fd3d5a664a59465a30b9b3e0c808e280f77",
       "description": "SWCYCLE: hand one job to a side Z80 and check the answer",
       "targets": [
         "extended-cpm22"
@@ -303,12 +303,48 @@
       ]
     },
     {
+      "name": "bootscr",
+      "path": "src-library/extended/tools/bootscr/bootscr.asm",
+      "provenance": "house",
+      "publish": "house",
+      "originalBytes": 6533,
+      "originalSha256": "1b3bef9236a46f85cb9fa5e7c814bbbeed4c6963bfbe6db1e2f6a4a00e07beb2",
+      "description": "BOOTSCR.COM, the boot screen: switch it on or off, or show it now",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "bootsys",
+      "path": "src-library/extended/tools/bootscr/bootsys.asm",
+      "provenance": "house",
+      "publish": "house",
+      "originalBytes": 6249,
+      "originalSha256": "0e2822fdb3e4d57c57a7f87aa84846ff7a5042c5da91749a7ea4048a2ec9ef29",
+      "description": "BOOTSCR.SYS, the boot screen the workstation's boot hook runs at 3000h on a cold boot",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "theme",
+      "path": "src-library/extended/tools/theme/theme.asm",
+      "provenance": "house",
+      "publish": "house",
+      "originalBytes": 1258,
+      "originalSha256": "5da70ddaad25a1140bcc3f0c9a0f53e006af3a2e534862dd4f03a6373e35bf4f",
+      "description": "THEME.COM, the console's colours: DARK, GRAY, GREEN, AMBER, LIGHT, CLASSIC or BLUE, kept in C:/etc/THEME.CFG",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
       "name": "sysinfo",
       "path": "src-library/extended/tools/sysinfo/sysinfo.asm",
       "provenance": "house",
       "publish": "house",
-      "originalBytes": 2435,
-      "originalSha256": "32ca8989cd837776c78c69ddbd5c6326e8952d09f15b4926b31f6f2416c5c8f2",
+      "originalBytes": 2732,
+      "originalSha256": "0b616cfb1dabf571506694c0d574830dbf4e48a186f4536444255a3943b1438a",
       "description": "SYSINFO.COM, say what this machine is (HC2000 original or extended, COBRA), by reads only",
       "targets": [
         "original",
@@ -345,8 +381,8 @@
       "path": "examples/x2-benchmark/benchmark.asm",
       "provenance": "house",
       "publish": "public",
-      "originalBytes": 3904,
-      "originalSha256": "8281297051408afb60b9e1fdbf985463b3bf279d9af2e103603e3bbaa74ff14d",
+      "originalBytes": 4252,
+      "originalSha256": "2fe4d661a50974d12f7ca3ac0896cb6d0a5572ff09de2654f1d59c6008471a9e",
       "description": "X2 VGA benchmark ROM: every X2 command in eight named phases",
       "targets": [
         "extended-cpm22"
@@ -357,8 +393,8 @@
       "path": "examples/x2-service/exercise.asm",
       "provenance": "house",
       "publish": "public",
-      "originalBytes": 155,
-      "originalSha256": "12b7f7fcf0ef39eec44132f0ff8d624bb989c432128ea156638223d221fc6a3c",
+      "originalBytes": 503,
+      "originalSha256": "e17a1ee3e69ee479d97dba2c34c8560f3dae20455eeb9dcab765469cf2aa8b00",
       "description": "test harness: run x2.service.asm on the main Z80 from ROM",
       "targets": [
         "extended-cpm22"
@@ -381,8 +417,8 @@
       "path": "examples/x2-service/main.asm",
       "provenance": "house",
       "publish": "public",
-      "originalBytes": 158,
-      "originalSha256": "19e8cf84722e290ec58623e81781099db02240da4f64751e8bbdf04e70754229",
+      "originalBytes": 506,
+      "originalSha256": "7606be5fc60a5ecb3a8ac5fc2b50eec650c3a8c35fff0669342499b2ed690487",
       "description": "X2VGA: BASIC demo and callable entry for the X2 VGA service",
       "targets": [
         "extended-cpm22"
@@ -417,8 +453,8 @@
       "path": "examples/x2-service/x2.service.asm",
       "provenance": "house",
       "publish": "public",
-      "originalBytes": 89,
-      "originalSha256": "3efd9513b0c6646eb3db19b439696db97b0972e25b74f50efa7380584690e32f",
+      "originalBytes": 437,
+      "originalSha256": "f3fff155c2f9c99132011ae075c0734286408644a250f6d6a810e0656b018ed1",
       "description": "X2 VGA command service: submit one frame, wait for it",
       "targets": [
         "extended-cpm22"
@@ -429,8 +465,8 @@
       "path": "src-library/extended/bios-upgrade/x2/x2.init.asm",
       "provenance": "house",
       "publish": "house",
-      "originalBytes": 1132,
-      "originalSha256": "12e4d3482948c341730d4c7a98c9d24fd8500f423d26384236e1bb0cbe10bb86",
+      "originalBytes": 1551,
+      "originalSha256": "3d65242eeb67f33d3fde2827f0fd4008775c672d5312539e651c230c08365694",
       "description": "X2INST.COM, the X2 VGA as CP/M devices: CON:=UC1: the VGA console, LST:=UL1: a second monitor",
       "targets": [
         "extended-cpm22"
@@ -441,8 +477,8 @@
       "path": "src-library/extended/bios-upgrade/x6/x6.init.asm",
       "provenance": "house",
       "publish": "house",
-      "originalBytes": 3093,
-      "originalSha256": "4f81ad5bf74950fdeb6e55ddbbcc65c311236d3f72a04abcd628a8a573d482e4",
+      "originalBytes": 3531,
+      "originalSha256": "9d83afdecb3f0f1c53a299506612dae09b67500e64bc1fa365da9bd3c4aedf22",
       "description": "NETX6.COM, start the X6 network card's driver on X5 driver unit 18 and say whether the gateway is on",
       "targets": [
         "extended-cpm22"
@@ -453,8 +489,8 @@
       "path": "src-library/extended/bios-upgrade/x6/netecho.asm",
       "provenance": "house",
       "publish": "house",
-      "originalBytes": 3073,
-      "originalSha256": "5b034648db919a110ba2df49bb0f758b8becd3de93844700fd95141736863a95",
+      "originalBytes": 3511,
+      "originalSha256": "60a836c30384836a390c0ad043c16d08edc25ef5427d167c09a81d2eb6b9f310",
       "description": "NETECHO.COM, send a line to a TCP server through the X6 card and show what comes back",
       "targets": [
         "extended-cpm22"
@@ -465,9 +501,33 @@
       "path": "src-library/extended/bios-upgrade/x6/netrate.asm",
       "provenance": "house",
       "publish": "house",
-      "originalBytes": 2724,
-      "originalSha256": "bea795864fe07ffcef8e290e64d6ad387c21bfa79bfd414462f94e911a32c2e2",
+      "originalBytes": 3205,
+      "originalSha256": "de770378ee6ed24cec418a91ab811e4aa095d1d5b0340bebc20e5bc29e40d065",
       "description": "NETRATE.COM, receive or send a counted run of bytes through the X6 card, for throughput measurement",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "x6/agent",
+      "path": "src-library/extended/bios-upgrade/x6/agent.asm",
+      "provenance": "house",
+      "publish": "house",
+      "originalBytes": 8395,
+      "originalSha256": "0642faf3204154a888cc31f0aa8f5a629130ee7703d2945f271d3b11e0c22245",
+      "description": "AGENT.COM, the coding agent on the machine: its brain the X6 card's agent, its tools on the machine's drives",
+      "targets": [
+        "extended-cpm22"
+      ]
+    },
+    {
+      "name": "proc/proc",
+      "path": "src-library/extended/proc/proc.asm",
+      "provenance": "house",
+      "publish": "house",
+      "originalBytes": 4477,
+      "originalSha256": "c42298605db3188f98d369eb016b657abea945900af5a85124603941bf24df22",
+      "description": "PROC.COM, side processes from the command line: RUN, PS, KILL, OUT, FG, SEND (and the shell's NAME &)",
       "targets": [
         "extended-cpm22"
       ]
@@ -477,8 +537,8 @@
       "path": "src-library/extended/bios-upgrade/x6/ssh.asm",
       "provenance": "house",
       "publish": "house",
-      "originalBytes": 17634,
-      "originalSha256": "fd4f58914070b7062c55c2793531e09ecd6aa0282aae874d85b7718988e4a72e",
+      "originalBytes": 18063,
+      "originalSha256": "d650547f4069f31010be15d74829401c0024f07f5fdc95106c5ba59258d851c1",
       "description": "SSH.COM, an SSH terminal through the X6 card: profiles in SSH.CFG, xterm output on the 64x24 HC console or the X2 VGA in each of its modes (40x30, 80x30, 160x64)",
       "targets": [
         "extended-cpm22"
@@ -609,8 +669,8 @@
       "path": "src-library/extended/tools/xjob/xjob.asm",
       "provenance": "house",
       "publish": "house",
-      "originalBytes": 1368,
-      "originalSha256": "afd21c7a3f3e7aa24e5a3e0e6549359ec5fbb9883d7839e37edeabb0a4b3ecaa",
+      "originalBytes": 2484,
+      "originalSha256": "5e37bfb0810d4d016735bad6fbf818a79b74369b0dafbe2438afc91a246eea74",
       "description": "XJOB.COM, run a bounded mailbox job on the side Z80",
       "targets": [
         "extended-cpm22"

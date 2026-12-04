@@ -18,6 +18,11 @@
 PathMax     EQU 96
 CandMax     EQU 192
 MapLineMax  EQU 159
+; With paged RAM the map's copy is kept in the store, HcasmMapPage on (beside
+; the symbols' and the output's pages, v2.layout.inc), not in the heap: the
+; library's map grows with the library, and in the heap it took the room the
+; macros need (a 15 KB NAMES.TXT left less than a kilobyte of a 16 KB heap).
+; Without paged RAM it stays in the heap, as before.
 
 SetUser:
     LD E,A
@@ -85,28 +90,84 @@ FcbToText:
     RET
 
 ; LibInit: looks for the library's map on the source's drive, in every
-; folder; reads the folders' names; finds the source's own path in the map.
+; folder at once: one pass over the drive's directory (a search whose drive
+; byte is '?' gives every entry, of every user area, used or free), the map
+; found by its name and its folder read from its entry (an open in each of
+; 16 folders read the directory 16 times, most of a small assembly's time);
+; reads the folders' names; finds the source's own path in the map.
 LibInit:
     XOR A
     LD (LibMode),A
     LD (MainPath),A
     LD (MapUser),A
-.try:
-    LD A,(MapUser)
-    CALL SetUser
+    LD C,25
+    CALL BDOS
+    LD (LibDisk),A
+    LD A,(SrcFcb)         ; '?' searches the current drive: the source's
+    OR A
+    JR Z,.here
+    DEC A
+    LD E,A
+    LD C,14
+    CALL BDOS
+.here:
+    LD DE,MapBuf
+    LD C,26
+    CALL BDOS
     LD HL,MapName
     CALL MapFcbSet
+    LD A,'?'
+    LD (MapFcb),A
     LD DE,MapFcb
-    LD C,15
+    LD C,17
+.look:
     CALL BDOS
-    INC A
-    JR NZ,.found
-    LD HL,MapUser
-    INC (HL)
-    LD A,(HL)
+    CP 0xFF
+    JR Z,.none
+    RRCA
+    RRCA
+    RRCA
+    LD L,A
+    LD H,0
+    LD DE,MapBuf
+    ADD HL,DE
+    LD A,(HL)             ; the entry's user area; E5h: a free entry
     CP 16
-    JR NZ,.try
+    JR NC,.next
+    PUSH AF
+    INC HL
+    LD DE,MapName
+    LD B,11
+.name:
+    LD A,(HL)
+    AND 0x7F              ; the attribute bits are not the name
+    EX DE,HL
+    CP (HL)
+    EX DE,HL
+    JR NZ,.other
+    INC HL
+    INC DE
+    DJNZ .name
+    POP AF
+    JR .user
+.other:
+    POP AF
+.next:
+    LD DE,MapFcb
+    LD C,18
+    JR .look
+.user:
+    LD (MapUser),A
+    CALL .disk
+    JR .found
+.none:
+    CALL .disk
     JR .leave
+.disk:
+    LD A,(LibDisk)
+    LD E,A
+    LD C,14
+    JP BDOS
 .found:
     XOR A                 ; the folders' names: FOLDERS.CFG in the top folder
     CALL SetUser
@@ -321,12 +382,23 @@ MapFind:
     LD C,15
     CALL BDOS
     INC A
-    JR Z,.cacheFail
+    JP Z,.cacheFail
     LD HL,HeapStart
     LD (MapCachePtr),HL
     LD HL,0
     LD (MapCacheLen),HL
+    LD A,(HasPagedRam)
+    LD (MapPaged),A
 .cacheRead:
+    LD A,(MapPaged)
+    OR A
+    JR Z,.heapRoom
+    LD HL,(MapCacheLen)   ; in the store: up to its four pages
+    LD DE,128
+    ADD HL,DE
+    JP C,.cacheFull
+    JR .room
+.heapRoom:
     LD HL,(MapCachePtr)
     LD BC,(MapCacheLen)
     ADD HL,BC
@@ -336,6 +408,7 @@ MapFind:
     OR A
     SBC HL,DE
     JR NC,.cacheFull
+.room:
     LD DE,MapBuf
     LD C,26
     CALL BDOS
@@ -344,6 +417,19 @@ MapFind:
     CALL BDOS
     OR A
     JR NZ,.cacheEnd
+    LD A,(MapPaged)
+    OR A
+    JR Z,.heapCopy
+    CALL MapCacheOpen     ; a record never crosses a page: 128 divides 16 KiB
+    LD HL,(MapCacheLen)
+    CALL MapCacheAt
+    EX DE,HL
+    LD HL,MapBuf
+    LD BC,128
+    LDIR
+    CALL PageLeave
+    JR .copied
+.heapCopy:
     LD HL,MapBuf
     LD DE,(MapCachePtr)
     LD BC,(MapCacheLen)
@@ -352,6 +438,7 @@ MapFind:
     EX DE,HL
     LD BC,128
     LDIR
+.copied:
     LD HL,(MapCacheLen)
     LD BC,128
     ADD HL,BC
@@ -479,8 +566,19 @@ MapFind:
     LD (DE),A
     RET
 
-; MapLine: the map's next line in MapText; carry at its end.
+; MapLine: the map's next line in MapText; carry at its end. A copy in the
+; store is read through the window, open for the line (interrupts off).
 MapLine:
+    LD A,(MapPaged)
+    OR A
+    JR Z,MapLineRead
+    CALL MapCacheOpen
+    CALL MapLineRead
+    PUSH AF
+    CALL PageLeave
+    POP AF
+    RET
+MapLineRead:
     LD HL,MapText
     LD B,0
 .next:
@@ -518,18 +616,54 @@ MapChar:
     OR A
     SBC HL,DE
     JR NC,.eof
+    LD A,(MapPaged)
+    OR A
+    JR Z,.heap
+    LD HL,(MapCachePos)
+    CALL MapCacheAt
+    LD A,(HL)
+    JR .got
+.heap:
     LD HL,(MapCachePtr)
     LD DE,(MapCachePos)
     ADD HL,DE
     LD A,(HL)
+.got:
     CP 0x1A
     JR Z,.eof
+    LD DE,(MapCachePos)
     INC DE
     LD (MapCachePos),DE
     OR A
     RET
 .eof:
     SCF
+    RET
+
+; MapCacheOpen: the window open on the map's store (PageEnter keeps the
+; latch, PageLeave puts it back). MapCacheAt: HL = a place in the map's copy
+; -> HL = its address in the window, its page selected. Clobber A and BC.
+MapCacheOpen:
+    CALL PageEnter
+    LD BC,0x7DFD
+    LD A,HcasmMapPage/256
+    OUT (C),A
+    LD B,0x7C
+    LD A,1
+    OUT (C),A
+    RET
+MapCacheAt:
+    LD A,H
+    RLCA
+    RLCA
+    AND 3
+    ADD A,HcasmMapPage&0xFF
+    LD BC,0x7EFD
+    OUT (C),A
+    LD A,H
+    AND 0x3F
+    OR 0x80
+    LD H,A
     RET
 
 ; DefineTargets: at the start of a pass, the names a program tests to know
@@ -574,11 +708,13 @@ TargetId:   DB 2
 TargetName: DW NameV2
 TargetDefine: DW DefineV2
 MapUser:    DB 0
+LibDisk:    DB 0          ; the current drive, put back after the map's search
 MapPrevUser: DB 0
 MapMode:    DB 0
 MapPos:     DB 128
 MsgMapBig:  DB "The library's NAMES.TXT does not fit in memory.",0
 MapCached:  DB 0
+MapPaged:   DB 0          ; 1: the map's copy is in the store (HcasmMapPage), not the heap
 MapCachePtr: DW 0
 MapCacheLen: DW 0
 MapCachePos: DW 0

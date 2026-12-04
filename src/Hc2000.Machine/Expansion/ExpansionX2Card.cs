@@ -20,11 +20,15 @@ internal sealed class ExpansionX2Card
     // The frame-shown source: the composition raises it when a Presented frame reaches the screen (the video
     // boundary after the Present), which is when the card takes commands again (hc2000-3d-engine).
     internal Action? OnFrameShown { get => Engine.FrameShown; set => Engine.FrameShown = value; }
+    // The card-free source: raised whenever the card's busy state ends (after a non-Present command completes,
+    // or at the video boundary after a Present; hc2000-interrupt-driven-waits).
+    internal Action? OnCardFree { get => Engine.CardFree; set => Engine.CardFree = value; }
     internal bool IsQuiescent => Port.IsQuiescent && Upload.IsQuiescent;
     private readonly int deviceId;
     private readonly ushort cardId;
     private readonly ushort? backFirst, frontFirst;
     internal int DeviceId => deviceId;
+    internal ushort CardId => cardId;
 
     internal ExpansionX2Card(DeviceScheduler scheduler, int deviceId, ushort cardId, Memory<byte> back, Memory<byte> front,
         ExpansionServiceDispatcher services,
@@ -78,7 +82,7 @@ internal sealed class ExpansionX2Card
                     BinaryPrimitives.ReadUInt32LittleEndian(state.Port.QueryReceipt.AsSpan(12)) != state.Port.ChainTag)
                     throw new ArgumentException("X2 query receipt content invalid.");
             }
-            else if (state.Port.QueryReceipt[0] is not (0xB2 or 0xB3))
+            else if (state.Port.QueryReceipt[0] is not (0xB2 or 0xB3 or 0xB4 or 0xB5 or 0xB6))
                 throw new ArgumentException("X2 query receipt content invalid.");
         }
         var receipts = x0.Services.Cards.Where(receipt => receipt.CardId == cardId).ToArray();

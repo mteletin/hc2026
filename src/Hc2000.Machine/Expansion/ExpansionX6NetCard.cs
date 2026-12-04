@@ -42,9 +42,9 @@ public sealed class ExpansionX6NetCard : IOriginPortDevice
             throw new InvalidOperationException("X6 service registration failed.");
     }
 
-    /// <summary>The host side: takes one request frame (already length-checked) and returns its reply frame.
-    /// Called on the emulation thread; it must not block.</summary>
-    public Func<byte[], byte[]>? Host { get; set; }
+    /// <summary>Takes a length-checked request and the submitting port event's master tick, and returns
+    /// its reply. Called on the emulation thread; it must not block.</summary>
+    public Func<byte[], long, byte[]>? Host { get; set; }
 
     /// <summary>Whether a session has news for the guest (the event port's bit 7); called on the emulation thread.</summary>
     public Func<bool>? EventPending { get; set; }
@@ -153,7 +153,7 @@ public sealed class ExpansionX6NetCard : IOriginPortDevice
         submitting = false;
         if (!authorised) return X0ServiceOutcome.Completed(Reply(request.Length > 1 ? request[1] : (byte)0, X6NetResult.Invalid, []));
         if (Host is not { } host) return X0ServiceOutcome.Completed(Reply(request[1], X6NetResult.NoHost, []));
-        var response = host(request);
+        var response = host(request, tick);
         if (response is not { Length: >= 4 and <= MaximumFrame } || response[0] != 1 || response.Length != 4 + response[3])
             response = Reply(request[1], X6NetResult.Invalid, []);
         return X0ServiceOutcome.Completed(response);
@@ -201,5 +201,7 @@ public enum X6NetResult : byte
     /// <summary>No free session slot.</summary>
     NoSlot = 6,
     /// <summary>The op is not known to this card version.</summary>
-    Unsupported = 7
+    Unsupported = 7,
+    /// <summary>The machine agent has no model set (hc2000-machine-agent: the App's settings name none).</summary>
+    NoModel = 8
 }

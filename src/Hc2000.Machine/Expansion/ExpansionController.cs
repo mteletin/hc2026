@@ -22,6 +22,7 @@ public sealed partial class ExpansionController : IOriginPortDevice, IPortOrigin
     /// <summary>The mouse on the row (hc2000-mouse), composed with the row interrupt; its ports are plain main-only
     /// rows the composition adds, and its state rides in the root's snapshot.</summary>
     public ExpansionMouse? Mouse { get; set; }
+    public ExpansionGameLink? GameLink { get; set; }
 
     /// <summary>Called with the unit's id before an operation that reads or changes a unit's execution (the frontier
     /// driver rolls back a burst that ran past the request's time).</summary>
@@ -131,6 +132,10 @@ public sealed partial class ExpansionController : IOriginPortDevice, IPortOrigin
             card is { } owned && owned.Authority == ExpansionPortAuthority.Exclusive &&
             deviceOwners[owned.Card.Descriptor.Id] == origin.UnitId;
     }
+    /// <summary>True when a control write to 0x79FD touches only Main's private staging/response buffers (Begin, Abort,
+    /// Rewind, Clear) and never touches any unit, card, or row interrupt.</summary>
+    internal static bool IsLocalControlVerb(byte verb) => verb is 1 or 3 or 4 or 5;
+
     /// <summary>The unit select and the request bytes are steady (<see cref="ISteadyWriteDevice"/>): they go to the root's
     /// own latches and staging, which only the main reads, and use no time; the request counts at its submit (a control
     /// write, not steady). A unit's own ports never reach the main's quanta.</summary>
@@ -159,7 +164,7 @@ public sealed partial class ExpansionController : IOriginPortDevice, IPortOrigin
             // The row's status/ack register (7F9D, main-only, design contract 2/3): one byte per read -
             // bits 0-4 the source id, 5-7 the class; zero when the queue is drained. The read acks the
             // source, so the main learns each finish once and only by asking.
-            0x7f9d => RowInterrupt is { } row ? (byte)row.Next() : (byte)0,
+            0x7f9d => RowInterrupt is { } row ? (byte)row.Read() : (byte)0,
             _ => 0xff
         };
     }
@@ -203,11 +208,21 @@ public sealed partial class ExpansionController : IOriginPortDevice, IPortOrigin
             case 6:
                 if (RowInterrupt is null) { lastResult = ExpansionResult.Unsupported; break; }
                 RowInterrupt.Enabled = true;
+                lastResult = ExpansionResult.Accepted;
                 break;
             case 7:
                 if (RowInterrupt is null) { lastResult = ExpansionResult.Unsupported; break; }
                 RowInterrupt.Enabled = false;
+                lastResult = ExpansionResult.Accepted;
                 break;
+            // The process queue (hc2000-side-processes): 8 has 7F9D read it, 9 the row's own queue again; 10 and 11 its
+            // enable bit. None of them touches a request being collected or a response.
+            case 8 or 9 or 10 or 11:
+                if (RowInterrupt is null) { lastResult = ExpansionResult.Unsupported; break; }
+                if (verb < 10) RowInterrupt.ProcessSelected = verb == 8; else RowInterrupt.ProcessEnabled = verb == 10;
+                break;
+            // 12: the main moved an output page's tail; units waiting for room are delivered when they fit now.
+            case 12: RetryOutputs(tick); break;
             default: lastResult = ExpansionResult.InvalidFrame; break;
         }
     }
@@ -243,6 +258,7 @@ public sealed partial class ExpansionController : IOriginPortDevice, IPortOrigin
         if (op == 24) { ReplaceImageSet(data, tick); return; }
         if (op == 15) { Handoff(data); return; }
         if (unit is null) throw new InvalidOperationException("Missing admitted compute.");
+        if (op is 25 or 26) { ProcessOp(op, unit, data, tick); return; }
         if (tick < (op is 11 or 13 ? unit.OrderedLastMasterTick : unit.LastMasterTick)) { Emit(ExpansionResult.InvalidState); return; }
         if (op is 2 or 3 or 4 or 10 && unit.ExecutionEpoch == ulong.MaxValue)
         { Emit(ExpansionResult.ResourceLimit); return; }
@@ -309,7 +325,7 @@ public sealed partial class ExpansionController : IOriginPortDevice, IPortOrigin
                 unit.Reset(tick, replacement); break;
             case 11:
                 var sent = unit.Mailbox.SendInbox(data);
-                if (sent == ExpansionResult.Accepted) unit.Wake(tick);
+                if (sent == ExpansionResult.Accepted) { unit.Wake(tick); ProcessWoke(unit); }
                 Emit(sent); return;
             case 12:
                 var read = unit.Mailbox.ReadOutbox(out var frame);
@@ -465,37 +481,42 @@ public sealed partial class ExpansionController : IOriginPortDevice, IPortOrigin
     /// execution epoch the request names (StaleEpoch), have reached the request's time (InvalidState) and have an
     /// empty inbox (Busy), and the frame, with each ordinal, must be a valid mail frame (InvalidFrame), before any is
     /// delivered; then each is delivered and woken, lowest unit first, as a MAIL SEND to it would be.</summary>
+    private readonly ExpansionComputeUnit[] selectedScratch = new ExpansionComputeUnit[16];
+    private readonly byte[][] mailScratch = Enumerable.Range(0, 16).Select(_ => new byte[ExpansionMailbox.FrameBytes]).ToArray();
+    private byte[]? gatherScratch;
+
     private void MailSet(ReadOnlySpan<byte> data, long tick)
     {
         var mask = BinaryPrimitives.ReadUInt16LittleEndian(data);
         var at = data[2];
         var frame = data.Slice(4, ExpansionMailbox.FrameBytes);
         if (at != 0 && at >= 9 + frame[0]) { Emit(ExpansionResult.InvalidFrame); return; }
-        var selected = new List<ExpansionComputeUnit>();
+        var selectedCount = 0;
         for (var bit = 0; bit < 16; bit++)
             if ((mask & (1 << bit)) != 0)
             {
                 if (bit >= units.Length || bit + 1 > ExpansionArena.ComputeCount) { Emit(ExpansionResult.NotFound); return; }
-                selected.Add(units[bit]);
+                selectedScratch[selectedCount++] = units[bit];
             }
-        var copies = new byte[selected.Count][];
-        for (var i = 0; i < selected.Count; i++)
+        for (var i = 0; i < selectedCount; i++)
         {
-            var unit = selected[i];
+            var unit = selectedScratch[i];
             UnitTouched?.Invoke(unit.Id);
             var epoch = BinaryPrimitives.ReadUInt64LittleEndian(data.Slice(4 + ExpansionMailbox.FrameBytes + 8 * i, 8));
             if (epoch != unit.ExecutionEpoch) { Emit(ExpansionResult.StaleEpoch); return; }
             if (tick < unit.OrderedLastMasterTick) { Emit(ExpansionResult.InvalidState); return; }
             if (unit.Mailbox.HasInbox) { Emit(ExpansionResult.Busy); return; }
-            copies[i] = frame.ToArray();
-            if (at != 0) copies[i][at] = (byte)i;
-            if (!ExpansionMailbox.IsValidFrame(copies[i])) { Emit(ExpansionResult.InvalidFrame); return; }
+            var copy = mailScratch[i];
+            frame.CopyTo(copy);
+            if (at != 0) copy[at] = (byte)i;
+            if (!ExpansionMailbox.IsValidFrame(copy)) { Emit(ExpansionResult.InvalidFrame); return; }
         }
-        for (var i = 0; i < selected.Count; i++)
+        for (var i = 0; i < selectedCount; i++)
         {
-            if (selected[i].Mailbox.SendInbox(copies[i]) != ExpansionResult.Accepted)
+            if (selectedScratch[i].Mailbox.SendInbox(mailScratch[i]) != ExpansionResult.Accepted)
                 throw new InvalidOperationException("A checked mail was refused.");
-            selected[i].Wake(tick);
+            selectedScratch[i].Wake(tick);
+            ProcessWoke(selectedScratch[i]);
         }
         Emit(ExpansionResult.Accepted);
     }
@@ -535,21 +556,26 @@ public sealed partial class ExpansionController : IOriginPortDevice, IPortOrigin
         int size = BinaryPrimitives.ReadUInt16LittleEndian(data[4..]), elements = BinaryPrimitives.ReadUInt16LittleEndian(data[6..]);
         var at = BinaryPrimitives.ReadUInt16LittleEndian(data[8..]) * ExpansionArena.PageBytes + BinaryPrimitives.ReadUInt16LittleEndian(data[10..]);
         var computeUnits = Math.Min(units.Length, ExpansionArena.ComputeCount);
-        var selected = new List<ExpansionComputeUnit>();
+        var selectedCount = 0;
         for (var id = 1; id <= 16; id++)
         {
             if ((mask & 1 << (id - 1)) == 0) continue;
             if (id > computeUnits) { Emit(ExpansionResult.NotFound); return; }
-            selected.Add(units[id - 1]);
+            selectedScratch[selectedCount++] = units[id - 1];
         }
         for (var id = 1; id <= computeUnits; id++)
         {
             var unit = units[id - 1];
             if (unit.Runnable || tick < unit.LastMasterTick) { Emit(ExpansionResult.Busy); return; }
         }
-        for (var i = 0; i < selected.Count; i++)
-            for (var element = i; element < elements; element += selected.Count)
-                arena.WriteStore(at + element * size, selected[i].Copy((ushort)(address + element * size), size));
+        if (gatherScratch is null || gatherScratch.Length < size) gatherScratch = new byte[size];
+        var elemBuf = gatherScratch.AsSpan(0, size);
+        for (var i = 0; i < selectedCount; i++)
+            for (var element = i; element < elements; element += selectedCount)
+            {
+                selectedScratch[i].CopyInto((ushort)(address + element * size), elemBuf);
+                arena.WriteStore(at + element * size, elemBuf);
+            }
         Emit(ExpansionResult.Accepted);
     }
 
@@ -617,7 +643,8 @@ public sealed partial class ExpansionController : IOriginPortDevice, IPortOrigin
                     gOffset < ExpansionArena.PageBytes &&
                     (long)gPage * ExpansionArena.PageBytes + gOffset + gBytes <= (long)ExpansionArena.StorePages * ExpansionArena.PageBytes;
             }
-            case 1: case 2: case 6: case 7: case 8: case 9: case 12: case 16: return data.IsEmpty;
+            case 1: case 2: case 6: case 7: case 8: case 9: case 12: case 16: case 26: return data.IsEmpty;
+            case 25: return data.Length == 2;
             case 3: return data.Length == 1;
             case 4: case 5:
                 if (data.Length < 8 || BinaryPrimitives.ReadUInt16LittleEndian(data[2..]) != 0) return false;
@@ -693,7 +720,7 @@ public sealed partial class ExpansionController : IOriginPortDevice, IPortOrigin
     private ulong U64(int offset) => BinaryPrimitives.ReadUInt64LittleEndian(staging.AsSpan(offset));
     private void VerifyOwner()
     {
-        if (Environment.CurrentManagedThreadId != owner)
+        if (Environment.CurrentManagedThreadId != owner && !OwnerDelegation.IsDelegatedFor(owner))
             throw new InvalidOperationException("Expansion control belongs to the emulation owner.");
     }
 }

@@ -36,6 +36,7 @@ internal sealed class ExpansionX2Port : IPortDevice, ISteadyReadDevice, ISteadyW
     private X2PortResult bulkResult = X2PortResult.Accepted;
     private byte[]? queryReceipt;
     private int queryCursor;
+    private int blitX, blitY, blitW, blitH, blitCurX, blitCurY;
 
     internal ExpansionX2Port(ExpansionX2Engine engine, ExpansionServiceDispatcher services, ushort cardId,
         ExpansionX2Upload? upload = null, ExpansionDma? dma = null)
@@ -122,6 +123,11 @@ internal sealed class ExpansionX2Port : IPortDevice, ISteadyReadDevice, ISteadyW
             if (value == 0xb5)
             {
                 LatchPointerReceipt();
+                return;
+            }
+            if (value == 0xb6)
+            {
+                LatchPolishReceipt();
                 return;
             }
             result = X2PortResult.Unsupported;
@@ -274,6 +280,29 @@ internal sealed class ExpansionX2Port : IPortDevice, ISteadyReadDevice, ISteadyW
         queryCursor = 0;
     }
 
+    /// <summary>The polished ULA receipt (hc2000-display-polish), at selector 0xB6: 0xB6, 1, filter (0 Nearest, 1 xBR4x),
+    /// calibrated (0/1), crtLook (0/1), phosphorFade (0 Off, 1 Low, 2 Heavy), ULA DMA copy count (u32 LE), captured
+    /// border colour (0-7), captured flash inverted (0/1), polished width (1280) and height (960) as u16 LE.</summary>
+    private void LatchPolishReceipt()
+    {
+        var buf = new byte[20];
+        var polish = engine.Polish;
+        var s = polish.Settings;
+        buf[0] = 0xb6;
+        buf[1] = 1;
+        buf[2] = (byte)s.Filter;
+        buf[3] = (byte)(s.CalibratedColours ? 1 : 0);
+        buf[4] = (byte)(s.CrtLook ? 1 : 0);
+        buf[5] = (byte)s.PhosphorFade;
+        BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(6), polish.DmaCopyCount);
+        buf[10] = polish.CapturedBorder;
+        buf[11] = (byte)(polish.CapturedFlash ? 1 : 0);
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(12), ExpansionX2Polish.OutputWidth);
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(14), ExpansionX2Polish.OutputHeight);
+        queryReceipt = buf;
+        queryCursor = 0;
+    }
+
     internal void Reset()
     {
         collecting = false;
@@ -284,6 +313,7 @@ internal sealed class ExpansionX2Port : IPortDevice, ISteadyReadDevice, ISteadyW
         bulkResult = X2PortResult.Accepted;
         queryReceipt = null;
         queryCursor = 0;
+        blitX = blitY = blitW = blitH = blitCurX = blitCurY = 0;
     }
 
     internal X2PortState CaptureState() => new(
@@ -305,7 +335,7 @@ internal sealed class ExpansionX2Port : IPortDevice, ISteadyReadDevice, ISteadyW
             state.Overflow && state.Staging.Length != MaximumFrame ||
             state.Collecting && engineState == X2CommandState.Pending ||
             !Enum.IsDefined(state.BulkResult) ||
-            state.QueryReceipt is not null && (state.QueryReceipt.Length != 20 || state.QueryCursor < 0 || state.QueryCursor > 20 || !(state.QueryReceipt[0] is 0xb1 or 0xb2 or 0xb3 or 0xb5 && state.QueryReceipt[1] == 1 || state.QueryReceipt[0] == 0xb4 && state.QueryReceipt[1] == 2)) ||
+            state.QueryReceipt is not null && (state.QueryReceipt.Length != 20 || state.QueryCursor < 0 || state.QueryCursor > 20 || !(state.QueryReceipt[0] is 0xb1 or 0xb2 or 0xb3 or 0xb5 or 0xb6 && state.QueryReceipt[1] == 1 || state.QueryReceipt[0] == 0xb4 && state.QueryReceipt[1] == 2)) ||
             state.QueryReceipt is null && state.QueryCursor != 0)
             throw new ArgumentException("Invalid X2 staging state.");
     }
@@ -368,9 +398,20 @@ internal sealed class ExpansionX2Port : IPortDevice, ISteadyReadDevice, ISteadyW
         {
             if (payload.Length != 1) return X0ServiceOutcome.Completed([(byte)X2PortResult.Invalid]);
             var mode = payload[0];
-            if (mode is not (0 or 1 or 2 or ExpansionX2Engine.UlaMode)) return X0ServiceOutcome.Completed([(byte)X2PortResult.Invalid]);
+            if (mode is not (0 or 1 or 2 or ExpansionX2Engine.UlaMode or ExpansionX2Engine.PolishedUlaMode))
+                return X0ServiceOutcome.Completed([(byte)X2PortResult.Invalid]);
             if (!engine.IsQuiescent) return X0ServiceOutcome.Completed([(byte)X2PortResult.Busy]);
             engine.SetMode(mode);
+            return X0ServiceOutcome.Completed([(byte)X2PortResult.Accepted]);
+        }
+
+        // Opcode 17 SetPolish (hc2000-display-polish): [filter (0 Nearest, 1 xBR4x), calibrated (0/1), crtLook (0/1),
+        // phosphorFade (0 Off, 1 Low, 2 Heavy)]. Leaves the current display mode unchanged.
+        if (opcode == 17)
+        {
+            if (payload.Length != 4 || payload[0] > 1 || payload[1] > 1 || payload[2] > 1 || payload[3] > 2)
+                return X0ServiceOutcome.Completed([(byte)X2PortResult.Invalid]);
+            engine.Polish.Configure(new((X2PolishFilter)payload[0], payload[1] != 0, payload[2] != 0, (X2PhosphorFade)payload[3]));
             return X0ServiceOutcome.Completed([(byte)X2PortResult.Accepted]);
         }
 
@@ -400,6 +441,56 @@ internal sealed class ExpansionX2Port : IPortDevice, ISteadyReadDevice, ISteadyW
             engine.ShowSurface();
             engine.Console.Attribute = payload[0];
             return X0ServiceOutcome.Completed([(byte)X2PortResult.Accepted]);
+        }
+
+        // Inline image blitting on the live console surface (hc2000-web-browser):
+        // 35 ImageRect(x:u16, y:u16, w:u16, h:u16); 36 ImagePixels(1..24 palette bytes);
+        // 37 ImagePalette (0 bytes = load 240-colour web cube at 16..255; 4 bytes = set one entry immediately).
+        if (opcode == 35)
+        {
+            if (payload.Length != 8) return X0ServiceOutcome.Completed([(byte)X2PortResult.Invalid]);
+            var x = U16(payload, 0);
+            var y = U16(payload, 2);
+            var w = U16(payload, 4);
+            var h = U16(payload, 6);
+            if (w == 0 || h == 0 || x + w > engine.Width || y + h > engine.Height)
+                return X0ServiceOutcome.Completed([(byte)X2PortResult.Invalid]);
+            engine.ShowSurface();
+            blitX = x; blitY = y; blitW = w; blitH = h; blitCurX = 0; blitCurY = 0;
+            return X0ServiceOutcome.Completed([(byte)X2PortResult.Accepted]);
+        }
+
+        if (opcode == 36)
+        {
+            if (payload.Length == 0 || blitW <= 0 || blitH <= 0)
+                return X0ServiceOutcome.Completed([(byte)X2PortResult.Invalid]);
+            engine.ShowSurface();
+            for (var i = 0; i < payload.Length && blitCurY < blitH; i++)
+            {
+                engine.BlitPixelImmediate(blitX + blitCurX, blitY + blitCurY, payload[i]);
+                blitCurX++;
+                if (blitCurX >= blitW)
+                {
+                    blitCurX = 0;
+                    blitCurY++;
+                }
+            }
+            return X0ServiceOutcome.Completed([(byte)X2PortResult.Accepted]);
+        }
+
+        if (opcode == 37)
+        {
+            if (payload.Length == 0)
+            {
+                engine.LoadWebPaletteImmediate();
+                return X0ServiceOutcome.Completed([(byte)X2PortResult.Accepted]);
+            }
+            if (payload.Length == 4)
+            {
+                return X0ServiceOutcome.Completed([(byte)(engine.SetPaletteImmediate(payload[0], payload[1], payload[2], payload[3])
+                    ? X2PortResult.Accepted : X2PortResult.Invalid)]);
+            }
+            return X0ServiceOutcome.Completed([(byte)X2PortResult.Invalid]);
         }
 
         // The pointer (hc2000-mouse-cursor-driver): laid over whatever the card shows, so these leave the card's output as

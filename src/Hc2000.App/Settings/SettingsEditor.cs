@@ -19,6 +19,8 @@ public sealed class SettingsEditor
     public string TapeHome { get; set; }
     public string SnapshotHome { get; set; }
     public string SoundDump { get; set; }
+    public bool TurboCore { get; set; }
+    public bool ParallelSlices { get; set; }
     private readonly Configuration.WorkspaceSettings? workspace;
 
     public SettingsEditor(AppSettings settings)
@@ -36,6 +38,8 @@ public sealed class SettingsEditor
         TapeHome = settings.TapeHome ?? "";
         SnapshotHome = settings.SnapshotHome ?? "";
         SoundDump = settings.SoundDump ?? "";
+        TurboCore = settings.TurboCore;
+        ParallelSlices = settings.ParallelSlices;
         KeyMapJson = JsonSerializer.Serialize(settings.KeyMap, AppSettings.JsonOptions);
     }
 
@@ -59,6 +63,8 @@ public sealed class SettingsEditor
             TapeHome = Home(TapeHome),
             SnapshotHome = Home(SnapshotHome),
             SoundDump = Home(SoundDump),
+            TurboCore = TurboCore,
+            ParallelSlices = ParallelSlices,
             KeyMap = JsonSerializer.Deserialize<Dictionary<string, string>>(KeyMapJson)
                 ?? throw new ArgumentException("Key mapping must be a JSON object.")
         };

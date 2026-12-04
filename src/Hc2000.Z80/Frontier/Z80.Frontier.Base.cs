@@ -193,7 +193,7 @@ public sealed partial class Z80
                 if (Condition(FY)) FPop(FrontierStage.BaseReturn);
                 else RetireFrontier();
                 break;
-            case FrontierStage.BaseReturn: R.PC = R.WZ = FWord; RetireFrontier(); break;
+            case FrontierStage.BaseReturn: R.PC = R.WZ = FWord; RetireFrontier(Frontier.FrontierReturnKind.BaseRet); break;
             case FrontierStage.BasePop:
                 if (FP == 3) R.AF = FWord;
                 else SetPair(FP, frontierFamily, FWord);
@@ -243,7 +243,11 @@ public sealed partial class Z80
                 else RetireFrontier();
                 break;
             case FrontierStage.BaseCallPush: FPush(R.PC, FrontierStage.BaseCallDone); break;
-            case FrontierStage.BaseCallDone: R.PC = R.WZ = FAddress; RetireFrontier(); break;
+            case FrontierStage.BaseCallDone:
+                R.PC = R.WZ = FAddress;
+                frontierCallTarget = FAddress;
+                RetireFrontier();
+                break;
             case FrontierStage.BasePush: FPush(FP == 3 ? R.AF : Pair(FP, frontierFamily), FrontierStage.Retire); break;
             case FrontierStage.BaseRestart: FPush(R.PC, FrontierStage.BaseRestartDone); break;
             case FrontierStage.BaseRestartDone: R.PC = R.WZ = (ushort)(FY * 8); RetireFrontier(); break;

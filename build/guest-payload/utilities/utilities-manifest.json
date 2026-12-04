@@ -1,6 +1,6 @@
 {
   "provenance": "hc2000-cpm-utilities-provenance-v1",
-  "sourceCommit": "6c734fff79145a265e4bb2298b89ee92c14f9189",
+  "sourceCommit": "2780b2e23af54b58b053e00cef889720e279694e",
   "bootProfile": "hc2000-v2-paged-m-v1",
   "floppyDpb": {
     "Name": "cpm-hc80",
@@ -82,8 +82,8 @@
   "inputs": [
     {
       "path": "bios/src/hc2000/upgrade/arch.asm",
-      "size": 24227,
-      "sha256": "00c8a60696c700f8efc2b5e4358ad0981d9724d17eb3d919e11741ba8fd1929a"
+      "size": 29899,
+      "sha256": "86fa4f690f2584ac096a3dac7a71bcfba9f6efab9e9584b783dd78b9252987ec"
     },
     {
       "path": "bios/src/hc2000/upgrade/hdd.init.asm",
@@ -187,8 +187,8 @@
     },
     {
       "path": "src-library/extended/bios-upgrade/x2/x2.init.asm",
-      "size": 6576,
-      "sha256": "70b87aa4730e71a404576f5eab8bd8ee72b3257e5516d25d70ea4835d236b96b"
+      "size": 6828,
+      "sha256": "a2f2fc5eea8bfc991a40525fe7e7adb03f6528c431f49903a610220eea2c8357"
     },
     {
       "path": "src-library/extended/bios-upgrade/x2/x2.layout.inc",
@@ -197,23 +197,23 @@
     },
     {
       "path": "src-library/extended/bios-upgrade/x2/x2.resident.asm",
-      "size": 7188,
-      "sha256": "3f9ce0678ef3a776dc8625a5e2d21bf801c6ab1b6c6ccac61ab03bf45348a6f0"
+      "size": 8419,
+      "sha256": "f6c9433d7131d0bd913d8538365cfa8782ecbcf2ca39a2855cc10548521306eb"
     },
     {
       "path": "src-library/extended/bios-upgrade/x6/curl.args.inc",
-      "size": 5835,
-      "sha256": "f85b43ad4b7d70d3d010f9587fa767facc372e2900062ad1be00f8779451c465"
+      "size": 5959,
+      "sha256": "209be0aff8d4691f9d6dc15c24c6d88478b7d33211844f53c5f1db33f509e27b"
     },
     {
       "path": "src-library/extended/bios-upgrade/x6/curl.asm",
-      "size": 8900,
-      "sha256": "7495060c3737b8ad89dfbbe33e024ff61cb19a75614085158dd2db2228f84614"
+      "size": 9274,
+      "sha256": "47fc921eeeda651ff05ba5e4d6a05e99daecd4d878b9d6c028a136d9a2144ccf"
     },
     {
       "path": "src-library/extended/bios-upgrade/x6/curl.disk.inc",
-      "size": 11567,
-      "sha256": "d99190517dee8aaf47f70737449f45a60d56f7cae3ab86d5d469f144ef125f56"
+      "size": 11756,
+      "sha256": "808513a68611784f0444803f0dec55b8e62847403f25e09e56081a4513554a5b"
     },
     {
       "path": "src-library/extended/bios-upgrade/x6/curl.http.inc",
@@ -222,8 +222,8 @@
     },
     {
       "path": "src-library/extended/bios-upgrade/x6/curl.net.inc",
-      "size": 7032,
-      "sha256": "dac4e37bf6760a44ae0f30c0ad1428a80c76cc5f55044bf9b1ff021a58d98b1d"
+      "size": 7083,
+      "sha256": "df8d9958b7a41df2200ddc6bf7861dd0b6f5658b1f11d3433ffc1e5cc07ae00e"
     },
     {
       "path": "src-library/extended/bios-upgrade/x6/curl.redirect.inc",
@@ -237,13 +237,13 @@
     },
     {
       "path": "src-library/extended/bios-upgrade/x6/netecho.asm",
-      "size": 13961,
-      "sha256": "c1e4389fb418363f059458b27c0c374d57e6ec0e16c91ad6751b71fef858198f"
+      "size": 13853,
+      "sha256": "f9278c3f0ea05bf421fd11d0c638f7b1a446bbeb4c97621789fabca0e6f3f743"
     },
     {
       "path": "src-library/extended/bios-upgrade/x6/ssh.asm",
-      "size": 150109,
-      "sha256": "7422c14045661a0b6531356cf70364c2ea279d1219319c6d006045aa399eda10"
+      "size": 157436,
+      "sha256": "063237bd9798519fa02df6707b42f620423f0184386ffdcd584cb550fbac38d1"
     },
     {
       "path": "src-library/extended/bios-upgrade/x6/ssh.hlp",
@@ -252,8 +252,8 @@
     },
     {
       "path": "src-library/extended/bios-upgrade/x6/x6.client.inc",
-      "size": 15751,
-      "sha256": "12413aa5da5bbb81b091ced2c195d4366a4049c0b9c48a40b9b7243496446eca"
+      "size": 16885,
+      "sha256": "a39af1800d3b51c39a93cb8333d878c18044eb096eb0ec167cb74d15bae3c944"
     },
     {
       "path": "src-library/extended/bios-upgrade/x6/x6.driver.asm",
@@ -262,8 +262,8 @@
     },
     {
       "path": "src-library/extended/bios-upgrade/x6/x6.init.asm",
-      "size": 14274,
-      "sha256": "f894feff7c74478900ac09473eaf3955091fbabd74507d724934b071c8e5ed25"
+      "size": 14337,
+      "sha256": "65c0a1a4cbb35306d8587e653672a06b0126dc4b32930953cf6dd8bafdfb69d7"
     },
     {
       "path": "src-library/extended/bios-upgrade/x6/x6.start.inc",
@@ -332,8 +332,8 @@
     },
     {
       "path": "src-library/extended/tools/sysinfo/sysinfo.asm",
-      "size": 22632,
-      "sha256": "6efe32f9caf566e788a206f7f05e1cba3115f6a269c4059263b466e636b4c278"
+      "size": 28023,
+      "sha256": "e1a37cb3b58d4e2a0cbfb7c9e256db7188bff2055491a2026ace46330f1e886b"
     },
     {
       "path": "src-library/extended/tools/time/time.asm",
@@ -341,9 +341,14 @@
       "sha256": "20a1084827aa8aebcd781645081097d7b61ffdcfdab5eec6c14ae04f3f4e9cac"
     },
     {
+      "path": "src-library/extended/tools/update/update.asm",
+      "size": 15273,
+      "sha256": "9f8a18d8493ebd236c72b432811400b8bb68dd05e1e97960869a800cf51a63bf"
+    },
+    {
       "path": "src-library/extended/tools/xjob/xjob.asm",
-      "size": 11873,
-      "sha256": "197cd9ab01fe6971db709f0b663204972a63e3aa920ca1bce3e3a166b112df3b"
+      "size": 14204,
+      "sha256": "2f3240244a81028851ff0bf351b87b36437b2f0bd8685483a3ddbbd06518eb5f"
     },
     {
       "path": "src-library/shared/bdos/1/bdos.inc",
@@ -362,13 +367,13 @@
     },
     {
       "path": "src-library/shared/machineid/1/machineid.inc",
-      "size": 4102,
-      "sha256": "3c5eda2103122d736dbed8454def95b5f88d8cc9168d506696cf34c3b34e8139"
+      "size": 4352,
+      "sha256": "f54b384dfc780e78feae9db9c3c4b09cbb1ed55907568ff3a8e1ec4371901eaa"
     },
     {
       "path": "src-library/shared/targets/hc2000-v2/targets.inc",
-      "size": 3175,
-      "sha256": "6fe9d53b06bf16cdac3fa82efaabb96a814f7ad3eea8c89bfe6c0619d1cc3739"
+      "size": 3289,
+      "sha256": "2fdc9ac7b4e8a2b90c22dc4ac1ebef980edc0ef96d507c0057efe5af7760d76b"
     },
     {
       "path": "src-library/shared/time/1/time.inc",
@@ -393,10 +398,10 @@
     {
       "name": "CURL.COM",
       "source": "src-library/extended/bios-upgrade/x6/curl.asm",
-      "size": 9550,
-      "sha256": "4a4c330ee0f3320ecacc84f85492d76b88fb84f0191430f0716a74bd28d74531",
-      "recordSize": 9600,
-      "recordSha256": "0052e2492e380fa9fd1dd6ee84a2a8fe00f2a628648a29ec33359bd883ca0fe9"
+      "size": 10023,
+      "sha256": "b985e8553715be8088e38c9bc6c35dde276e1e0db5388ecb42350024fdc77298",
+      "recordSize": 10112,
+      "recordSha256": "f03bc695a0a7f94a12eb5dc203eb3edf8af79f9aa7e1cd666d413cce6b127269"
     },
     {
       "name": "D.COM",
@@ -473,18 +478,18 @@
     {
       "name": "NETECHO.COM",
       "source": "src-library/extended/bios-upgrade/x6/netecho.asm",
-      "size": 3073,
-      "sha256": "5b034648db919a110ba2df49bb0f758b8becd3de93844700fd95141736863a95",
-      "recordSize": 3200,
-      "recordSha256": "37915095a95247844045395dd2f26a4c204e030dbe60ee4d8ff24520b0fd0cdf"
+      "size": 3511,
+      "sha256": "60a836c30384836a390c0ad043c16d08edc25ef5427d167c09a81d2eb6b9f310",
+      "recordSize": 3584,
+      "recordSha256": "81a0e45e2c8a0b37eecbd14f646d372744c5c3377ad3e2d48b5a001ca9ab1962"
     },
     {
       "name": "NETX6.COM",
       "source": "src-library/extended/bios-upgrade/x6/x6.init.asm",
-      "size": 3093,
-      "sha256": "4f81ad5bf74950fdeb6e55ddbbcc65c311236d3f72a04abcd628a8a573d482e4",
-      "recordSize": 3200,
-      "recordSha256": "fe55d3f47fdcb6c67b9147858777bfc6dac6e00be8e6208ffb0d96dd6db97182"
+      "size": 3531,
+      "sha256": "9d83afdecb3f0f1c53a299506612dae09b67500e64bc1fa365da9bd3c4aedf22",
+      "recordSize": 3584,
+      "recordSha256": "50875989134ed6bee8e77b74f575109ec25d840c2f26369b894cb7872e71ba91"
     },
     {
       "name": "PIP.COM",
@@ -521,10 +526,10 @@
     {
       "name": "SSH.COM",
       "source": "src-library/extended/bios-upgrade/x6/ssh.asm",
-      "size": 17634,
-      "sha256": "fd4f58914070b7062c55c2793531e09ecd6aa0282aae874d85b7718988e4a72e",
-      "recordSize": 17664,
-      "recordSha256": "f50dc9f08a0ee0e1824d790be9cfdf7e57165352eb99f5d4c77def4e34bd21d2"
+      "size": 18063,
+      "sha256": "d650547f4069f31010be15d74829401c0024f07f5fdc95106c5ba59258d851c1",
+      "recordSize": 18176,
+      "recordSha256": "d970fe55732b5ef56403e9a1380bc0557940ac281d8a395f28275db4a4cf6f99"
     },
     {
       "name": "SSH.HLP",
@@ -561,10 +566,10 @@
     {
       "name": "SYSINFO.COM",
       "source": "src-library/extended/tools/sysinfo/sysinfo.asm",
-      "size": 2435,
-      "sha256": "32ca8989cd837776c78c69ddbd5c6326e8952d09f15b4926b31f6f2416c5c8f2",
-      "recordSize": 2560,
-      "recordSha256": "80231f77b8a5f0ceb4f21a7d14d048ae0629e022f0d5d2053991d65dad2fcb00"
+      "size": 2732,
+      "sha256": "0b616cfb1dabf571506694c0d574830dbf4e48a186f4536444255a3943b1438a",
+      "recordSize": 2816,
+      "recordSha256": "e509f600f26fa99ecdaa7479962ad4b4f6641fb0d3abf129a968434a24280d9c"
     },
     {
       "name": "TAPEINIT.COM",
@@ -583,12 +588,20 @@
       "recordSha256": "537cfb7a85cafed63b2fc8a0eb3ba5918f1c65967001aeac7b0aba73a613081a"
     },
     {
+      "name": "UPDATE.COM",
+      "source": "src-library/extended/tools/update/update.asm",
+      "size": 14298,
+      "sha256": "06db5ecef68bd10b8c0425c36f7e65a5d96e035ff030e16075257e4b1d1c073c",
+      "recordSize": 14336,
+      "recordSha256": "17c0a369e0e6d559e9332bdd6d50d277a08d70c9c224b16216936d2d4c5b92c7"
+    },
+    {
       "name": "X2INST.COM",
       "source": "src-library/extended/bios-upgrade/x2/x2.init.asm",
-      "size": 1132,
-      "sha256": "12e4d3482948c341730d4c7a98c9d24fd8500f423d26384236e1bb0cbe10bb86",
-      "recordSize": 1152,
-      "recordSha256": "1b2e0f9c90eebd55eaba9cdfb557a8550c74ae2b5b568e48ba848fb603bedce1"
+      "size": 1551,
+      "sha256": "3d65242eeb67f33d3fde2827f0fd4008775c672d5312539e651c230c08365694",
+      "recordSize": 1664,
+      "recordSha256": "2ee845ca77917cc1d501b9cb40a54d0401627f2203385f591d1b5e241ec737a8"
     },
     {
       "name": "XSUB.COM",
@@ -608,12 +621,12 @@
     {
       "name": "HC2000-UTIL-8M.DSK",
       "size": 8388608,
-      "sha256": "c28979add1db18aa8f3748523f7500b075574e8649a006d0904d3966e1e45eec"
+      "sha256": "e33a477db6ec8d981e213a8b4ccb93edd423b3263afc47b2d0b1dd83e979595f"
     },
     {
       "name": "HC2000-UTIL.DSK",
       "size": 778496,
-      "sha256": "59525430dc99503d241e5e43b88dbeb15e067d64ce9b183a42afcce7114fa16a"
+      "sha256": "33c210ef303c734b0ae01624e0e9267c66c4131ba8e68efa2d03aabe26676879"
     }
   ]
 }

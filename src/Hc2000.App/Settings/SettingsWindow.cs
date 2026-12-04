@@ -68,6 +68,20 @@ public sealed class SettingsWindow : Window
         var soundDump = AddField(form, "Sound dump: WAV file path (sound-dump; inside your user home; optional, blank clears)", draft.SoundDump);
         soundDump.Name = Audio.SoundDumpGate.Name;
         var advanced = new StackPanel { Spacing = 8 };
+        var turboCore = new CheckBox
+        {
+            Name = "SettingsTurboCore",
+            Content = "Turbo core for side Z80s at 140/280 MHz (block translation; uncheck for exact interpreter)",
+            IsChecked = draft.TurboCore
+        };
+        advanced.Children.Add(turboCore);
+        var parallelSlices = new CheckBox
+        {
+            Name = "SettingsParallelSlices",
+            Content = "Parallel slices at 140/280 MHz (multi-threaded Z80 slices; uncheck for exact burst/quanta model)",
+            IsChecked = draft.ParallelSlices
+        };
+        advanced.Children.Add(parallelSlices);
         var audio = AddField(advanced, "Audio preference (opaque; backend not selected here)", draft.AudioPreference, "SettingsAudio");
         var map = AddField(advanced, "Key mapping: JSON object of PC key → machine key strings", draft.KeyMapJson, "SettingsKeyMap");
         map.AcceptsReturn = true;
@@ -119,6 +133,8 @@ public sealed class SettingsWindow : Window
                 draft.TapeHome = tapeHome.Text ?? "";
                 draft.SnapshotHome = snapshotHome.Text ?? "";
                 draft.SoundDump = soundDump.Text ?? "";
+                draft.TurboCore = turboCore.IsChecked ?? true;
+                draft.ParallelSlices = parallelSlices.IsChecked ?? true;
                 draft.KeyMapJson = map.Text ?? "";
                 if (loaded.Warning is not null && overwrite.IsChecked != true)
                     throw new ArgumentException("Confirm replacement of the original settings before saving.");

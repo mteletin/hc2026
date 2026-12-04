@@ -1600,6 +1600,16 @@ e3d_tc_corners:
 e3d_tc_point:
     LD (E3D_P_THK),A
     CALL e3d_th_point
+    ; Most corners stay inside centre cell C0; test C0 first to skip full scan.
+    LD IX,(E3D_P_THOUT)
+    LD A,(IX+9)
+    OR A
+    JR Z,e3d_tc_scan
+    LD A,(IX+10)
+    CALL e3d_cell_entry
+    CALL e3d_in_hull0
+    JR C,e3d_tc_next
+e3d_tc_scan:
     CALL e3d_th_find
     CP 0xFF
     JR Z,e3d_tc_next

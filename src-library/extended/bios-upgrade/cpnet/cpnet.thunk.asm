@@ -52,6 +52,11 @@ Length EQU NativeIsland+0x426
 SavedLow EQU NativeIsland+0x428
 SavedHigh EQU NativeIsland+0x429
 SavedHL EQU NativeIsland+0x42A
+SniosRwMode EQU NativeIsland+0x410
+SniosRwSavedI EQU NativeIsland+0x411
+SniosRwWasIm1 EQU NativeIsland+0x412
+SniosRwHit EQU NativeIsland+0x413
+SniosRwVec EQU NativeIsland+0x1FF
 GuardVector EQU NativeIsland+0x2F0
 
 ORG NativeIsland
@@ -276,6 +281,225 @@ ReturnDisabled:
 StageUnsafe:
     JP StageUnsafe
 CpNetStageEnd:
+
+; SniosDmaWait: start CP/NET X0 DMA (cmd 0x11 on 0x729D) and wait in HALT for
+; DmaComplete (0x60) when row interrupts are available, else bounded 65535-poll
+; fallback. Cancels DMA (cmd 0x12) on timeout. Out: CF=0 ready, CF=1 fail.
+SniosDmaWait:
+    CALL SniosRwBegin
+    JR C,SniosDmaStartPoll
+    LD BC,0x729D
+    LD A,0x11
+    OUT (C),A
+    LD DE,1500
+SniosDmaIntLoop:
+    CALL SniosRwSleep
+    LD BC,0x739D
+    IN A,(C)
+    BIT 7,A
+    JR NZ,SniosDmaIntFail
+    BIT 4,A
+    JR NZ,SniosDmaIntReady
+    DEC DE
+    LD A,D
+    OR E
+    JR NZ,SniosDmaIntLoop
+    CALL SniosRwEnd
+    JR SniosDmaCancel
+SniosDmaIntReady:
+    CALL SniosRwEnd
+    OR A
+    RET
+SniosDmaIntFail:
+    CALL SniosRwEnd
+    SCF
+    RET
+SniosDmaStartPoll:
+    LD BC,0x729D
+    LD A,0x11
+    OUT (C),A
+    LD B,0x73
+    LD DE,0xFFFF
+SniosDmaPollLoop:
+    IN A,(C)
+    BIT 7,A
+    JR NZ,SniosDmaFail
+    BIT 4,A
+    JR NZ,SniosDmaOk
+    DEC DE
+    LD A,D
+    OR E
+    JR NZ,SniosDmaPollLoop
+SniosDmaCancel:
+    LD BC,0x729D
+    LD A,0x12
+    OUT (C),A
+SniosDmaFail:
+    SCF
+    RET
+SniosDmaOk:
+    OR A
+    RET
+SniosDmaWaitEnd:
+    ASSERT SniosDmaWaitEnd <= SniosRwVec
+
+; Page-relocatable row-interrupt HALT wait for SNIOS DMA completion (0x60).
+; Placed in the island's unused space (+0x1FF..+0x2EF) so SNIOS stays within
+; its 8-page SPR budget and every address relocates cleanly on page boundaries.
+ORG SniosRwVec
+    DW 0
+
+; SniosRwBegin: arm expansion row interrupt for DMA complete (class 0x60).
+; Out: CF=0 armed, CF=1 unavailable (caller uses polling fallback).
+; Clobbers AF, BC, DE, HL.
+SniosRwBegin:
+    XOR A
+    LD (SniosRwMode),A
+    LD (SniosRwHit),A
+    LD BC,0x76FD
+    IN A,(C)
+    CP 1
+    SCF
+    RET NZ
+    ; Guard NMOS LD A,I race with a zero witness word just below SP.
+    LD HL,-2
+    ADD HL,SP
+    LD (HL),0
+    INC HL
+    LD (HL),0
+    DEC HL
+    LD A,I
+    DI
+    JP PE,SniosRwIffOn
+    LD A,(HL)
+    INC HL
+    OR (HL)
+    JR NZ,SniosRwIffOn
+    SCF
+    RET
+SniosRwIffOn:
+    LD A,I
+    LD (SniosRwSavedI),A
+    LD BC,0x79FD
+    LD A,6
+    OUT (C),A
+    LD B,0x77
+    IN A,(C)
+    AND 0xF0
+    CP 0x60
+    JR NZ,SniosRwOk
+    EI
+    SCF
+    RET
+SniosRwOk:
+    LD BC,0x7F9D
+SniosRwDrain:
+    IN A,(C)
+    OR A
+    JR NZ,SniosRwDrain
+    LD A,(SniosRwSavedI)
+    CP 0x3F
+    JR Z,SniosRwPrevIm1
+    OR A
+    JR Z,SniosRwPrevIm1
+    LD H,A
+    LD L,0xFF
+    LD E,(HL)
+    INC HL
+    LD D,(HL)
+    XOR A
+    LD (SniosRwWasIm1),A
+    JR SniosRwInstall
+SniosRwPrevIm1:
+    LD DE,0x0038
+    LD A,1
+    LD (SniosRwWasIm1),A
+SniosRwInstall:
+    LD (SniosRwChain+1),DE
+    LD HL,SniosRwIsr
+    LD (SniosRwVec),HL
+    LD A,HIGH(SniosRwVec)
+    LD I,A
+    IM 2
+    LD A,1
+    LD (SniosRwMode),A
+    EI
+    OR A
+    RET
+
+; SniosRwSleep: sleep in HALT until DMA complete (0x60) or a 50 Hz tick wakes.
+; Clobbers AF.
+SniosRwSleep:
+    DI
+    LD A,(SniosRwHit)
+    OR A
+    JR NZ,SniosRwTake
+    EI
+    HALT
+    DI
+SniosRwTake:
+    XOR A
+    LD (SniosRwHit),A
+    EI
+    RET
+
+; SniosRwEnd: disable row interrupt and restore previous I and IM mode.
+; Preserves AF. Clobbers BC.
+SniosRwEnd:
+    PUSH AF
+    LD A,(SniosRwMode)
+    OR A
+    JR Z,SniosRwEndOut
+    DI
+    LD BC,0x79FD
+    LD A,7
+    OUT (C),A
+    LD A,(SniosRwSavedI)
+    LD I,A
+    LD A,(SniosRwWasIm1)
+    OR A
+    JR Z,SniosRwEndIm2
+    IM 1
+    JR SniosRwEndEi
+SniosRwEndIm2:
+    IM 2
+SniosRwEndEi:
+    XOR A
+    LD (SniosRwMode),A
+    EI
+SniosRwEndOut:
+    POP AF
+    RET
+
+; SniosRwIsr: IM 2 handler while waiting for DMA; chains 50 Hz ticks.
+SniosRwIsr:
+    PUSH AF
+    PUSH BC
+    LD BC,0x7F9D
+    IN A,(C)
+    OR A
+    JR Z,SniosRwFrame
+SniosRwLoop:
+    AND 0xE0
+    CP 0x60
+    JR NZ,SniosRwNext
+    LD A,1
+    LD (SniosRwHit),A
+SniosRwNext:
+    IN A,(C)
+    OR A
+    JR NZ,SniosRwLoop
+    POP BC
+    POP AF
+    EI
+    RETI
+SniosRwFrame:
+    POP BC
+    POP AF
+SniosRwChain:
+    JP 0x0038
+SniosRwCodeEnd:
+    ASSERT SniosRwCodeEnd <= GuardVector
 
 ; The guard vector's resting value, assembled at NativeIsland+0x2F0.
 ORG GuardVector

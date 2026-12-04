@@ -24,12 +24,15 @@ public enum MainCpuSpeed
     MHz28 = 3,
     MHz280 = 4,
     /// <summary>140 MHz (hc2000-speed-140-turbo-280): appended, so the wire byte and snapshot values 0-4 keep their meaning.</summary>
-    MHz140 = 5
+    MHz140 = 5,
+    /// <summary>Unrestrained host-native speed: every Z80 runs flat out on its own thread while
+    /// the 50 Hz frame, interrupt, video and sound stay tied to real time. Not deterministic; achieved speed is measured.</summary>
+    Max = 6
 }
 
 public static class MainCpuSpeedInfo
 {
-    /// <summary>The exact requested T-states per second (the requested rate, not the achieved one).</summary>
+    /// <summary>The exact requested T-states per second (0 for unrestrained <see cref="MainCpuSpeed.Max"/>).</summary>
     public static long TStatesPerSecond(this MainCpuSpeed speed) => speed switch
     {
         MainCpuSpeed.Faithful => 3_546_895,
@@ -38,12 +41,12 @@ public static class MainCpuSpeedInfo
         MainCpuSpeed.MHz28 => 28_000_000,
         MainCpuSpeed.MHz140 => 140_000_000,
         MainCpuSpeed.MHz280 => 280_000_000,
+        MainCpuSpeed.Max => 0,
         _ => throw new ArgumentOutOfRangeException(nameof(speed), speed, null)
     };
 
-    /// <summary>The user-facing setting strings (config and UI): <c>faithful</c> or <c>7MHz</c>,
-    /// <c>14MHz</c>, <c>28MHz</c>, <c>280MHz</c>. The UI labels keep the "target" wording the honest
-    /// reporting requires: 280 MHz is a target, not a promise.</summary>
+    /// <summary>The user-facing setting strings (config and UI): <c>faithful</c>, <c>7MHz</c>,
+    /// <c>14MHz</c>, <c>28MHz</c>, <c>140MHz</c>, <c>280MHz</c>, or <c>max</c>.</summary>
     public static string Setting(this MainCpuSpeed speed) => speed switch
     {
         MainCpuSpeed.Faithful => "faithful",
@@ -52,11 +55,12 @@ public static class MainCpuSpeedInfo
         MainCpuSpeed.MHz28 => "28MHz",
         MainCpuSpeed.MHz140 => "140MHz",
         MainCpuSpeed.MHz280 => "280MHz",
+        MainCpuSpeed.Max => "max",
         _ => throw new ArgumentOutOfRangeException(nameof(speed), speed, null)
     };
 
     /// <summary>Parse a setting string (case-insensitive, trimmed; a bare number means MHz).
-    /// Refuses anything that is not one of the six admitted choices.</summary>
+    /// Refuses anything that is not one of the seven admitted choices.</summary>
     public static MainCpuSpeed ParseSetting(string value)
     {
         var text = value.Trim().ToLowerInvariant();
@@ -68,7 +72,8 @@ public static class MainCpuSpeedInfo
             "28mhz" or "28" => MainCpuSpeed.MHz28,
             "140mhz" or "140" => MainCpuSpeed.MHz140,
             "280mhz" or "280" => MainCpuSpeed.MHz280,
-            _ => throw new ArgumentException($"Main CPU speed must be faithful, 7MHz, 14MHz, 28MHz, 140MHz or 280MHz, not \"{value.Trim()}\".", nameof(value))
+            "max" or "unrestrained" => MainCpuSpeed.Max,
+            _ => throw new ArgumentException($"Main CPU speed must be faithful, 7MHz, 14MHz, 28MHz, 140MHz, 280MHz or max, not \"{value.Trim()}\".", nameof(value))
         };
     }
 
@@ -109,12 +114,19 @@ public static class MainCpuSpeedInfo
 
     /// <summary>Every admitted choice, in UI order.</summary>
     public static IReadOnlyList<MainCpuSpeed> All { get; } =
-        [MainCpuSpeed.Faithful, MainCpuSpeed.MHz7, MainCpuSpeed.MHz14, MainCpuSpeed.MHz28, MainCpuSpeed.MHz140, MainCpuSpeed.MHz280];
+        [MainCpuSpeed.Faithful, MainCpuSpeed.MHz7, MainCpuSpeed.MHz14, MainCpuSpeed.MHz28, MainCpuSpeed.MHz140, MainCpuSpeed.MHz280, MainCpuSpeed.Max];
+
+    /// <summary>Unique sentinel rational ratio for unrestrained <see cref="MainCpuSpeed.Max"/> (divides
+    /// <see cref="LogicalTime.FineUnitsPerTick"/> and never collides with any fixed clock target).</summary>
+    public const long MaxNominalNumerator = 1;
+    public const long MaxNominalDenominator = 32;
 
     /// <summary>The exact reduced master-ticks-per-T-state ratio: 17,734,475 / Hz, gcd-reduced, checked.
-    /// The faithful choice is exactly 5/1, so faithful machines stay byte-identical to the legacy mapping.</summary>
+    /// The faithful choice is exactly 5/1, so faithful machines stay byte-identical to the legacy mapping.
+    /// <see cref="MainCpuSpeed.Max"/> uses its unique nominal ratio (1/32) for mapper identity and non-expansion fallback.</summary>
     public static (long Numerator, long Denominator) MasterTicksPerTState(this MainCpuSpeed speed)
     {
+        if (speed == MainCpuSpeed.Max) return (MaxNominalNumerator, MaxNominalDenominator);
         var master = FrameTiming.MasterHz;
         var hz = speed.TStatesPerSecond();
         long a = master, b = hz;

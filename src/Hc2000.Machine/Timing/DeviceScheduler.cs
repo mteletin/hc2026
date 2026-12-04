@@ -20,6 +20,11 @@ public sealed class DeviceScheduler
     private LogicalTime logicalNow;
     private long sequence;
     private bool advancing;
+    private sealed record OwnedDrain(object Authority, int Thread);
+    private volatile OwnedDrain? ownedDrain;
+    private volatile bool drainOwnershipViolated;
+    internal bool DrainOwnershipViolated => drainOwnershipViolated;
+    internal bool DrainFailed { get; private set; }
     /// <summary>True only while an <see cref="AdvanceTo(long)"/> drain is in progress; a speed change is refused then.</summary>
     public bool Advancing => advancing;
     /// <summary>The floor of the exact logical time. Stays a long so integer callers are unchanged;
@@ -28,8 +33,34 @@ public sealed class DeviceScheduler
     /// <summary>The exact logical time the scheduler has advanced to.</summary>
     public LogicalTime LogicalNow => logicalNow;
 
+    internal void EnterOwnedDrain(object authority)
+    {
+        ArgumentNullException.ThrowIfNull(authority);
+        VerifyDrainAccess(null);
+        if (advancing) throw new InvalidOperationException("An owned drain requires a quiescent scheduler.");
+        ownedDrain = new(authority, Environment.CurrentManagedThreadId);
+    }
+
+    internal void LeaveOwnedDrain(object authority)
+    {
+        VerifyDrainAccess(authority);
+        if (ownedDrain is null || advancing) throw new InvalidOperationException("No quiescent owned drain to leave.");
+        ownedDrain = null;
+    }
+
+    private void VerifyDrainAccess(object? authority, bool deviceMutation = false)
+    {
+        var current = ownedDrain;
+        if (current is null) return;
+        if (current.Thread == Environment.CurrentManagedThreadId &&
+            (deviceMutation || ReferenceEquals(current.Authority, authority))) return;
+        drainOwnershipViolated = true;
+        throw new InvalidOperationException("The scheduler is inside an exclusive owner drain.");
+    }
+
     public void RegisterDevice(int stableDeviceId, Action<DeviceEvent> handler)
     {
+        VerifyDrainAccess(null);
         ArgumentOutOfRangeException.ThrowIfNegative(stableDeviceId);
         ArgumentNullException.ThrowIfNull(handler);
         devices.Add(stableDeviceId, new(handler));
@@ -38,6 +69,7 @@ public sealed class DeviceScheduler
     /// <summary>Detach a host-session-only device after cancelling all of its events.</summary>
     public void UnregisterDevice(int stableDeviceId)
     {
+        VerifyDrainAccess(null);
         if (pending.Values.Any(item => item.DeviceId == stableDeviceId))
             throw new InvalidOperationException("A device with pending events cannot be detached.");
         if (!devices.Remove(stableDeviceId)) throw new ArgumentException("Unknown device.", nameof(stableDeviceId));
@@ -47,6 +79,7 @@ public sealed class DeviceScheduler
 
     public void InvalidateDevice(int deviceId)
     {
+        VerifyDrainAccess(null, deviceMutation: true);
         var device = devices[deviceId];
         device.Generation = checked(device.Generation + 1);
     }
@@ -67,6 +100,7 @@ public sealed class DeviceScheduler
     /// <returns>A machine-local cancellation token (the assigned insertion sequence).</returns>
     public long Schedule(DeviceEvent item)
     {
+        VerifyDrainAccess(null, deviceMutation: true);
         ArgumentNullException.ThrowIfNull(item);
         var due = TimeOf(item);
         if (due <= logicalNow) throw new ArgumentOutOfRangeException(nameof(item), "Schedule strictly after Now.");
@@ -89,7 +123,11 @@ public sealed class DeviceScheduler
     /// there with everything that comes before that point in the machine's order.</summary>
     public Action<LogicalTime, EventPhase>? CatchUp { get; set; }
 
-    public bool Cancel(long token) => pending.Remove(token);
+    public bool Cancel(long token)
+    {
+        VerifyDrainAccess(null, deviceMutation: true);
+        return pending.Remove(token);
+    }
 
     /// <summary>The exact time of the earliest live queued event; false when nothing is queued. Cancelled and superseded
     /// entries at the head are dropped first (AdvanceTo would skip them the same way), so a device that just cancelled
@@ -159,6 +197,7 @@ public sealed class DeviceScheduler
     internal void RestoreEvents(LogicalTime now, IReadOnlyList<DeviceEvent> events, long nextSequence,
         IReadOnlyList<(int Device, long Generation)> generations)
     {
+        VerifyDrainAccess(null);
         ValidateRestore(now, events, nextSequence, generations);
         // Build the queue before adoption. Generation counters are values, not a replay loop.
         var restoredQueue = new PriorityQueue<DeviceEvent, (LogicalTime, int, int, long)>();
@@ -175,6 +214,7 @@ public sealed class DeviceScheduler
     /// target's own tick is not due at the tick).</summary>
     public void AdvanceTo(long target)
     {
+        VerifyDrainAccess(null);
         if (advancing) throw new InvalidOperationException("Reentrant AdvanceTo is forbidden.");
         if (target < logicalNow.WholeTicks || (target == logicalNow.WholeTicks && !logicalNow.IsInteger))
             throw new ArgumentOutOfRangeException(nameof(target), "Master time cannot regress.");
@@ -195,21 +235,33 @@ public sealed class DeviceScheduler
             logicalNow = LogicalTime.Tick(target);
             CatchUp?.Invoke(logicalNow, EventPhase.Cpu);
         }
+        catch { DrainFailed = true; throw; }
         finally { advancing = false; }
     }
 
     /// <summary>Drain every pending event at or before the exact logical time, then land on it.
     /// Ordering is exact time, then phase, device id and insertion sequence; phase breaks ties
     /// only at exact equality. <see cref="Now"/> stays the floor.</summary>
-    public void AdvanceTo(LogicalTime target)
+    public void AdvanceTo(LogicalTime target) => AdvanceTo(target, null);
+
+    // The restricted drain refuses before entering any other live device handler.
+    internal void AdvanceTo(LogicalTime target, int? admittedDevice, object? authority = null)
     {
-        if (advancing) throw new InvalidOperationException("Reentrant AdvanceTo is forbidden.");
+        VerifyDrainAccess(authority);
+        if (advancing)
+        {
+            if (ownedDrain is not null) drainOwnershipViolated = true;
+            throw new InvalidOperationException("Reentrant AdvanceTo is forbidden.");
+        }
         if (target < logicalNow) throw new ArgumentOutOfRangeException(nameof(target), "Master time cannot regress.");
         advancing = true;
         try
         {
             while (queue.TryPeek(out var item, out _) && TimeOf(item) <= target)
             {
+                if (admittedDevice is { } deviceId && item.DeviceId != deviceId &&
+                    pending.ContainsKey(item.InsertionSequence) && devices[item.DeviceId].Generation == item.Generation)
+                    throw new InvalidOperationException("The next device dispatch is not admitted to the exclusive drain.");
                 queue.Dequeue();
                 if (!pending.Remove(item.InsertionSequence)) continue;
                 var device = devices[item.DeviceId];
@@ -221,6 +273,7 @@ public sealed class DeviceScheduler
             logicalNow = target;
             CatchUp?.Invoke(logicalNow, EventPhase.Cpu);
         }
+        catch { DrainFailed = true; throw; }
         finally { advancing = false; }
     }
 

@@ -29,6 +29,15 @@
 ;              the installer under examples/x2-service/.
 ; ===========================================================================
 ;
+; Working RAM for the row-interrupt HALT wait (0x93E0..0x9400, outside stack
+; and ROM so ROM callers such as oneframe.asm and benchmark.asm stay clean).
+x2s_rw_mode    EQU 0x93E0
+x2s_rw_saved_i EQU 0x93E1
+x2s_rw_was_im1 EQU 0x93E2
+x2s_rw_hit     EQU 0x93E3
+x2s_rw_chain   EQU 0x93F0   ; 3-byte JP target in RAM (ROM-safe)
+x2s_rw_vec     EQU 0x93FF   ; 2-byte IM 2 vector (0x93FF..0x9400)
+
 ; Main-origin X2 frame submission. HL points to 1..32 bytes; D is the length.
 ; Returns A=0 only after device completion, A=1..4 for admission refusal,
 ; A=0xFE on a bounded wait timeout or non-Done terminal, A=0xFF for bad length.
@@ -59,6 +68,10 @@ x2_send_byte:
     INC HL
     DEC D
     JR NZ,x2_send_byte
+; Arm X2 card-free row interrupt (0xA1) BEFORE submitting so the wait HALTs
+; with zero race window and at most one status read per wake.
+    CALL x2s_rw_begin
+    PUSH AF                 ; save CF (0 = armed, 1 = polling fallback)
 ; Submit (command 2). The data port then reads the admission result:
 ; nonzero (1..4) means the card refused the frame; return that code.
     LD BC,0x759D
@@ -67,11 +80,36 @@ x2_send_byte:
     LD BC,0x769D
     IN A,(C)
     OR A
-    RET NZ
-; Admitted: wait until the command has run (a Present completes only at the
-; next video boundary), then require status bit 3 (done). A command that
-; ended any other way (for example cancelled) returns 0xFE.
-    CALL x2_wait_idle
+    JR Z,x2_admitted
+    POP BC                  ; discard saved CF
+    CALL x2s_rw_end
+    RET
+x2_admitted:
+    POP AF
+    JR C,x2_wait_poll_done
+; Admitted with row interrupt armed: HALT until X2CardFree (0xA1) or frame tick.
+    LD HL,1500
+x2_sub_wait_int:
+    CALL x2s_rw_sleep
+    LD BC,0x759D
+    IN A,(C)
+    BIT 0,A
+    JR Z,x2_sub_int_done
+    DEC HL
+    LD A,H
+    OR L
+    JR NZ,x2_sub_wait_int
+    CALL x2s_rw_end
+    JR x2_timeout
+x2_sub_int_done:
+    CALL x2s_rw_end
+    AND 8
+    JR Z,x2_timeout
+    XOR A
+    RET
+; Admitted without row interrupt (DI or unsupported): bounded polling fallback.
+x2_wait_poll_done:
+    CALL x2_wait_idle_poll
     OR A
     RET NZ
     LD BC,0x759D
@@ -84,9 +122,34 @@ x2_send_byte:
 x2_bad_length:
     LD A,0xFF
     RET
-; x2_wait_idle: poll status bit 0 until the card is not busy, at most 65535
-; reads. Out: A = 0 when idle, 0xFE on timeout. Clobbers BC, HL, flags.
+; x2_wait_idle: wait until status bit 0 is clear. Fast-paths already-idle with
+; one status read; otherwise HALTs on X2CardFree (0xA1) or falls back to
+; bounded polling (at most 65535 reads). Out: A = 0 idle, 0xFE timeout.
 x2_wait_idle:
+    LD BC,0x759D
+    IN A,(C)
+    AND 1
+    JR Z,x2_ready
+    CALL x2s_rw_begin
+    JR C,x2_wait_idle_poll
+    LD HL,1500
+x2_wait_int_loop:
+    CALL x2s_rw_sleep
+    LD BC,0x759D
+    IN A,(C)
+    AND 1
+    JR Z,x2_wait_int_ok
+    DEC HL
+    LD A,H
+    OR L
+    JR NZ,x2_wait_int_loop
+    CALL x2s_rw_end
+    JR x2_timeout
+x2_wait_int_ok:
+    CALL x2s_rw_end
+    XOR A
+    RET
+x2_wait_idle_poll:
     LD BC,0x759D
     LD HL,0xFFFF
 x2_wait_loop:
@@ -103,3 +166,170 @@ x2_timeout:
 x2_ready:
     XOR A
     RET
+
+; ROM-safe row-interrupt HALT helper for X2CardFree (0xA1), matching rowwait/1.
+x2s_rw_begin:
+    XOR A
+    LD (x2s_rw_mode),A
+    LD (x2s_rw_hit),A
+    LD BC,0x76FD
+    IN A,(C)
+    CP 1
+    SCF
+    RET NZ
+    LD HL,-2
+    ADD HL,SP
+    LD (HL),0
+    INC HL
+    LD (HL),0
+    DEC HL
+    LD A,I
+    DI
+    JP PE,x2s_rw_iff_on
+    LD A,(HL)
+    INC HL
+    OR (HL)
+    JR NZ,x2s_rw_iff_on
+    SCF
+    RET
+x2s_rw_iff_on:
+    LD A,I
+    LD (x2s_rw_saved_i),A
+    OR A
+    JR NZ,x2s_rw_arm
+    LD A,(0x0038)
+    CP 0xC3
+    JR NZ,x2s_rw_arm
+    ; Bare-metal ROM owns 0x0038 (e.g. oneframe.asm): passive HALT only.
+    LD A,2
+    LD (x2s_rw_mode),A
+    EI
+    OR A
+    RET
+x2s_rw_arm:
+    LD BC,0x79FD
+    LD A,6
+    OUT (C),A
+    LD B,0x77
+    IN A,(C)
+    AND 0xF0
+    CP 0x60
+    JR NZ,x2s_rw_ok
+    EI
+    SCF
+    RET
+x2s_rw_ok:
+    LD BC,0x7F9D
+x2s_rw_drain:
+    IN A,(C)
+    OR A
+    JR NZ,x2s_rw_drain
+    LD A,(x2s_rw_saved_i)
+    CP 0x3F
+    JR Z,x2s_rw_im1
+    OR A
+    JR Z,x2s_rw_im1
+    LD H,A
+    LD L,0xFF
+    LD E,(HL)
+    INC HL
+    LD D,(HL)
+    XOR A
+    LD (x2s_rw_was_im1),A
+    JR x2s_rw_install
+x2s_rw_im1:
+    LD DE,0x0038
+    LD A,1
+    LD (x2s_rw_was_im1),A
+x2s_rw_install:
+    LD A,0xC3
+    LD (x2s_rw_chain),A
+    LD (x2s_rw_chain+1),DE
+    LD HL,x2s_rw_isr
+    LD (x2s_rw_vec),HL
+    LD A,HIGH(x2s_rw_vec)
+    LD I,A
+    IM 2
+    LD A,1
+    LD (x2s_rw_mode),A
+    EI
+    OR A
+    RET
+
+x2s_rw_sleep:
+    LD A,(x2s_rw_mode)
+    CP 2
+    JR Z,x2s_rw_passive
+    DI
+    LD A,(x2s_rw_hit)
+    OR A
+    JR NZ,x2s_rw_take
+    EI
+    HALT
+    DI
+x2s_rw_take:
+    XOR A
+    LD (x2s_rw_hit),A
+    EI
+    RET
+x2s_rw_passive:
+    HALT
+    RET
+
+x2s_rw_end:
+    PUSH AF
+    LD A,(x2s_rw_mode)
+    OR A
+    JR Z,x2s_rw_end_out
+    CP 2
+    JR Z,x2s_rw_end_clr
+    DI
+    LD BC,0x79FD
+    LD A,7
+    OUT (C),A
+    LD A,(x2s_rw_saved_i)
+    LD I,A
+    LD A,(x2s_rw_was_im1)
+    OR A
+    JR Z,x2s_rw_end_im2
+    IM 1
+    JR x2s_rw_end_ei
+x2s_rw_end_im2:
+    IM 2
+x2s_rw_end_ei:
+    XOR A
+    LD (x2s_rw_mode),A
+    EI
+    POP AF
+    RET
+x2s_rw_end_clr:
+    XOR A
+    LD (x2s_rw_mode),A
+x2s_rw_end_out:
+    POP AF
+    RET
+
+x2s_rw_isr:
+    PUSH AF
+    PUSH BC
+    LD BC,0x7F9D
+    IN A,(C)
+    OR A
+    JR Z,x2s_rw_frame
+x2s_rw_loop:
+    CP 0xA1
+    JR NZ,x2s_rw_next
+    LD A,1
+    LD (x2s_rw_hit),A
+x2s_rw_next:
+    IN A,(C)
+    OR A
+    JR NZ,x2s_rw_loop
+    POP BC
+    POP AF
+    EI
+    RETI
+x2s_rw_frame:
+    POP BC
+    POP AF
+    JP x2s_rw_chain

@@ -30,6 +30,8 @@ namespace Hc2000.App.Network;
 /// <item>0x14 RECV (slot): payload[0] = the most bytes wanted; the reply carries up to that many (none: empty).</item>
 /// <item>0x15 RESIZE (slot): columns, rows (the terminal size an SSH session reports).</item>
 /// <item>0x16 CLOSE (slot): closes and frees the slot.</item>
+/// <item>0x20-0x27: the machine agent's ops (<see cref="Agent.X6Agent"/>), when the App gave the card one.</item>
+/// <item>0x30-0x37: host-side image decoding, scaling and X2 palette conversion (<see cref="X6ImageConverter"/>).</item>
 /// </list></summary>
 public sealed class X6NetRuntime : IDisposable
 {
@@ -43,23 +45,124 @@ public sealed class X6NetRuntime : IDisposable
     private readonly Func<X6SessionParameters, IX6Channel?, CancellationToken, Task<IX6Channel>>? sshConnector;
     private readonly RemoteCertificateValidationCallback? tlsValidation;
     private readonly X6DefaultConnection? defaults;
+    private readonly Agent.X6Agent? agent;
+    private readonly X6ImageConverter images;
     private readonly Session?[] sessions = new Session?[Slots];
     private readonly X6SessionParameters[] parameters = Enumerable.Range(0, Slots).Select(_ => new X6SessionParameters()).ToArray();
+    private readonly HttpDeliveryReceiptLedger indexLedger = new(capacity: 4, maxRetain: PackageSessionIndex.MaxBytes);
+    private StagingScope? stagingScope;
+    private int pendingIndexRedirects;
+
+    /// <summary>Per-machine-session host copy of the latest completed INDEX.PKG delivery (addendum 7).</summary>
+    internal PackageSessionIndex SessionIndex { get; } = new();
+
+    /// <summary>The outbound gateway backing this runtime (used for host-side package verification logs).</summary>
+    internal OutboundGateway Gateway => gateway;
+
+    // This scope does not authorize installation. It only binds one new connection before
+    // its connector starts, so even OPEN and SEND in the same frame cannot race the bind.
+    internal StagingScope? ArmNextStagingOpen(int slot, PackageDeliveryDestination destination,
+        HttpDeliveryReceiptLedger ledger, int retainLimit, int maxRedirects = 0)
+    {
+        if (slot is < 1 or > Slots || maxRedirects < 0 || !destination.Validate()) return null;
+        lock (sessions)
+        {
+            if (stagingScope is not null || sessions[slot - 1] is not null) return null;
+            return stagingScope = new(this, slot - 1, destination, null, null, ledger, retainLimit, maxRedirects);
+        }
+    }
+
+    internal StagingScope? ArmNextStagingOpen(int slot, string destinationKey, Func<bool> validate,
+        HttpDeliveryReceiptLedger ledger, int retainLimit, int maxRedirects = 0)
+    {
+        if (slot is < 1 or > Slots || maxRedirects < 0 || string.IsNullOrEmpty(destinationKey) || !validate()) return null;
+        lock (sessions)
+        {
+            if (stagingScope is not null || sessions[slot - 1] is not null) return null;
+            return stagingScope = new(this, slot - 1, null, destinationKey, validate, ledger, retainLimit, maxRedirects);
+        }
+    }
+
+    internal sealed class StagingScope(X6NetRuntime runtime, int index, PackageDeliveryDestination? destination,
+        string? destinationKey, Func<bool>? validate, HttpDeliveryReceiptLedger ledger, int retainLimit, int maxRedirects) : IDisposable
+    {
+        private readonly int owner = Environment.CurrentManagedThreadId;
+        private bool attempted;
+        private int redirectsUsed;
+        private StagingBodyReceipt? receipt;
+
+        internal long? CurrentAttemptId
+        {
+            get { lock (runtime.sessions) return receipt?.AttemptId; }
+        }
+
+        // Called under the runtime's sessions lock, before the session is published.
+        internal void Bind(int slotIndex,
+            Func<PackageDeliveryDestination?, string?, Func<bool>?, HttpDeliveryReceiptLedger, int, Action<bool>?, StagingBodyReceipt?> bind)
+        {
+            if (slotIndex != index || attempted) return;
+            attempted = true;
+            if (Environment.CurrentManagedThreadId == owner)
+                receipt = bind(destination, destinationKey, validate, ledger, retainLimit, OnTransportFinished);
+        }
+
+        private void OnTransportFinished(bool sawRedirect)
+        {
+            if (!sawRedirect || maxRedirects <= 0) return;
+            lock (runtime.sessions)
+            {
+                if (!ReferenceEquals(runtime.stagingScope, this) || redirectsUsed >= maxRedirects) return;
+                redirectsUsed++;
+                attempted = false;
+            }
+        }
+
+        internal HttpDeliveryReceiptLedger.Snapshot? Consume() => Consume(out _);
+
+        internal HttpDeliveryReceiptLedger.Snapshot? Consume(out long? drainTick)
+        {
+            drainTick = null;
+            if (Environment.CurrentManagedThreadId != owner) return null;
+            lock (runtime.sessions)
+                return ReferenceEquals(runtime.stagingScope, this) && receipt is not null
+                    ? receipt.Consume(out drainTick) : null;
+        }
+
+        public void Dispose()
+        {
+            lock (runtime.sessions)
+            {
+                if (!ReferenceEquals(runtime.stagingScope, this)) return;
+                receipt?.Revoke();
+                runtime.stagingScope = null;
+            }
+        }
+    }
 
     /// <param name="sshConnector">Opens an SSH channel over a gateway connection (kind 1); null refuses SSH.</param>
     /// <param name="tlsValidation">Decides about a TLS server's certificate (kind 2); null is the host system's trust.</param>
     public X6NetRuntime(OutboundGateway gateway,
         Func<X6SessionParameters, IX6Channel?, CancellationToken, Task<IX6Channel>>? sshConnector = null,
-        RemoteCertificateValidationCallback? tlsValidation = null, X6DefaultConnection? defaults = null)
+        RemoteCertificateValidationCallback? tlsValidation = null, X6DefaultConnection? defaults = null, Agent.X6Agent? agent = null)
     {
         this.gateway = gateway ?? throw new ArgumentNullException(nameof(gateway));
         this.sshConnector = sshConnector;
         this.tlsValidation = tlsValidation;
         this.defaults = defaults;
+        this.agent = agent;
+        images = new X6ImageConverter(this.gateway, this.tlsValidation);
     }
 
+    /// <summary>The machine agent on this card (ops 0x20-0x27, hc2000-machine-agent), when the App gave it one.</summary>
+    public Agent.X6Agent? Agent => agent;
+
     /// <summary>The card's host handler: one request frame in, its reply frame out. Never blocks.</summary>
-    public byte[] Handle(byte[] request)
+    public byte[] Handle(byte[] request) => HandleCore(request, null);
+
+    /// <summary>The card's non-blocking host handler with the submitting port event's committed tick.</summary>
+    public byte[] Handle(byte[] request, long tick) => HandleCore(request, tick);
+
+    private byte[] HandleCore(byte[] request, long? tick)
     {
         var op = request[1];
         var slot = request[3];
@@ -72,6 +175,12 @@ public sealed class X6NetRuntime : IDisposable
             var text = target.Text.Length > MaximumData - 2 ? target.Text[..(MaximumData - 3)] + "~" : target.Text;
             return ExpansionX6NetCard.Reply(op, X6NetResult.Ok, [1, (byte)(target.KeyName is null ? 0 : 1), .. Encoding.ASCII.GetBytes(text)]);
         }
+        // The machine agent's ops (hc2000-machine-agent) take no slot.
+        if (op is >= Network.Agent.X6Agent.Start and <= Network.Agent.X6Agent.State)
+            return agent is null ? Reply(op, X6NetResult.Unsupported) : agent.Handle(op, payload);
+        // Host-side image decode/scale/quantize ops (hc2000-web-browser) take no TCP slot.
+        if (op is >= X6ImageConverter.ImgBegin and <= X6ImageConverter.ImgRewind)
+            return images.Handle(op, payload);
         if (slot is < 1 or > Slots) return Reply(op, X6NetResult.Invalid);
         var index = slot - 1;
         switch (op)
@@ -94,7 +203,7 @@ public sealed class X6NetRuntime : IDisposable
                 lock (parameters) parameters[index].Stage(chosen);
                 return Reply(op, X6NetResult.Ok);
             case Status:
-                return StatusOf(index);
+                return StatusOf(index, tick);
             case Send:
             {
                 var session = Live(index);
@@ -142,8 +251,11 @@ public sealed class X6NetRuntime : IDisposable
     public void Dispose()
     {
         Session?[] all;
-        lock (sessions) { all = sessions.ToArray(); Array.Clear(sessions); }
+        lock (sessions) { stagingScope = null; pendingIndexRedirects = 0; all = sessions.ToArray(); Array.Clear(sessions); }
         foreach (var session in all) session?.Dispose();
+        indexLedger.Dispose();
+        SessionIndex.Clear();
+        images.Dispose();
     }
 
     private byte[] OpenSession(int index)
@@ -162,19 +274,26 @@ public sealed class X6NetRuntime : IDisposable
         lock (sessions)
         {
             if (sessions[index] is not null) return Reply(Open, X6NetResult.NoSlot);
-            session = new Session(chosen);
+            var inheritIndexRedirect = chosen.Kind != 1 && stagingScope is null && pendingIndexRedirects > 0;
+            if (inheritIndexRedirect) pendingIndexRedirects--;
+            session = new Session(chosen, indexLedger, SessionIndex, inheritIndexRedirect,
+                onIndexRedirect: () =>
+                {
+                    lock (sessions) { if (pendingIndexRedirects < 5) pendingIndexRedirects++; }
+                });
+            stagingScope?.Bind(index, session.BindStaging);
             sessions[index] = session;
         }
         session.Start(gateway, sshConnector, tlsValidation);
         return Reply(Open, X6NetResult.Ok);
     }
 
-    private byte[] StatusOf(int index)
+    private byte[] StatusOf(int index, long? tick)
     {
         Session? session;
         lock (sessions) session = sessions[index];
         if (session is null) return ExpansionX6NetCard.Reply(Status, X6NetResult.Ok, [(byte)X6SessionState.Free, 0, 0]);
-        var (state, waiting, reason) = session.Observe();
+        var (state, waiting, reason) = session.Observe(tick);
         // The first SSH session that reaches its far end becomes the default when none is set.
         if (state == X6SessionState.Open && !session.Remembered)
         {
@@ -198,7 +317,8 @@ public sealed class X6NetRuntime : IDisposable
 
     /// <summary>One session: the connection (TCP, or SSH over TCP), a receive buffer filled by a read loop, and a
     /// send queue drained by a write loop. All state is behind its own lock.</summary>
-    private sealed class Session(X6SessionParameters parameters) : IDisposable
+    private sealed class Session(X6SessionParameters parameters, HttpDeliveryReceiptLedger indexLedger,
+        PackageSessionIndex sessionIndex, bool inheritIndexRedirect, Action onIndexRedirect) : IDisposable
     {
         public X6SessionParameters Parameters => parameters;
         public bool Remembered { get; set; }
@@ -211,6 +331,17 @@ public sealed class X6NetRuntime : IDisposable
         private string reason = "connecting to " + parameters.Host;
         private IX6Channel? channel;
         private OutboundConnection? connection;
+        private StagingBodyReceipt? staging;
+        private Action<bool>? onStagingFinished;
+        private readonly List<byte> requestLine = new();
+        private bool requestLineDone;
+        private bool trackIndex = inheritIndexRedirect;
+        private long? indexAttemptId;
+        private bool indexActive, indexOverflow, indexRedirect, indexFailed, indexFinished;
+        private readonly byte[] indexStatusPrefix = new byte[12];
+        private int indexStatusPrefixLength;
+        private const string IndexLedgerKey = "session:INDEX.PKG";
+        private bool traffic;
         private int queued, inFlight;
         private static readonly TimeSpan FlushLimit = TimeSpan.FromSeconds(5);
 
@@ -286,13 +417,94 @@ public sealed class X6NetRuntime : IDisposable
             }
         }
 
+        /// <summary>Bind the session as a staging delivery; the session state and queued bytes are read in the same
+        /// lock section as the bind, so the fresh-session evidence is the bind's evidence.</summary>
+        public StagingBodyReceipt? BindStaging(PackageDeliveryDestination? destination, string? destinationKey,
+            Func<bool>? validate, HttpDeliveryReceiptLedger ledger, int retainLimit, Action<bool>? onFinished)
+        {
+            lock (sync)
+            {
+                if (staging is not null || traffic || received.Count != 0 || parameters.Kind == 1 ||
+                    state is not (X6SessionState.Connecting or X6SessionState.Open)) return null;
+                trackIndex = false;
+                onStagingFinished = onFinished;
+                return staging = destination is not null
+                    ? StagingBodyReceipt.Arm(ledger, destination, retainLimit, sync)
+                    : destinationKey is not null && validate is not null
+                        ? StagingBodyReceipt.ArmKey(ledger, destinationKey, validate, retainLimit, sync)
+                        : null;
+            }
+        }
+
         /// <summary>The guest's CLOSE: the slot is free at once, and bytes a SEND already accepted still reach the far
         /// end before the connection goes (found by the throughput test: they used to be dropped). With nothing
-        /// queued it closes now; otherwise the flush runs off the emulation thread, bounded by <see cref="FlushLimit"/>.</summary>
+        /// queued it closes now; otherwise the flush runs off the emulation thread, bounded by <see cref="FlushLimit"/>.
+        /// A staging receipt ends only at this boundary: the far end closed cleanly (ClosedByPeer) and every
+        /// received byte was delivered to the guest (queue drained). Any other close aborts it.</summary>
         public void Close()
         {
             bool now;
-            lock (sync) now = state != X6SessionState.Open || (outgoing.Count == 0 && inFlight == 0);
+            Action<bool>? stagingCallback = null;
+            bool stagingRedirect = false;
+            bool notifyIndexRedirect = false;
+            (HttpDeliveryReceiptLedger.Snapshot? Snapshot, long AttemptId, string? Rejection) indexOutcome = (null, 0, null);
+            lock (sync)
+            {
+                if (staging is not null)
+                {
+                    stagingRedirect = staging.SawRedirect;
+                    stagingCallback = onStagingFinished;
+                    onStagingFinished = null;
+                    if (IsCleanlyDrained)
+                        staging.CompleteTransport();
+                    else staging.AbortTransport();
+                }
+                if (trackIndex && !indexFinished)
+                {
+                    indexFinished = true;
+                    if (indexRedirect)
+                    {
+                        AbortIndexAttemptLocked();
+                        notifyIndexRedirect = true;
+                    }
+                    else if (indexActive && indexAttemptId is { } attempt && IsCleanlyDrained && !indexOverflow && !indexFailed)
+                    {
+                        try
+                        {
+                            if (indexLedger.Complete(IndexLedgerKey, attempt))
+                            {
+                                var snapshot = indexLedger.Lookup(IndexLedgerKey, attempt);
+                                if (snapshot?.Body is not null)
+                                    indexOutcome = (snapshot, attempt, null);
+                                else
+                                    indexOutcome = (null, attempt, "INDEX.PKG body was not retained.");
+                            }
+                            else
+                                indexOutcome = (null, attempt, "INDEX.PKG receipt did not complete.");
+                        }
+                        catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
+                        {
+                            indexOutcome = (null, attempt, "INDEX.PKG receipt was incomplete.");
+                        }
+                        indexActive = false;
+                    }
+                    else
+                    {
+                        AbortIndexAttemptLocked();
+                        if (indexOverflow)
+                            indexOutcome = (null, 0, $"INDEX.PKG exceeded the {PackageSessionIndex.MaxBytes}-byte limit.");
+                        else if (indexStatusPrefixLength > 0 || indexActive)
+                            indexOutcome = (null, 0, "INDEX.PKG delivery was incomplete or failed.");
+                    }
+                }
+                now = state != X6SessionState.Open || (outgoing.Count == 0 && inFlight == 0);
+            }
+            stagingCallback?.Invoke(stagingRedirect);
+            if (notifyIndexRedirect) onIndexRedirect();
+            else if (indexOutcome.Snapshot is { } snap && snap.Body is not null)
+                sessionIndex.Accept(snap.Body, indexOutcome.AttemptId, snap.Digest);
+            else if (indexOutcome.Rejection is { } rejection)
+                sessionIndex.Reject(rejection);
             if (now)
             {
                 Dispose();
@@ -314,6 +526,9 @@ public sealed class X6NetRuntime : IDisposable
             {
                 if (state != X6SessionState.Open || queued + data.Length > ReceiveLimit) return false;
                 if (data.Length == 0) return true;
+                traffic = true;
+                if (parameters.Kind != 1 && staging is null && !requestLineDone)
+                    ObserveRequestLineLocked(data);
                 outgoing.Enqueue(data);
                 queued += data.Length;
             }
@@ -329,16 +544,110 @@ public sealed class X6NetRuntime : IDisposable
                 var data = new byte[count];
                 for (var i = 0; i < count; i++) data[i] = received.Dequeue();
                 Monitor.PulseAll(sync);
+                // The bound receipt takes exactly the bytes this call delivered, in delivery order.
+                if (count != 0)
+                {
+                    traffic = true;
+                    staging?.Feed(data);
+                    if (trackIndex && staging is null) FeedIndexLocked(data);
+                }
                 return data;
             }
         }
 
+        private void ObserveRequestLineLocked(byte[] data)
+        {
+            foreach (var b in data)
+            {
+                if (b == '\n')
+                {
+                    requestLineDone = true;
+                    var text = Encoding.ASCII.GetString(requestLine.ToArray()).TrimEnd('\r');
+                    if (IsIndexRequestLine(text)) trackIndex = true;
+                    return;
+                }
+                if (requestLine.Count < 512) requestLine.Add(b);
+                else { requestLineDone = true; return; }
+            }
+        }
+
+        private static bool IsIndexRequestLine(string line)
+        {
+            if (!line.StartsWith("GET ", StringComparison.OrdinalIgnoreCase)) return false;
+            var space = line.IndexOf(' ', 4);
+            var target = space < 0 ? line[4..] : line[4..space];
+            var cut = target.IndexOfAny(['?', '#']);
+            if (cut >= 0) target = target[..cut];
+            return target.Equals("INDEX.PKG", StringComparison.OrdinalIgnoreCase) ||
+                target.EndsWith("/INDEX.PKG", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private void FeedIndexLocked(ReadOnlySpan<byte> delivered)
+        {
+            if (indexStatusPrefixLength < indexStatusPrefix.Length && !delivered.IsEmpty)
+            {
+                var copy = Math.Min(indexStatusPrefix.Length - indexStatusPrefixLength, delivered.Length);
+                delivered[..copy].CopyTo(indexStatusPrefix.AsSpan(indexStatusPrefixLength));
+                indexStatusPrefixLength += copy;
+                if (indexStatusPrefixLength == indexStatusPrefix.Length &&
+                    StagingBodyReceipt.IsRedirectStatusPrefix(indexStatusPrefix))
+                {
+                    indexRedirect = true;
+                    AbortIndexAttemptLocked();
+                    return;
+                }
+            }
+            if (indexRedirect || indexOverflow || indexFailed) return;
+            if (!indexActive)
+            {
+                try
+                {
+                    indexAttemptId = indexLedger.Start(IndexLedgerKey, PackageSessionIndex.MaxBytes, bestEffortRetention: false);
+                    indexActive = true;
+                }
+                catch (ObjectDisposedException) { indexFailed = true; return; }
+            }
+            try
+            {
+                if (!indexLedger.Append(IndexLedgerKey, indexAttemptId!.Value, delivered))
+                {
+                    indexFailed = true;
+                    indexActive = false;
+                }
+            }
+            catch (FormatException ex)
+            {
+                if (ex.Message.Contains("Body exceeds limit", StringComparison.Ordinal))
+                    indexOverflow = true;
+                else
+                    indexFailed = true;
+                AbortIndexAttemptLocked();
+            }
+            catch (ObjectDisposedException)
+            {
+                indexFailed = true;
+                indexActive = false;
+            }
+        }
+
+        private void AbortIndexAttemptLocked()
+        {
+            if (!indexActive || indexAttemptId is not { } attempt) return;
+            indexActive = false;
+            try { indexLedger.Abort(IndexLedgerKey, attempt); }
+            catch (ObjectDisposedException) { }
+        }
+
         public void Resize(int columns, int rows) => channel?.Resize(columns, rows);
 
-        public (X6SessionState State, int Waiting, string Reason) Observe()
+        private bool IsCleanlyDrained =>
+            state == X6SessionState.ClosedByPeer && received.Count == 0 && queued == 0 && inFlight == 0;
+
+        public (X6SessionState State, int Waiting, string Reason) Observe(long? tick)
         {
             lock (sync)
             {
+                if (tick is >= 0 && IsCleanlyDrained) staging?.ObserveDrain(tick.Value);
                 observed = state;
                 return (state, received.Count, reason);
             }
@@ -359,7 +668,12 @@ public sealed class X6NetRuntime : IDisposable
 
         public void Dispose()
         {
-            lock (sync) { state = X6SessionState.Closed; reason = "closed"; Monitor.PulseAll(sync); }
+            lock (sync)
+            {
+                staging?.AbortTransport();
+                AbortIndexAttemptLocked();
+                state = X6SessionState.Closed; reason = "closed"; Monitor.PulseAll(sync);
+            }
             stop.Cancel();
             channel?.Dispose();
             connection?.Dispose();

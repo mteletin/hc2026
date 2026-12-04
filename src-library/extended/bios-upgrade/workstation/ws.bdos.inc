@@ -27,7 +27,7 @@ WsBdosInstall:
     LD C,15
     CALL 5
     CP 0xFF
-    JR Z,WsBdosMissing
+    JP Z,WsBdosMissing
     LD HL,BdosPageBase
     LD (WsBdosAt),HL
     LD B,BdosSysRecords
@@ -72,6 +72,18 @@ WsBdosStub:
     CALL WsBdosClose
     LD HL,StubBase
     LD (6),HL
+; CP/M 2.9 (hc2000-cpm-29): the BIOS's CONOUT through the stub's hook, which
+; captures what a program hands the BIOS while a command's output is captured,
+; and goes on to the switch's CONOUT.
+    LD HL,WsConOutAt
+    LD (StubConVectorAt),HL
+    LD HL,StubConHookAt
+    LD (0xD30D),HL
+; Side processes (hc2000-side-processes): the program that set a process
+; dispatcher is gone; their queue's interrupt is off until another sets one.
+    LD BC,0x79FD
+    LD A,11
+    OUT (C),A
     XOR A
     RET
 WsBdosBad:

@@ -66,7 +66,9 @@ public sealed record PasteText : InputCommand
 public sealed class InputQueue
 {
     private readonly object gate = new();
-    private readonly Queue<(long Sequence, InputCommand Command)> pending = new();
+    private readonly List<(long Sequence, InputCommand Command)> pending = new();
+    private int pendingHead;
+    private int pendingCount;
     private long sequence;
     private int outstandingPasteCharacters;
     public const int MaxOutstandingPasteCharacters = 16384;
@@ -84,12 +86,19 @@ public sealed class InputQueue
         lock (gate)
         {
             if (snapshotRuntimeBound && snapshotRuntimeCompletion?.IsCompleted != true
-                || pending.Any(item => item.Command is HcsCommand))
+                || HasPendingSnapshotLocked())
                 throw new InvalidOperationException("Retire and drain the previous snapshot runtime first.");
             snapshotRuntimeBound = true;
             snapshotRuntimeCompletion = null;
             return snapshotLimits = limits;
         }
+    }
+
+    private bool HasPendingSnapshotLocked()
+    {
+        for (var i = pendingHead; i < pending.Count; i++)
+            if (pending[i].Command is HcsCommand) return true;
+        return false;
     }
 
     internal void TrackSnapshotRuntime(HcsLimits limits, Task completion)
@@ -129,7 +138,7 @@ public sealed class InputQueue
             throw new ArgumentException("Unknown input command.", nameof(command));
         if (command is RuntimeControl control && (!Enum.IsDefined(control.Kind)
             || control.Kind == InputControlKind.SetSpeed && control.SpeedPercent is not (0 or 100 or 200 or 400)
-            || (control.Kind == InputControlKind.SetMainCpuSpeed) != (control.MainCpuSpeedIndex is >= 0 and <= 5)))
+            || (control.Kind == InputControlKind.SetMainCpuSpeed) != (control.MainCpuSpeedIndex is >= 0 and <= 6)))
             throw new ArgumentOutOfRangeException(nameof(command));
         if (command is Media.MediaCommand media && (!Enum.IsDefined(media.Action) || !Enum.IsDefined(media.Slot)
             || media.Action == Media.MediaAction.InsertDisk && (media.Bytes.IsDefaultOrEmpty || media.Bytes.Length > Media.MediaFiles.MaxDiskBytes)))
@@ -151,16 +160,46 @@ public sealed class InputQueue
                 outstandingPasteCharacters += paste.Text.Length;
             }
             var id = checked(++sequence);
-            pending.Enqueue((id, command));
+            // Coalesce consecutive pure-motion pointer reports with unchanged buttons and zero wheel
+            // so high-rate OS mouse polling cannot flood the boundary drain while keeping exact FIFO
+            // ordering with keys, clicks, wheel notches, and lifecycle controls.
+            if (command is PointerReport next && next.Wheel == 0 && pending.Count > pendingHead &&
+                pending[^1].Command is PointerReport prev && prev.Wheel == 0 && prev.Buttons == next.Buttons)
+            {
+                pending[^1] = (id, new PointerReport(
+                    Math.Clamp(prev.Dx + next.Dx, short.MinValue, short.MaxValue),
+                    Math.Clamp(prev.Dy + next.Dy, short.MinValue, short.MaxValue),
+                    0, next.Buttons));
+                return id;
+            }
+            pending.Add((id, command));
+            Volatile.Write(ref pendingCount, pending.Count - pendingHead);
             return id;
         }
     }
 
-    internal int BoundaryCount { get { lock (gate) return pending.Count; } }
+    internal int BoundaryCount => Volatile.Read(ref pendingCount);
 
     internal (long Sequence, InputCommand Command) TakeNext()
     {
-        lock (gate) return pending.Dequeue();
+        lock (gate)
+        {
+            if (pendingHead >= pending.Count) throw new InvalidOperationException("Queue empty.");
+            var item = pending[pendingHead];
+            pending[pendingHead++] = default;
+            if (pendingHead == pending.Count)
+            {
+                pending.Clear();
+                pendingHead = 0;
+            }
+            else if (pendingHead >= 64 && pendingHead * 2 >= pending.Count)
+            {
+                pending.RemoveRange(0, pendingHead);
+                pendingHead = 0;
+            }
+            Volatile.Write(ref pendingCount, pending.Count - pendingHead);
+            return item;
+        }
     }
 
     /// <summary>Discard commands not yet consumed by a session being retired.</summary>
@@ -168,9 +207,11 @@ public sealed class InputQueue
     {
         lock (gate)
         {
-            foreach (var (_, command) in pending)
-                if (command is PasteText paste) outstandingPasteCharacters -= paste.Text.Length;
+            for (var i = pendingHead; i < pending.Count; i++)
+                if (pending[i].Command is PasteText paste) outstandingPasteCharacters -= paste.Text.Length;
             pending.Clear();
+            pendingHead = 0;
+            Volatile.Write(ref pendingCount, 0);
         }
     }
 

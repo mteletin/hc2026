@@ -13,8 +13,12 @@ public readonly record struct BeeperEdge(long MasterTick, bool Speaker, bool Mic
 
 public record VideoFrame(long MasterTick, int Width, int Height, ReadOnlyMemory<uint> Pixels)
 {
+    /// <summary>True when a hardware display mode (such as the X2 card's polished ULA mode) has already
+    /// upscaled and colour-calibrated this picture so the App's display polish does not upscale it twice.</summary>
+    public bool AlreadyPolished { get; init; }
+
     /// <summary>Creates a detached copy of this frame whose pixel arrays are allocated fresh and never recycled.</summary>
-    public virtual VideoFrame Copy() => new(MasterTick, Width, Height, Pixels.ToArray());
+    public virtual VideoFrame Copy() => new(MasterTick, Width, Height, Pixels.ToArray()) { AlreadyPolished = AlreadyPolished };
 }
 
 /// <summary>An unchanged faithful frame plus a separate, transparent-paper 2x ink surface.
@@ -23,7 +27,7 @@ public sealed record TextOverlayVideoFrame(long MasterTick, int Width, int Heigh
     ReadOnlyMemory<uint> Pixels, VideoFrame TextOverlay) : VideoFrame(MasterTick, Width, Height, Pixels)
 {
     public override TextOverlayVideoFrame Copy() =>
-        new(MasterTick, Width, Height, Pixels.ToArray(), TextOverlay.Copy());
+        new(MasterTick, Width, Height, Pixels.ToArray(), TextOverlay.Copy()) { AlreadyPolished = AlreadyPolished };
 }
 
 /// <summary>Character-granular ULA on the master clock; no CPU, wall-clock or host I/O.</summary>
@@ -170,6 +174,9 @@ public sealed class Ula : IPortDevice
             for (var x = 0; x < 8; x++)
                 raster[RasterWidth * RasterHeight + offset + x] = (bits & (0x80 >> x)) != 0 ? ink : 0;
     }
+
+    /// <summary>The active 6,912-byte ULA screen region (6,144 bitmap + 768 attributes) in main RAM.</summary>
+    internal ReadOnlySpan<byte> ScreenMemory => memory.Ram.Span.Slice(memory.VideoBase, 6912);
 
     /// <summary>Where the 256 by 192 picture starts in the frames published (the X2's pointer is laid over it there).</summary>
     public (int Left, int Top) PictureOrigin { get; private set; } = (48, 40);

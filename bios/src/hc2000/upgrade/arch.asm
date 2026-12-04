@@ -546,6 +546,12 @@ UserOrig EQU 0x3A80
 CrFlags EQU 0x3A81
 XFlags EQU 0x3A82
 CrRemain EQU 0x3A83
+; Date stamps of the file being archived, and the clock an extract started
+; with. StHave bit 0 = create stamp usable, bit 1 = update stamp usable.
+StHave EQU 0x3A87
+StCreate EQU 0x3A88
+StUpdate EQU 0x3A8C
+StPre EQU 0x3A90
 DataBuf EQU 0x4100
 
 Create:
@@ -673,6 +679,9 @@ CrFullMeta:
 CrStoreMeta:
     LD (Recs),A
     CALL MakeFcb
+    ; READ FILE DATE STAMPS (102) fills FCB bytes 12 and 24-32, which overlap the
+    ; fields OPEN keeps for itself, so the stamps are taken before the file opens.
+    CALL CrStamps
     LD DE,Fcb
     LD C,15
     CALL Bdos
@@ -890,8 +899,57 @@ XNm:
     JP NZ,XSkip
     LD A,(ListBuf+20)
     LD (XFlags),A
+    CALL XStamps
     CALL MakeFcbTape
     JP XSave
+
+; The meta block carries the archived stamps when bit 4 of its flags is set:
+; ListBuf+21..24 is creation and +25..28 the last update. Keep the halves that
+; can be given back to the clock, and remember the clock this extract started
+; with, so the machine gets its own time back once the file is written.
+XStamps:
+    XOR A
+    LD (StHave),A
+    CALL IsCpm3
+    RET C
+    LD DE,StPre
+    LD C,105
+    CALL Bdos
+    ; Only a clock that reads as a real date is worth giving back later: a bad
+    ; read leaves the restore off instead of writing garbage into the guest clock.
+    LD HL,StPre
+    CALL StampOk
+    JR NZ,XsNoPre
+    LD A,(StHave)
+    OR 4
+    LD (StHave),A
+XsNoPre:
+    LD A,(XFlags)
+    AND 4
+    JR NZ,XsPre
+    RET
+XsPre:
+    LD A,(XFlags)
+    LD HL,ListBuf+21
+    LD DE,StCreate
+    LD BC,8
+    LDIR
+    LD HL,StCreate
+    CALL StampOk
+    JR NZ,XsUp
+    LD A,(StHave)
+    OR 1
+    LD (StHave),A
+XsUp:
+    LD HL,StUpdate
+    CALL StampOk
+    JR NZ,XsEnd
+    LD A,(StHave)
+    OR 2
+    LD (StHave),A
+XsEnd:
+    RET
+
 XSkip:
     LD A,(LRem)
     LD B,A
@@ -948,6 +1006,15 @@ XSave:
     LD DE,Fcb
     LD C,19
     CALL Bdos
+    ; The clock is set before MAKE so BDOS stamps the creation date from the
+    ; archive, not from the machine's own time.
+    LD A,(StHave)
+    BIT 0,A
+    JR Z,XNoCreate
+    LD DE,StCreate
+    LD C,104
+    CALL Bdos
+XNoCreate:
     LD DE,Fcb
     LD C,22
     CALL Bdos
@@ -1011,6 +1078,63 @@ XMore:
     CALL Bdos
     CP 0xFF
     JP Z,XAbortDisk
+    ; CP/M 3 keeps the update date of a file created in this session at its
+    ; creation date: only a write after a later open refreshes it. So the file is
+    ; reopened at the archived update time and its last record is read back and
+    ; written unchanged, which stamps the update date without touching contents.
+    LD A,(StHave)
+    BIT 1,A
+    JR Z,XUpDone
+    LD DE,StUpdate
+    LD C,104
+    CALL Bdos
+    LD DE,Fcb
+    LD C,15
+    CALL Bdos
+    CP 0xFF
+    JR Z,XUpDone
+    LD DE,Fcb
+    LD C,35
+    CALL Bdos
+    OR A
+    JR NZ,XUpClose
+    LD A,(Fcb+33)
+    LD HL,Fcb+34
+    OR (HL)
+    INC HL
+    OR (HL)
+    JR Z,XUpClose
+    LD HL,Fcb+33
+    DEC (HL)
+    INC HL
+    LD A,(HL)
+    SBC A,0
+    LD (HL),A
+    INC HL
+    LD A,(HL)
+    SBC A,0
+    LD (HL),A
+    LD DE,Dma
+    LD C,26
+    CALL Bdos
+    LD DE,Fcb
+    LD C,33
+    CALL Bdos
+    OR A
+    JR NZ,XUpClose
+    LD DE,Fcb
+    LD C,34
+    CALL Bdos
+XUpClose:
+    LD DE,Fcb
+    LD C,16
+    CALL Bdos
+XUpDone:
+    ; The archive's stamps were only borrowed: put the machine's own clock back,
+    ; so the next file and any later command keep the guest's time. BDOS 104
+    ; zeroes the seconds field, which the archive does not carry. The restore is
+    ; skipped when XStamps never ran (no CP/M 3, no pre-extract clock saved).
+    CALL PutClock
     LD A,(XFlags)
     AND 1
     JR Z,XNoReadOnly
@@ -1093,6 +1217,9 @@ XAbortTape:
 XAbortDisk:
     LD HL,DiskError
 XAbort:
+    ; An extract that stops half way still gives the clock back: the archived
+    ; stamps were borrowed for the file being written, not kept.
+    CALL PutClock
     PUSH HL
     LD DE,Fcb
     LD C,16
@@ -1128,8 +1255,20 @@ NotFound:
     RET
 
 NoRoom:
+    CALL PutClock
     LD DE,NoRoomMsg
     LD C,9
+    CALL Bdos
+    RET
+
+; The borrowed clock goes back to the machine. Called at the end of an extract
+; and on the abort paths, so no file leaves the guest at another date.
+PutClock:
+    LD A,(StHave)
+    BIT 2,A
+    RET Z
+    LD DE,StPre
+    LD C,104
     CALL Bdos
     RET
 
@@ -1476,6 +1615,97 @@ Hz:
     CALL XorRange
     RET
 
+; The stamps BDOS gives for the file being archived (READ FILE DATE STAMPS, 102):
+; FCB+24..27 is creation, FCB+28..31 the last update. They are kept so BuildMeta
+; can put them in the meta block and an extract can hand them back to the clock.
+; A file whose stamps are absent or unusable is archived without the field, so
+; the archive still works: nothing is invented and nothing fails.
+CrStamps:
+    XOR A
+    LD (StHave),A
+    CALL IsCpm3
+    RET C
+    LD DE,Fcb
+    LD C,102
+    CALL Bdos
+    OR A
+    RET NZ
+    LD HL,Fcb+24
+    LD DE,StCreate
+    LD BC,8
+    LDIR
+    LD HL,StCreate
+    CALL StampOk
+    JR NZ,CsUp
+    LD A,1
+    LD (StHave),A
+CsUp:
+    LD HL,StUpdate
+    CALL StampOk
+    JR NZ,CsEnd
+    LD A,(StHave)
+    OR 2
+    LD (StHave),A
+CsEnd:
+    RET
+
+; HL = four stamp bytes: a 16-bit day count (day 1 = 1978-01-01), then the hour
+; and minute as BCD. Z when SET DATE AND TIME (104) can take them back, NZ when
+; they cannot. The day must fall in 1980-01-01 (731) to 2099-12-31 (44560), the
+; years the CP/M 3 date field carries; a stamp outside it is dropped rather than
+; made into a wrong clock.
+
+; Z under CP/M 3, NZ (carry) under CP/M 2.2. GET VERSION NUMBER (12) is the only
+; safe probe: it exists on both, and the date functions (102/104/105) exist only
+; on CP/M 3, where H is 0x30. The archive must never call them on a 2.2 BDOS.
+IsCpm3:
+    LD C,12
+    CALL Bdos
+    CP 0x30
+    RET C
+    XOR A
+    RET
+
+StampOk:
+    LD C,(HL)
+    INC HL
+    LD B,(HL)
+    DEC HL
+    LD A,C
+    SUB 0xDB
+    LD C,A
+    LD A,B
+    SBC A,0x02
+    LD B,A
+    JR C,StampBad
+    LD A,C
+    SUB 0x36
+    LD C,A
+    LD A,B
+    SBC A,0xAB
+    JR NC,StampBad
+    INC HL
+    INC HL
+    LD A,(HL)
+    CP 0x24
+    JR NC,StampBad
+    AND 0x0F
+    CP 10
+    JR NC,StampBad
+    INC HL
+    LD A,(HL)
+    CP 0x60
+    JR NC,StampBad
+    AND 0x0F
+    CP 10
+    JR NC,StampBad
+    XOR A
+    RET
+StampBad:
+    LD A,1
+    OR A
+    RET
+
 BuildMeta:
     LD HL,MetaBuf
     LD B,36
@@ -1502,6 +1732,28 @@ Mz:
     LD (MetaBuf+18),HL
     LD A,(CrFlags)
     LD (MetaBuf+20),A
+    LD A,(StHave)
+    OR A
+    JR Z,MxNoStamp
+    BIT 0,A
+    JR Z,MxUp
+    LD HL,StCreate
+    LD DE,MetaBuf+21
+    LD BC,4
+    LDIR
+MxUp:
+    LD A,(StHave)
+    BIT 1,A
+    JR Z,MxSet
+    LD HL,StUpdate
+    LD DE,MetaBuf+25
+    LD BC,4
+    LDIR
+MxSet:
+    LD A,(MetaBuf+20)
+    OR 4
+    LD (MetaBuf+20),A
+MxNoStamp:
     LD HL,MetaBuf
     LD DE,35
     CALL XorRange

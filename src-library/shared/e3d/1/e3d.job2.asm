@@ -6220,6 +6220,10 @@ E4J_THWP   EQU 0xBFC0     ; the weapon in view: picture (0xFF none), x, y (u16, 
 e4j_th_load:
     LD A,255
     CALL e4j_map1
+    LD HL,E4J_W1+0x3B51
+    LD DE,E4J_THWP
+    LD BC,8
+    LDIR                  ; the weapon in view, after the things' 24
     LD HL,E4J_W1+0x3A00
     LD A,(HL)
     CP E4J_THMAX+1
@@ -6240,7 +6244,42 @@ e4j_tl_len:
     LD HL,E4J_W1+0x3A01
     LD DE,E4J_THTAB+1
     LDIR
-    ; each one's depth: its centre less the eye, onto the forward axis
+e4j_tl_pics:
+    ; the pictures: the level's directory, bytes 20-23
+    CALL e4j_map_page0
+    LD A,(E4J_W1+20)
+    LD (E4J_THPN),A
+    LD A,(E4J_BASE)
+    LD HL,E4J_W1+21
+    ADD A,(HL)
+    LD (E4J_THPP),A
+    LD HL,(E4J_W1+22)
+    LD (E4J_THPO),HL
+    LD A,(E4J_THTAB)
+    OR A
+    RET Z
+    LD A,(E4J_ROWS)
+    OR A
+    RET Z
+    ; Band row-center Y bounds (16ths): minRowY = 16*R0 + 8, maxRowY = 16*(R0 + ROWS - 1) + 8.
+    ; Keep minRowY+1 in E4J_THLO and maxRowY in E4J_THHI for per-band culling below.
+    LD HL,(E4J_R0)
+    CALL e4j_tw_x16
+    LD DE,9
+    ADD HL,DE
+    LD (E4J_THLO),HL      ; minRowY + 1
+    LD A,(E4J_ROWS)
+    DEC A
+    LD L,A
+    LD H,0
+    CALL e4j_tw_x16
+    LD DE,(E4J_THLO)
+    DEC DE                ; minRowY
+    ADD HL,DE
+    LD (E4J_THHI),HL      ; maxRowY
+    ; each one's depth: its centre less the eye, onto the forward axis;
+    ; cull things behind/nearer than E4J_THNEAR+1, with invalid picture,
+    ; vertically outside this band's rows, or horizontally off-screen.
     LD A,(E4J_THTAB)
     LD B,A
     LD IX,E4J_THTAB+1
@@ -6253,6 +6292,57 @@ e4j_tl_z:
     LD IX,E4J_FWD
     CALL e4j_dot12
     POP IX
+    LD (E4J_THZC),DE
+    BIT 7,D
+    JR NZ,e4j_tl_cull
+    LD A,D
+    OR A
+    JR NZ,e4j_tl_chkpic
+    LD A,E
+    CP E4J_THNEAR+1
+    JR C,e4j_tl_cull
+e4j_tl_chkpic:
+    LD A,(IX+6)
+    LD HL,E4J_THPN
+    CP (HL)
+    JR NC,e4j_tl_cull
+    LD (E4J_THPIC),A
+    PUSH IX
+    CALL e4j_th_proj_y
+    JR C,e4j_tl_popcull
+    ; Vertical check against this band's rows [minRowY, maxRowY] before projecting X
+    LD HL,(E4J_THHI)      ; maxRowY
+    LD DE,(E4J_THTP)      ; top
+    CALL e4j_cmp16        ; maxRowY < top? (below band)
+    JR C,e4j_tl_popcull
+    LD HL,(E4J_THTP)
+    LD DE,(E4J_THHT)
+    ADD HL,DE             ; top + height
+    LD DE,(E4J_THLO)      ; minRowY + 1
+    CALL e4j_cmp16        ; top + height <= minRowY? (above band)
+    JR C,e4j_tl_popcull
+    ; Only things overlapping this band need X projection
+    CALL e4j_th_proj_x
+    POP IX
+    JR C,e4j_tl_cull
+    ; Horizontal check against screen [0, 5120]
+    LD HL,5119
+    LD DE,(E4J_THLF)      ; left
+    CALL e4j_cmp16        ; 5119 < left? (left >= 5120, off right)
+    JR C,e4j_tl_cull
+    LD HL,(E4J_THLF)
+    LD DE,(E4J_THWD)
+    ADD HL,DE             ; left + width
+    LD DE,1
+    CALL e4j_cmp16        ; left + width <= 0? (off left)
+    JR NC,e4j_tl_ok
+    JR e4j_tl_cull
+e4j_tl_popcull:
+    POP IX
+e4j_tl_cull:
+    LD (IX+9),0
+e4j_tl_ok:
+    LD DE,(E4J_THZC)
     LD BC,14
     ADD IX,BC
     POP HL
@@ -6261,23 +6351,9 @@ e4j_tl_z:
     LD (HL),D
     INC HL
     POP BC
-    DJNZ e4j_tl_z
-e4j_tl_pics:
-    LD HL,E4J_W1+0x3B51
-    LD DE,E4J_THWP
-    LD BC,8
-    LDIR                  ; the weapon in view, after the things' 24
-    ; the pictures: the level's directory, bytes 20-23
-    CALL e4j_map_page0
-    LD A,(E4J_W1+20)
-    LD (E4J_THPN),A
-    LD A,(E4J_BASE)
-    LD HL,E4J_W1+21
-    ADD A,(HL)
-    LD (E4J_THPP),A
-    LD HL,(E4J_W1+22)
-    LD (E4J_THPO),HL
-    RET
+    DEC B
+    JP NZ,e4j_tl_z
+    JP e4j_map_page0
 
 ; e4j_th_entry: IX = thing THI's entry.
 e4j_th_entry:
@@ -6567,6 +6643,20 @@ e4j_th_one:
     LD A,(IX+8)
     LD (E4J_THFLG),A
     CALL e4j_th_dvec
+    CALL e4j_th_proj
+    RET C
+    ; each band row: c = 16 (R0 + r) + 8 - top, within 0..height-1
+    XOR A
+    LD (E4J_THN),A
+    JP e4j_to_row
+
+; e4j_th_proj: given E4J_DVEC, E4J_THZC, E4J_THPIC, projects the thing into
+; E4J_THSX/SY, E4J_THWD/HT, E4J_THLF/THTP and maps its picture in slot 1.
+; CF = 1 when off-limits (past +-THOFF or size 0 / past THMOST).
+e4j_th_proj:
+    CALL e4j_th_proj_y
+    RET C
+e4j_th_proj_x:
     LD IX,E4J_RIGHT
     CALL e4j_dot12
     CALL e4j_th_q         ; 2560 X / Z
@@ -6574,6 +6664,24 @@ e4j_th_one:
     LD DE,2560
     ADD HL,DE
     LD (E4J_THSX),HL
+    LD A,(E4J_THPW)
+    CALL e4j_th_size
+    RET C
+    LD (E4J_THWD),HL
+    ; left = sx - width / 2
+    SRL H
+    RR L
+    EX DE,HL
+    LD HL,(E4J_THSX)
+    OR A
+    SBC HL,DE
+    LD (E4J_THLF),HL
+    OR A
+    RET
+
+; e4j_th_proj_y: loads picture dims via e4j_th_pic and computes E4J_THSY,
+; E4J_THHT, E4J_THTP. CF = 1 when off-limits.
+e4j_th_proj_y:
     LD IX,E4J_UP
     CALL e4j_dot12
     CALL e4j_th_q
@@ -6584,8 +6692,20 @@ e4j_th_one:
     SBC HL,DE
     LD (E4J_THSY),HL
     CALL e4j_th_pic
-    ; its size on the screen: 10240 w / Z, 10240 h / Z (16ths), 1 to THMOST
-    JR e4j_to_size
+    LD A,(E4J_THPH)
+    CALL e4j_th_size
+    RET C
+    LD (E4J_THHT),HL
+    ; top = sy - height / 2
+    SRL H
+    RR L
+    EX DE,HL
+    LD HL,(E4J_THSY)
+    OR A
+    SBC HL,DE
+    LD (E4J_THTP),HL
+    OR A
+    RET
 
 ; e4j_th_pic: picture THPIC's record into slot 1: THPG its page, THREC it,
 ; THPW and THPH its width and height.
@@ -6620,33 +6740,6 @@ e4j_th_pic:
     LD A,(HL)
     LD (E4J_THPH),A
     RET
-e4j_to_size:
-    LD A,(E4J_THPW)
-    CALL e4j_th_size
-    RET C
-    LD (E4J_THWD),HL
-    LD A,(E4J_THPH)
-    CALL e4j_th_size
-    RET C
-    LD (E4J_THHT),HL
-    ; left = sx - width / 2, top = sy - height / 2
-    LD DE,(E4J_THWD)
-    SRL D
-    RR E
-    LD HL,(E4J_THSX)
-    OR A
-    SBC HL,DE
-    LD (E4J_THLF),HL
-    LD DE,(E4J_THHT)
-    SRL D
-    RR E
-    LD HL,(E4J_THSY)
-    OR A
-    SBC HL,DE
-    LD (E4J_THTP),HL
-    ; each band row: c = 16 (R0 + r) + 8 - top, within 0..height-1
-    XOR A
-    LD (E4J_THN),A
 e4j_to_row:
     LD (E4J_THR),A
     LD L,A

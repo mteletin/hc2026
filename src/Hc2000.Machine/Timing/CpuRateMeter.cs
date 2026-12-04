@@ -69,12 +69,12 @@ public sealed class CpuRateMeter
     private CpuRateSample current;
 
     /// <summary><paramref name="requestedTStatesPerSecond"/>: the exact requested main-CPU rate
-    /// (profile CpuTStatesPerSecond); <paramref name="clockFrequency"/>: the monotonic host
+    /// (profile CpuTStatesPerSecond, or 0 for unrestrained Max); <paramref name="clockFrequency"/>: the monotonic host
     /// clock's frequency (IHostClock.Frequency).</summary>
     public CpuRateMeter(long requestedTStatesPerSecond, long clockFrequency)
     {
-        if (requestedTStatesPerSecond <= 0)
-            throw new ArgumentOutOfRangeException(nameof(requestedTStatesPerSecond), requestedTStatesPerSecond, "The requested rate must be positive.");
+        if (requestedTStatesPerSecond < 0)
+            throw new ArgumentOutOfRangeException(nameof(requestedTStatesPerSecond), requestedTStatesPerSecond, "The requested rate must not be negative.");
         if (clockFrequency <= 0)
             throw new ArgumentOutOfRangeException(nameof(clockFrequency), clockFrequency, "The host clock frequency must be positive.");
         requested = requestedTStatesPerSecond;
@@ -85,18 +85,21 @@ public sealed class CpuRateMeter
     /// <summary>The latest immutable sample; 0 achieved/frame values while warming up.</summary>
     public CpuRateSample Latest => Volatile.Read(ref current);
 
-    /// <summary>The current requested T-states per second (updated by <see cref="SetRequested"/>).</summary>
+    /// <summary>The current requested T-states per second (0 when unrestrained; updated by <see cref="SetRequested"/>).</summary>
     public long RequestedTStatesPerSecond => Volatile.Read(ref requested);
 
     /// <summary>The requested rate changed (a runtime speed switch, or a rebase after load):
-    /// refresh the sample and start a fresh window so two rates never mix in one window.</summary>
+    /// refresh the sample and start a fresh window so two rates never mix in one window. Pass 0 for unrestrained Max.</summary>
     public void SetRequested(long requestedTStatesPerSecond)
     {
-        if (requestedTStatesPerSecond <= 0)
-            throw new ArgumentOutOfRangeException(nameof(requestedTStatesPerSecond), requestedTStatesPerSecond, "The requested rate must be positive.");
+        if (requestedTStatesPerSecond < 0)
+            throw new ArgumentOutOfRangeException(nameof(requestedTStatesPerSecond), requestedTStatesPerSecond, "The requested rate must not be negative.");
         Volatile.Write(ref requested, requestedTStatesPerSecond);
         ClearWindow();
     }
+
+    /// <summary>Switches the meter to unrestrained Max reporting (no target rate, never overloaded).</summary>
+    public void SetUnrestrained() => SetRequested(0);
 
     /// <summary>Emulation-owner feed, once per rendered frame.
     /// <paramref name="hostTicks"/>: the monotonic host tick (IHostClock.Now);
@@ -172,7 +175,7 @@ public sealed class CpuRateMeter
         }
         var achieved = (double)(latest.TStates - anchorTStates) * (double)frequency / (double)elapsed;
         var frameHz = (double)(latest.Frames - anchorFrames) * (double)frequency / (double)elapsed;
-        var overloaded = achieved < (double)requested * (1.0 - OverloadTolerance);
+        var overloaded = requested > 0 && achieved < (double)requested * (1.0 - OverloadTolerance);
         // The stated window is the actual span measured (>= WindowMs; longer on a slow host).
         var windowMs = (int)(elapsed * 1000 / (long)frequency);
         Volatile.Write(ref current, new CpuRateSample(requested, achieved, frameHz, false, overloaded, windowMs));

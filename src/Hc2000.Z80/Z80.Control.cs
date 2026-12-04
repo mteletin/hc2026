@@ -5,13 +5,13 @@ public sealed partial class Z80
     private int eiDelay;
     private bool lastLdAiOrR;
     internal bool EiPending { get => eiDelay != 0; set => eiDelay = value ? 1 : 0; }
-    public bool LdAirPending { get => lastLdAiOrR; set => lastLdAiOrR = value; }
+    internal bool LdAirPending { get => lastLdAiOrR; set => lastLdAiOrR = value; }
     /// <summary>Full-width EI delay counter for snapshot capture/restore; 0 when EI is not pending.</summary>
-    public int EiDelayRaw { get => eiDelay; set => eiDelay = value; }
+    internal int EiDelayRaw { get => eiDelay; set => eiDelay = value; }
     /// <summary>Pending NMI edge for snapshot capture/restore.</summary>
-    public bool NmiPendingState { get => nmiPending; set => nmiPending = value; }
+    internal bool NmiPendingState { get => nmiPending; set => nmiPending = value; }
     /// <summary>Enable the NMOS LD A,I / LD A,R interrupt parity quirk.</summary>
-    public bool NmosLdAirInterruptBug { get; set; } = true;
+    internal bool NmosLdAirInterruptBug { get; set; } = true;
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     private void Push(ushort value)

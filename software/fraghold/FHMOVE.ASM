@@ -541,6 +541,14 @@ pl_physics:
     LD (G_T+28),HL
     LD HL,(E3D_CAMZ)
     LD (G_T+30),HL
+    ; skip horizontal slide/collision when stationary on X and Z
+    LD HL,(G_T+24)
+    LD A,H
+    OR L
+    LD HL,(G_T+26)
+    OR H
+    OR L
+    JR Z,pp_zok
     LD A,(IY+PL_CROUCH)
     OR A
     JR Z,pp_upright

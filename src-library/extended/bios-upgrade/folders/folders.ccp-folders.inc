@@ -837,6 +837,8 @@ FolderBatchEchoNext:
 ; FolderRunHere: before starting a loaded program, return to the folder the
 ; command was typed in, so the program runs where the user is. Clobbers A, BC, DE.
 FolderRunHere:
+    LD C,121                      ; LoadFunction: the program is at 0100h (X4's glue, BDOS.SYS)
+    CALL 5
     JP FolderRestore
 
 FolderSaved: DB 0xFF

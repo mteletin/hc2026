@@ -4,6 +4,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input.Platform;
 using Avalonia.Layout;
+using Hc2000.Machine;
 using Hc2000.Machine.Capabilities;
 
 namespace Hc2000.App.Configuration;
@@ -28,7 +29,9 @@ public sealed partial class StartupHardwarePanel : UserControl
         new("hc2000-v2", "ORIGINAL", "64K", "Classic HC2000", "The machine as built: BASIC at power-on, 64 KiB RAM, floppy A: and B:, CP/M 2.2", false),
         new("hc2000-v2-ram-banks-v1", "ORIGINAL", "64K + 1M", "Banked RAM", "64 KiB + 1 MiB in banks the program selects", false),
         new("hc2000-v2-hdd-v1", "STORAGE", "HDD", "Hard disk", "64 KiB RAM with hard disks C: to F:", false),
-        new("hc2000-v2-hdd-cpm3-v1", "STORAGE", "HDD · CP/M 3", "Hard disk, CP/M 3 from C:", "Nonbanked CP/M 3; supply a prepared 8 MiB C: image", false),
+        new("hc2000-v2-hdd-cpm3-v1", "STORAGE", "HDD · CP/M 3", "Hard disk, CP/M 3 from C:", "Nonbanked CP/M 3 from its prepared 8 MiB C:, no floppy needed", false),
+        new("hc2000-v2-banked-cpm3-v1", "STORAGE", "HDD · CP/M 3 · 2×64K", "Banked CP/M 3 from C:",
+            "Banked CP/M 3 in two 64 KiB banks with a 48 KiB TPA, from its prepared 8 MiB C:", false),
         new("hc2000-v2-hdd-cboot-v1", "STORAGE", "HDD · CP/M", "Hard disk, CP/M from C:", "64 KiB RAM with hard disks C: to F:; boots CP/M from C: at every reset, no floppy needed", false),
         new("hc2000-v2-blockport-v1", "STORAGE", "BLOCK", "Block disk", "64 KiB RAM with the block disk controller", false),
         new("hc2000-v2-tape-control-v1", "STORAGE", "TAPE", "Tape control", "64 KiB RAM with the tape control port", false),
@@ -39,6 +42,8 @@ public sealed partial class StartupHardwarePanel : UserControl
         new("hc2000-v2-paged-expansion-v1", "EXPERIMENTAL", "1G · ×16", "16 expansion CPUs", "1 GiB with sixteen side Z80 processors", true),
         new("hc2000-v2-full-workstation-v1", "WORKSTATION", "1G · C-F · M · TAPE · VGA · NET · ×16", "Full workstation",
             "CP/M from C: with 1 GiB, C: to F:, the 8 MiB M: drive, the tape, the VGA screen, sound, the network and sixteen side Z80 processors", true),
+        new("hc2000-v2-cpm3-workstation-v1", "WORKSTATION", "1G · C-F · M · VGA · NET · ×16 · CP/M 3", "CP/M 3 workstation",
+            "Nonbanked CP/M 3 from C: on the full workstation's hardware: 1 GiB, C: to F:, the 8 MiB M: drive, the VGA screen, sound, the network and sixteen side Z80 processors", true),
         new("hc2000-v2-combined-workstation-v2", "WORKSTATION", "1G · C-F · M · TAPE · ×16", "CP/M workstation",
             "1 GiB with C: to F: hard disks, the 8 MiB M: drive, a CP/M tape volume and sixteen side Z80 processors", true),
         new("hc2000-v2-paged-expansion-x5-v1", "EXPERIMENTAL", "1G · X5", "X5 managed CPUs", "16 compute CPUs and 0–8 driver CPUs", true),
@@ -49,7 +54,7 @@ public sealed partial class StartupHardwarePanel : UserControl
     /// <summary>The turbo multipliers the catalog admits for <paramref name="profile"/>: "1" alone when it admits none.</summary>
     public static IReadOnlyList<string> TurboValues(string profile)
     {
-        if (profile == "hc2000-v2-hdd-cpm3-v1") return ["1"];
+        if (profile is "hc2000-v2-hdd-cpm3-v1" or "hc2000-v2-banked-cpm3-v1" or "hc2000-v2-cpm3-workstation-v1") return ["1"];
         var set = CapabilityCatalog.FromProfile(profile) ?? throw new ArgumentException("Unknown profile " + profile, nameof(profile));
         return CapabilityCatalog.Find("cpu-turbo")!.AdmittedValues
             .Where(value => CapabilityCatalog.Validate(set.With("cpu-turbo", value)) is null).ToArray();
@@ -58,7 +63,7 @@ public sealed partial class StartupHardwarePanel : UserControl
     /// <summary>The command-line flags that build the same machine (text overlay is a display choice, not hardware).</summary>
     public static string CommandLine(string profile, int turbo = 1, int driverCount = 0, bool x2Vga = false, bool x3Sound = false, bool x4Math = false, bool x6Net = false)
     {
-        if (profile == "hc2000-v2-hdd-cpm3-v1") return ""; // Startup profile only; --cpm-cold-boot selects CP/M 2.2.
+        if (profile is "hc2000-v2-hdd-cpm3-v1" or "hc2000-v2-banked-cpm3-v1" or "hc2000-v2-cpm3-workstation-v1") return ""; // Startup profiles only; --cpm-cold-boot selects CP/M 2.2.
         var set = CapabilityCatalog.FromProfile(profile, cpuTurbo: turbo, driverCount: driverCount, x2Vga: x2Vga, x3Sound: x3Sound, x4Math: x4Math, x6Net: x6Net) ?? throw new ArgumentException("Unknown profile " + profile, nameof(profile));
         var flags = new List<string>();
         foreach (var row in CapabilityCatalog.SurfaceRows)
@@ -112,8 +117,8 @@ public sealed partial class StartupHardwarePanel : UserControl
 
     /// <summary>True when the selected machine takes the raw HDD volumes (the raw HDD, X5 HDD and C:-boot profiles, the
     /// combined workstation or the full workstation).</summary>
-    public bool HddEnabled => selectedProfile is "hc2000-v2-hdd-v1" or "hc2000-v2-paged-expansion-x5-hdd-guest-v1" or "hc2000-v2-hdd-cboot-v1" or "hc2000-v2-hdd-cpm3-v1"
-        or "hc2000-v2-combined-workstation-v1" or "hc2000-v2-combined-workstation-v2" or "hc2000-v2-full-workstation-v1";
+    public bool HddEnabled => selectedProfile is "hc2000-v2-hdd-v1" or "hc2000-v2-paged-expansion-x5-hdd-guest-v1" or "hc2000-v2-hdd-cboot-v1" or "hc2000-v2-hdd-cpm3-v1" or "hc2000-v2-banked-cpm3-v1"
+        or "hc2000-v2-combined-workstation-v1" or "hc2000-v2-combined-workstation-v2" || MachineProfile.IsFullWorkstation(selectedProfile);
 
     /// <summary>The selected admitted profile; null while an unsupported stored profile awaits a choice.</summary>
     public string? SelectedProfile => selectedProfile;
@@ -322,15 +327,16 @@ public sealed partial class StartupHardwarePanel : UserControl
         var turboBefore = selectedTurbo;
         var before = selectedProfile;
         selectedProfile = profile;
-        // The full workstation comes with every card on: two driver units, X2, X3 and X6 with the gateway
-        // (hc2000-full-workstation-default). X4 is not part of it.
-        if (profile == "hc2000-v2-full-workstation-v1" && before != profile)
-        { selectedDriverCount = 2; selectedX2Vga = selectedX3Sound = selectedX6Net = selectedX6Gateway = true; }
-        if (profile is not ("hc2000-v2-paged-expansion-x5-v1" or "hc2000-v2-paged-expansion-x5-hdd-guest-v1" or "hc2000-v2-full-workstation-v1"))
+        // The full workstation (CP/M 2.9 and CP/M 3) comes with every card on: two driver units, X2, X3, X4 and X6
+        // with the gateway (hc2000-full-workstation-default, hc2000-x4-workstation); the X5 machine with its hard
+        // disk has X4 too.
+        if (MachineProfile.IsFullWorkstation(profile) && before != profile)
+        { selectedDriverCount = 2; selectedX2Vga = selectedX3Sound = selectedX4Math = selectedX6Net = selectedX6Gateway = true; }
+        if (profile == "hc2000-v2-paged-expansion-x5-hdd-guest-v1" && before != profile) selectedX4Math = true;
+        if (profile is not ("hc2000-v2-paged-expansion-x5-v1" or "hc2000-v2-paged-expansion-x5-hdd-guest-v1") && !MachineProfile.IsFullWorkstation(profile))
         { selectedDriverCount = 0; selectedX2Vga = false; selectedX3Sound = false; selectedX4Math = false; selectedX6Net = false; }
         if (profile == "hc2000-v2-paged-expansion-x5-hdd-guest-v1")
-            selectedX2Vga = selectedX3Sound = selectedX4Math = false;
-        if (profile == "hc2000-v2-full-workstation-v1") selectedX4Math = false;
+            selectedX2Vga = selectedX3Sound = false;
         if (!TurboValues(profile).Contains(selectedTurbo.ToString(CultureInfo.InvariantCulture))) selectedTurbo = 1;
         turboReset.IsVisible = turboBefore != 1 && selectedTurbo == 1;
         userChanged = true;
@@ -357,9 +363,10 @@ public sealed partial class StartupHardwarePanel : UserControl
             }
             var values = TurboValues(selectedProfile);
             driverRow.IsVisible = selectedProfile is "hc2000-v2-paged-expansion-x5-v1" or "hc2000-v2-paged-expansion-x5-hdd-guest-v1"
-                or "hc2000-v2-full-workstation-v1";
-            x2Vga.IsVisible = x3Sound.IsVisible = x4Math.IsVisible = selectedProfile != "hc2000-v2-paged-expansion-x5-hdd-guest-v1";
-            if (selectedProfile == "hc2000-v2-full-workstation-v1") x4Math.IsVisible = false;
+                || MachineProfile.IsFullWorkstation(selectedProfile);
+            x2Vga.IsVisible = x3Sound.IsVisible = selectedProfile != "hc2000-v2-paged-expansion-x5-hdd-guest-v1";
+            x4Math.IsVisible = selectedProfile is "hc2000-v2-paged-expansion-x5-v1" or "hc2000-v2-paged-expansion-x5-hdd-guest-v1"
+                || MachineProfile.IsFullWorkstation(selectedProfile);
             driverCount.SelectedItem = selectedDriverCount.ToString(CultureInfo.InvariantCulture);
             x2Vga.IsChecked = selectedX2Vga;
             x3Sound.IsChecked = selectedX3Sound;
@@ -376,9 +383,9 @@ public sealed partial class StartupHardwarePanel : UserControl
             }
             title.Text = Cards.First(card => card.Profile == selectedProfile).Title;
             description.Text = Describe(selectedProfile, selectedTurbo);
-            var hasCommandLine = selectedProfile != "hc2000-v2-hdd-cpm3-v1";
+            var hasCommandLine = selectedProfile is not ("hc2000-v2-hdd-cpm3-v1" or "hc2000-v2-banked-cpm3-v1" or "hc2000-v2-cpm3-workstation-v1");
             copyCommandLine.IsEnabled = hasCommandLine;
-            commandLine.Text = !hasCommandLine ? "Select this profile here and supply a prepared raw C: image."
+            commandLine.Text = !hasCommandLine ? "Select this profile here: it starts from its prepared raw C: image (Media can swap it)."
                 : CommandLine(selectedProfile, selectedTurbo, selectedDriverCount, selectedX2Vga, selectedX3Sound, selectedX4Math, selectedX6Net) is { Length: > 0 } flags ? flags : "(no flags: the default machine)";
         }
         finally { seeding = wasSeeding; }
@@ -401,7 +408,9 @@ public sealed partial class StartupHardwarePanel : UserControl
         "hc2000-v2-hdd-v1" => "64 KiB RAM plus the raw HDD controller. An empty draft gets the bundled C: utilities and formatted empty D:/E:/F: volumes; change them in Media. The original BIOS does not read the hard disk, so guest software is needed. Guest writes go to private copies, never to installed images; live switching and HDD snapshots are not available.",
         "hc2000-v2-combined-workstation-v1" => "The qualified combined CP/M workstation: the 1 GiB paged store with the 8 MiB M: (pages 0-511), four raw 8 MiB hard-disk volumes C: to F:, the CP/M tape volume on its free letter and the sixteen side Z80 processors. CPU turbo is not composed; guest software installs the C-F, tape and compute doors. Each machine allocates a contiguous 1 GiB store at Start.",
         "hc2000-v2-combined-workstation-v2" => "The qualified combined CP/M workstation: the 1 GiB paged store with the 8 MiB M: (pages 0-511), four raw 8 MiB hard-disk volumes C: to F:, the CP/M tape volume on its free letter and the sixteen side Z80 processors. C-F uses the guest driver, so the HDINST resident installs the drives in a guest session; host-side live switching is refused for this machine. CPU turbo is not composed. Each machine allocates a contiguous 1 GiB store at Start.",
-        "hc2000-v2-hdd-cpm3-v1" => "Boots nonbanked CP/M 3 from a prepared raw 8 MiB C: image. No floppy is needed.",
+        "hc2000-v2-hdd-cpm3-v1" => "Boots nonbanked CP/M 3 from its prepared raw 8 MiB C: image, which the App supplies (Media can swap it): a 42 KiB TPA (0100-A8FF). No floppy is needed.",
+        "hc2000-v2-cpm3-workstation-v1" => "The CP/M 3 workstation: the full workstation's hardware (1 GiB of paged RAM, hard disks C: to F:, the 8 MiB M: drive, the tape, the VGA screen, sound, the network card and sixteen side Z80 processors) booting nonbanked CP/M 3 from its prepared C: image, which the App supplies. The console comes up on the VGA screen (DEVICE CONOUT:=CRT moves it to the HC screen), M: is the RAM drive, a tape volume mounted from the cassette is a drive, the side processors and the sound card run XJOB and TRACKER, and NETX6, CURL and SSH reach the network; the TPA is 0100-A6FF. Each machine allocates a contiguous 1 GiB store at Start.",
+        "hc2000-v2-banked-cpm3-v1" => "Boots banked CP/M 3 (CP/M Plus) from its prepared raw 8 MiB C: image, which the App supplies (Media can swap it): two 64 KiB banks switched on port 8F, the system in bank 0 and common memory, a 48 KiB TPA (0100-BFFF) in bank 1. No floppy is needed.",
         "hc2000-v2-hdd-cboot-v1" => "64 KiB RAM, the raw HDD controller and the direct-C:-boot CP/M ROM. At power-on and at every reset the machine enters the CP/M boot stub, which loads the boot image from C: and starts CP/M there - no floppy needed. C: must keep its boot image; guest writes go to private copies, never to installed images.",
         "hc2000-v2-full-workstation-v1" => "The full workstation: CP/M boots from C: at power-on and at every reset, into the folder shell, with 1 GiB of paged RAM, hard disks C: to F:, the 8 MiB M: drive, the CP/M tape volume, the VGA screen, sound, the network card with the gateway on and sixteen side Z80 processors. The drives run from paged RAM, so CP/M programs keep the stock TPA. Live HDD switching and snapshots are unavailable. Each machine allocates a contiguous 1 GiB store at Start.",
         _ => "This stored hardware is not supported by ordinary Start."

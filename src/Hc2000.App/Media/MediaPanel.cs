@@ -89,7 +89,12 @@ public sealed class MediaPanel : StackPanel
     public MediaPanel()
     {
         Spacing = 6;
-        hddPanel.Observed += reply => { observedHdd = reply; RenderAdditionalDrives(); };
+        hddPanel.Observed += reply =>
+        {
+            if (SameHddDrives(observedHdd, reply)) return;
+            observedHdd = reply;
+            RenderAdditionalDrives();
+        };
         ToolTip.SetTip(notice, notice.Text);
         notice.PropertyChanged += (_, change) =>
         {
@@ -454,13 +459,17 @@ public sealed class MediaPanel : StackPanel
     // State, panels and labels only; no throw, so the reserved path can run its outcome hook before a refused reply throws.
     private void ApplyReplyState(MediaReply reply)
     {
-        if (!SameTapeVolumes(state?.TapeVolume, reply.TapeVolume))
+        var tapeChanged = !SameTapeVolumes(state?.TapeVolume, reply.TapeVolume);
+        if (tapeChanged)
             RenderTapeVolumes(reply.TapeVolume);
         state = reply;
         deckPanel.Observe(reply.Tape);
         hddPanel.Observe(reply.Hdd);
-        observedTapeVolume = reply.TapeVolume;
-        RenderAdditionalDrives();
+        if (tapeChanged || !SameTapeVolumes(observedTapeVolume, reply.TapeVolume))
+        {
+            observedTapeVolume = reply.TapeVolume;
+            RenderAdditionalDrives();
+        }
         updating = true;
         try
         {
@@ -526,6 +535,14 @@ public sealed class MediaPanel : StackPanel
             row.Children.Add(unmount);
             additionalDriveRows.Children.Add(row);
         }
+    }
+
+    private static bool SameHddDrives(HddReply? previous, HddReply? current)
+    {
+        if (previous is null || current is null) return previous is null && current is null;
+        if (previous.Drives.IsDefault || current.Drives.IsDefault)
+            return previous.Drives.IsDefault && current.Drives.IsDefault;
+        return previous.Drives.SequenceEqual(current.Drives);
     }
 
     private static bool SameTapeVolumes(TapeVolumeView? previous, TapeVolumeView? current)

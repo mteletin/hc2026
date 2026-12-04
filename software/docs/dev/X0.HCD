@@ -107,7 +107,13 @@ source in bits 0-4.
 | 2 | a unit waits for mail |
 | 3 | a DMA transfer finished |
 | 4 | the X2 card presented a frame |
+| 5 | the X2 card showed the frame |
 | 6 | the [mouse](dev/MOUSE) changed |
+| 7 | the X2 card is free for the next command |
+
+Do not spin on 77FDh or a card's status port while waiting for a unit, DMA or the X2 card: include
+`rowwait/1/rowwait.inc` from D:/lib/shared (see [timing](dev/TIMING)), which enables 7F9Dh, HALTs
+until the wanted class arrives and restores the previous interrupt handler on return.
 
 ## Where the sources are
 X0 is part of the emulator. D:/lib/tools/XJOB.ASM is a complete CP/M program that loads a job into unit 1, mails it, starts it, waits for the answer,
@@ -119,3 +125,21 @@ sources: side-worker (SWCYCLE, one job and its checks), side-compute and lending
 X0 has no driver: programs reach the units through the root's ports. The jobs and programs for the
 side Z80s are not built on the machine yet; XJOB is made when the emulator is built (see [building
 on the machine](cpm/BUILD)).
+
+## Turbo core at 140 and 280 MHz
+At 140 MHz and 280 MHz, compute units run on a decoded-block turbo core
+that translates Z80 blocks into host code. To maximize throughput, the
+turbo core omits hardware details that side-unit programs do not need:
+- R register: does not increment on every opcode fetch (retains its
+  value unless explicitly written).
+- Undocumented flag bits 3 and 5: not computed or preserved across
+  arithmetic and logic instructions.
+- MEMPTR: internal 16-bit register not emulated.
+- Q register: internal flag latch not emulated.
+- Mid-block interrupts: interrupts and horizons are checked at block
+  boundaries rather than after individual instructions.
+
+Programs that depend on these details should run at the faithful speeds.
+The main CPU and side units at faithful speeds keep the exact
+cycle-by-cycle interpreter, and the turbo core can also be turned off
+via the emulator's TurboCore configuration setting.

@@ -26,6 +26,7 @@ INCLUDE "ws.bdos.inc"
 INCLUDE "../v2/vga.inc"
 INCLUDE "../v2/vga.set.inc"
 INCLUDE "ws.vga.inc"
+INCLUDE "ws.screen.inc"
 WsPayloadEnd:
 ASSERT WsPayloadEnd <= FolderHook
 INCLUDE "../folders/folders.boot.inc"

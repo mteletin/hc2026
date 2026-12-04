@@ -13,7 +13,8 @@ public static class BuildCommand
         + "       hc build --facts <name>   (print the target's targets.inc)";
 
     /// <summary>One recipe: a manifest row (contract v7) as the build reads it.</summary>
-    public sealed record Recipe(string Category, string Name, string Path, IReadOnlyList<string> Targets, int? OriginalBytes, string? OriginalSha256);
+    public sealed record Recipe(string Category, string Name, string Path, IReadOnlyList<string> Targets, int? OriginalBytes, string? OriginalSha256,
+        string Publish = "house", string? Description = null);
 
     /// <summary>What one recipe's build gave: its bytes, or why there are none.</summary>
     public sealed record Built(Recipe Recipe, byte[]? Bytes, string Outcome, bool Failed);
@@ -120,7 +121,9 @@ public static class BuildCommand
                 int? bytes = entry.TryGetProperty("originalBytes", out var size) ? size.GetInt32() : null;
                 string? sha = entry.TryGetProperty("originalSha256", out var hash) ? hash.GetString() : null;
                 recipes.Add(new(category, entry.GetProperty("name").GetString()!, entry.GetProperty("path").GetString()!,
-                    [.. entry.GetProperty("targets").EnumerateArray().Select(name => name.GetString()!)], bytes, sha));
+                    [.. entry.GetProperty("targets").EnumerateArray().Select(name => name.GetString()!)], bytes, sha,
+                    entry.TryGetProperty("publish", out var publish) ? publish.GetString() ?? "house" : "house",
+                    entry.TryGetProperty("description", out var description) ? description.GetString() : null));
             }
         }
         return recipes;

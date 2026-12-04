@@ -44,7 +44,7 @@ public partial class MainWindow
     // Turbo's 280 MHz (there Turbo would change nothing, and its off state could never show).
     private MachineConfiguration? TurboTarget(MachineSession session) =>
         RunningConfiguration(session) is { } configuration && MachineProfile.IsExtended(configuration.Profile)
-            && MainCpuSpeedInfo.Resolve(configuration.MainCpuTarget, configuration.Profile) != MainCpuSpeed.MHz280
+            && MainCpuSpeedInfo.Resolve(configuration.MainCpuTarget, configuration.Profile) is not (MainCpuSpeed.MHz280 or MainCpuSpeed.Max)
             ? configuration : null;
 
     // The machines the boot check's advice is for: those that start CP/M. On the BASIC expansion machines the ROM's tape

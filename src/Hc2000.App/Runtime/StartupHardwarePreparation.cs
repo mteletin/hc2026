@@ -19,19 +19,24 @@ public static class StartupHardwarePreparation
         configuration.ValidateEffective();
         verifiedRoms.Profile.Validate();
         const string cpm3 = "hc2000-v2-hdd-cpm3-v1";
-        if ((configuration.Profile == cpm3) != (verifiedRoms.Profile.Name == cpm3))
+        const string banked = "hc2000-v2-banked-cpm3-v1";
+        const string cpm3Workstation = MachineProfile.Cpm3WorkstationName;
+        var anyCpm3 = configuration.Profile is cpm3 or banked or cpm3Workstation;
+        if ((configuration.Profile == cpm3) != (verifiedRoms.Profile.Name == cpm3)
+            || (configuration.Profile == banked) != (verifiedRoms.Profile.Name == banked)
+            || (configuration.Profile == cpm3Workstation) != (verifiedRoms.Profile.Name == cpm3Workstation))
             throw new ArgumentException("The CP/M 3 profile requires its matching ROM map.", nameof(verifiedRoms));
         if (verifiedRoms.Profile.Name != MachineProfile.Hc2000V2.Name
             && verifiedRoms.Profile.Name != MachineProfile.Hc2000V2HddCbootV1.Name
-            && verifiedRoms.Profile.Name != cpm3
+            && verifiedRoms.Profile.Name != cpm3 && verifiedRoms.Profile.Name != banked && verifiedRoms.Profile.Name != cpm3Workstation
             || verifiedRoms.Basic.Length != 0x4000 || verifiedRoms.Cpm.Length != 0x4000 || verifiedRoms.If1.Length != 0x4000)
             throw new ArgumentException("Cold Start requires the verified whole-chip v2 ROM map.", nameof(verifiedRoms));
-        if (configuration.Profile == cpm3 && (!configuration.Hdd.Any(h => h.Slot == "C")
+        if (anyCpm3 && (!configuration.Hdd.Any(h => h.Slot == "C")
             || configuration.Hdd.Any(h => h.Volume is not null)))
             throw new IOException("CP/M 3 requires a prepared raw 8 MiB C: image and cannot use named volumes.");
         var x5Hdd = configuration.Profile == "hc2000-v2-paged-expansion-x5-hdd-guest-v1";
-        var fullWorkstation = configuration.Profile == "hc2000-v2-full-workstation-v1";
-        if (configuration.Profile is not ("hc2000-v2-hdd-v1" or "hc2000-v2-hdd-cboot-v1" or cpm3 or "hc2000-v2-combined-workstation-v1"
+        var fullWorkstation = MachineProfile.IsFullWorkstation(configuration.Profile);
+        if (configuration.Profile is not ("hc2000-v2-hdd-v1" or "hc2000-v2-hdd-cboot-v1" or cpm3 or banked or "hc2000-v2-combined-workstation-v1"
                 or "hc2000-v2-combined-workstation-v2") && !x5Hdd && !fullWorkstation)
             return BasicMachineComposition.PrepareRamWholeChipV2(verifiedRoms, configuration.Profile, configuration.TextOverlay,
                 configuration.CpuTurboMultiplier, configuration.ExpansionDriverCount, configuration.X2Vga, configuration.X3Sound, configuration.X4Math,
@@ -71,10 +76,11 @@ public static class StartupHardwarePreparation
             if (fullWorkstation)
                 return BasicMachineComposition.PrepareAdmittedFullWorkstationMapWholeChipV2(verifiedRoms, volume,
                     configuration.ExpansionDriverCount, configuration.X2Vga, configuration.X3Sound, configuration.X6Net,
-                    configuration.TextOverlay, configuration.MainCpuTarget);
+                    configuration.TextOverlay, configuration.MainCpuTarget, configuration.X4Math);
             if (x5Hdd)
                 return BasicMachineComposition.PrepareAdmittedX5HddMapWholeChipV2(verifiedRoms, volume,
-                    configuration.TextOverlay, configuration.ExpansionDriverCount, configuration.X6Net, configuration.MainCpuTarget);
+                    configuration.TextOverlay, configuration.ExpansionDriverCount, configuration.X6Net, configuration.MainCpuTarget,
+                    configuration.X4Math);
             return BasicMachineComposition.PrepareAdmittedHddMapWholeChipV2(verifiedRoms, volume, configuration.MainCpuTarget,
                 combined ? MachineProfile.Hc2000V2CombinedWorkstationV2 : null);
         }
@@ -101,10 +107,11 @@ public static class StartupHardwarePreparation
         cancellation.ThrowIfCancellationRequested();
         if (fullWorkstation)
             return BasicMachineComposition.PrepareFullWorkstationWholeChipV2(verifiedRoms, images, configuration.ExpansionDriverCount,
-                configuration.X2Vga, configuration.X3Sound, configuration.X6Net, configuration.TextOverlay, configuration.MainCpuTarget);
+                configuration.X2Vga, configuration.X3Sound, configuration.X6Net, configuration.TextOverlay, configuration.MainCpuTarget,
+                configuration.X4Math);
         if (x5Hdd)
             return BasicMachineComposition.PrepareX5HddWholeChipV2(verifiedRoms, images, configuration.TextOverlay,
-                configuration.ExpansionDriverCount, configuration.X6Net, configuration.MainCpuTarget);
+                configuration.ExpansionDriverCount, configuration.X6Net, configuration.MainCpuTarget, configuration.X4Math);
         // The raw HDD and C:-boot identities follow the ROM map (adopt: null); the combined names keep their own.
         return BasicMachineComposition.PrepareHddWholeChipV2(verifiedRoms, images, configuration.TextOverlay, configuration.CpuTurboMultiplier,
             configuration.Profile switch

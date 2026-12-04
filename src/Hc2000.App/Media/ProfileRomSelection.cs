@@ -103,6 +103,20 @@ public static class ProfileRomSelection
             return (profile, basic, cpm, if1);
         }
 
+        /// <summary>The banked CP/M 3 identity: the same C:-boot CP/M 3 ROM map, with the two 64 KiB banks on port 8F.</summary>
+        public static (MachineProfile Profile, byte[] Basic, byte[] Cpm, byte[] If1) LoadCpm3BankedV1(string assetRoot)
+        {
+            var (_, basic, cpm, if1) = LoadCpm3V1(assetRoot);
+            return (MachineProfile.Hc2000V2BankedCpm3V1, basic, cpm, if1);
+        }
+
+        /// <summary>The CP/M 3 workstation: the CP/M 3 C:-boot ROM map on the full workstation's hardware.</summary>
+        public static (MachineProfile Profile, byte[] Basic, byte[] Cpm, byte[] If1) LoadCpm3WorkstationV1(string assetRoot)
+        {
+            var (_, basic, cpm, if1) = LoadCpm3V1(assetRoot);
+            return (MachineProfile.Hc2000V2Cpm3WorkstationV1, basic, cpm, if1);
+        }
+
         private static byte[] LoadChip(string assetRoot, string sourcePath, string expectedSha, string mismatchAdvice)
         {
             if (string.IsNullOrWhiteSpace(assetRoot)) throw new ArgumentException("Choose the asset root containing roms/hc2000/.", nameof(assetRoot));

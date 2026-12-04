@@ -24,3 +24,4 @@ build/guest-payload/** -text
 # DRI CP/M 3 system originals: byte-exact, never normalized
 disks/cpm3/** -text
 *.hlp -text
+disks/cpm3/BNKBDOS3.SPR -text

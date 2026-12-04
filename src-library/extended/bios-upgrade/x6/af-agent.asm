@@ -72,6 +72,7 @@ Tail   EQU 0x0080
 DefDma EQU 0x0080
     INCLUDE "../../../shared/targets/hc2000-v2/targets.inc"
     INCLUDE "../../../shared/machineid/1/machineid.inc"
+    INCLUDE "../../../shared/clock/1/clock.inc"
 
 ; The session slot, the screen, the colours. The session's own default
 ; colours are white on black, as most remote programs expect; CP/M's are
@@ -121,10 +122,9 @@ X6UseDefault EQU 0x17
 ; SHARE: how the session's drive share stands (hc2000-remote-drive-mount):
 ; stage 0 none, 1 asked, 2 ready (the port), 3 mounted, 4 unavailable.
 X6Share      EQU 0x18
-SharePolls   EQU 400        ; about five seconds of machine time
 SendRoom  EQU 52         ; keys are read while SendBuf has room for one sequence
 SendMax   EQU 60
-ConnPolls EQU 6000
+ConnMs    EQU 30000      ; the connection's wait, by the clock (clock.inc)
 PrefixKey EQU 0x1D       ; ^]
 CfgMax    EQU 4096
 
@@ -417,8 +417,9 @@ ConnectGo:
     RET NZ
 ; STATUS until open (2). Connecting (1) waits, and a key gives up; closed by
 ; the peer (3), failed (4) or closed (5) prints the runtime's reason.
-    LD HL,ConnPolls
-    LD (Polls),HL
+    LD DE,Deadline
+    LD HL,ConnMs
+    CALL clock_set
 ConnectWait:
     CALL BiosConst
     OR A
@@ -432,13 +433,9 @@ ConnectWait:
     JR Z,ConnectOpen
     CP 1
     JR NZ,ConnectFailed
-    CALL Pause
-    LD HL,(Polls)
-    DEC HL
-    LD (Polls),HL
-    LD A,H
-    OR L
-    JR NZ,ConnectWait
+    LD DE,Deadline
+    CALL clock_pause
+    JR NC,ConnectWait
     LD DE,StillConnecting
     CALL Print
     JP CloseSlot
@@ -3907,16 +3904,6 @@ Print:
     POP BC
     RET
 
-; Pause: about 40,000 T-states of nothing, so a poll gives the host time.
-; Clobbers A, BC.
-Pause:
-    LD BC,1500
-PauseLoop:
-    DEC BC
-    LD A,B
-    OR C
-    JR NZ,PauseLoop
-    RET
 
 ; ---------------------------------------------------------------------------
 ; Words.
@@ -4222,12 +4209,13 @@ Pow10:
 ; The identity bank's routines (machineid.inc), then the X6 client
 ; (x6.client.inc), which uses them to check the machine before any root port.
     MACHINEID_CODE
+    CLOCK_CODE
     INCLUDE "x6.client.inc"
     INCLUDE "x6.start.inc"
 
 ; Working storage.
 CcpSp:      DW 0
-Polls:      DW 0
+Deadline:   DS 4,0
 AskOp:      DB 0
 ParamField: DB 0
 ListNo:     DB 0

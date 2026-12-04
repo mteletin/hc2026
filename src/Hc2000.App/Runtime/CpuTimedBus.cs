@@ -10,7 +10,7 @@ internal sealed class CpuTimedBus(IM1FetchBus inner, CpuDeviceTimeAdapter time) 
 {
     private CpuZ80? cpu;
     public void Attach(CpuZ80 value) => cpu = value;
-    private void Sync() => time.SyncCpuTime(cpu?.TStates ?? 0);
+    private void Sync() => time.SyncCpuTime(cpu?.CpuTStates ?? 0);
     public byte Read(ushort addr) { Sync(); return inner.Read(addr); }
     public void Write(ushort addr, byte value) { Sync(); inner.Write(addr, value); }
     public byte In(ushort port) { Sync(); return inner.In(port); }

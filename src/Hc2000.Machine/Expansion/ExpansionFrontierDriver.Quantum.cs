@@ -33,12 +33,20 @@ public sealed partial class ExpansionFrontierDriver
     private MainQuantumBus? quantumBus;
     // A quantum that stopped for the next event is not tried again before that event has happened.
     private LogicalTime quantumBlockedUntil;
+    private int quantumBreak1 = -1, quantumBreak2 = -1;
+
+    /// <summary>Optional PC addresses where relaxed main quanta step back to the exact frontier boundary.</summary>
+    internal void SetQuantumBreakPoints(int pc1, int pc2 = -1)
+    {
+        quantumBreak1 = pc1;
+        quantumBreak2 = pc2;
+    }
 
     /// <summary>Runs one quantum of the main when it can; true when it ran an instruction, so the frame loop takes its
     /// next event again.</summary>
     private bool RunMainQuantum()
     {
-        if (tokens[0] == 0 || OnM1Fetch is not null || scheduler.LogicalNow < quantumBlockedUntil || !MainRelaxed) return false;
+        if (tokens[0] == 0 || OnM1Fetch is not null || retirementSubscriber is not null || attributionCollector is not null || frontierSectionAuthority is not null || scheduler.LogicalNow < quantumBlockedUntil || !MainRelaxed) return false;
         // Interrupt acceptance, NMI and HALT stay on the frontier path (SkipMainHalt covers a long HALT); the lines
         // cannot change inside a quantum, which ends before the next event.
         if (main.Halted || main.NmiPendingState || main.IntLine || clock.IntAsserted || controller.RowInterrupt?.LineAsserted == true) return false;
@@ -96,21 +104,25 @@ public sealed partial class ExpansionFrontierDriver
     /// other than a steady read or write, block I/O, HALT, an IF1 trap address, code the managed map does not let it
     /// execute, a long prefix chain); otherwise the count of its DD/FD prefixes. The port comes from the main's registers
     /// as they stand before the instruction (A and n, or BC), which is what the instruction will use.</summary>
-    private int MainNextVisible(MainQuantumBus bus, ushort pc)
+    private int MainNextVisible(MainQuantumBus bus, ushort pc, bool allowLocalControl = false, bool stopOnEi = false)
     {
         var traps = memory.Profile.If1Traps;
         var prefixes = 0;
         while (true)
         {
+            if (pc == quantumBreak1 || pc == quantumBreak2) return -1;
             if (pc == traps.PageInFirst || pc == traps.PageInSecond || pc == traps.PageOut) return -1;
             if (!bus.TryCode(pc, out var op)) return -1;
             if (op is not (0xDD or 0xFD))
             {
                 if (op == 0x76) return -1;
+                if (stopOnEi && op == 0xFB) return -1; // EI while an interrupt line is asserted
                 if (op is 0xDB or 0xD3)
                 {
                     if (!bus.TryCode(unchecked((ushort)(pc + 1)), out var n)) return -1;
                     var port = (ushort)(main.R.A << 8 | n);
+                    if (op == 0xD3 && allowLocalControl && port == 0x79fd && ExpansionController.IsLocalControlVerb(main.R.A))
+                        return prefixes;
                     return (op == 0xDB ? mainPorts.ReadIsSteady(port) : mainPorts.WriteIsSteady(port)) ? prefixes : -1;
                 }
                 if (op is 0xED or 0xCB)
@@ -120,7 +132,14 @@ public sealed partial class ExpansionFrontierDriver
                     if (op == 0xED)
                     {
                         if (!bus.TryCode(after, out var e)) return -1;
-                        if (e is >= 0x40 and <= 0x7F && (e & 7) == 1 && !mainPorts.WriteIsSteady(main.R.BC)) return -1;  // OUT (C),r
+                        if (stopOnEi && e == 0x45) return -1; // RETN restores IFF1 from IFF2
+                        if (e is >= 0x40 and <= 0x7F && (e & 7) == 1)
+                        {
+                            var port = main.R.BC;
+                            if (allowLocalControl && port == 0x79fd && ExpansionController.IsLocalControlVerb(ReadEdOutReg(e)))
+                                return prefixes;
+                            if (!mainPorts.WriteIsSteady(port)) return -1;  // OUT (C),r
+                        }
                         if (e is >= 0x40 and <= 0x7F && (e & 7) == 0 && !mainPorts.ReadIsSteady(main.R.BC)) return -1;   // IN r,(C)
                         if (e is 0xA2 or 0xA3 or 0xAA or 0xAB or 0xB2 or 0xB3 or 0xBA or 0xBB) return -1;         // block I/O
                     }
@@ -131,6 +150,18 @@ public sealed partial class ExpansionFrontierDriver
             pc = unchecked((ushort)(pc + 1));
         }
     }
+
+    private byte ReadEdOutReg(byte e) => ((e >> 3) & 7) switch
+    {
+        0 => main.R.B,
+        1 => main.R.C,
+        2 => main.R.D,
+        3 => main.R.E,
+        4 => main.R.H,
+        5 => main.R.L,
+        7 => main.R.A,
+        _ => 0
+    };
 
     /// <summary>The bus refused an access inside a guarded quantum instruction.</summary>
     private sealed class QuantumRefused : Exception;
@@ -270,9 +301,12 @@ public sealed partial class ExpansionFrontierDriver
         // A steady read or write (MainNextVisible let only those in) is made in place, at the drained device frontier: no
         // event lies between it and the quantum's start, so the device is as the frontier path would find it, and neither
         // uses the time. The interrupt vector never belongs to a quantum (no line is raised inside one).
+        internal bool AllowMaxInterrupt { get; set; }
         public byte In(ushort port) => driver.mainPorts.Read(port, driver.scheduler.Now);
         public void Out(ushort port, byte value) => driver.mainPorts.Write(port, value, driver.scheduler.Now);
-        public byte IntVector() => throw new InvalidOperationException("A main quantum accepted an interrupt.");
+        public byte IntVector() => AllowMaxInterrupt
+            ? PortDecoder.IntVector()
+            : throw new InvalidOperationException("A main quantum accepted an interrupt.");
         public void Contend(ushort address, int tstates) { }
     }
 }

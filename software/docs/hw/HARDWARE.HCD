@@ -12,7 +12,7 @@ MACHINE   HC2000, EXTENDED, REVISION 1
 RAM       64K + 1048576K PAGED
 DRIVES    A: B: FLOPPY, C: D: E: F: HDD, M: RAM 8192K
 STORAGE   HDD, PAGED RAM, M: DRIVE, TAPE CONTROL
-CARDS     X0, X2 VGA, X3 SOUND, X5 MMU, X6 NETWORK
+CARDS     X0, X2 VGA, X3 SOUND, X4 MATH, X5 MMU, X6 NETWORK
 FEATURES  X2 FRAME-SHOWN, MAIL SEND SET, UNIT MATH PORT,
           LEVEL STORE, MOUSE, X2 SPANS, STORE GATHER,
           CYCLE COUNTER
@@ -67,11 +67,11 @@ white), ESC B clears to the end of the line, and CAN (18h) clears the screen.
 reached through.
 - [The X2 VGA card](dev/X2).
 - [X3](dev/X3), sound.
+- [X4](dev/X4), maths: arithmetic and the functions, which Turbo Pascal programs and MBASIC use by
+themselves.
 - [X5](dev/X5), the memory manager (MMU) and the driver Z80s that own cards.
 - [The X6 network card](dev/X6): TCP, TLS and SSH connections through the PC.
 - [The mouse](dev/MOUSE), on the expansion row.
-
-[X4](dev/X4), a maths card, exists in the emulator's catalogue; the full workstation does not fit it.
 
 ## The side Z80s
 Sixteen compute units, each a Z80 with 64 KiB of its own memory, run jobs the main Z80 gives them

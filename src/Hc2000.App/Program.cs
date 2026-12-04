@@ -158,7 +158,7 @@ public partial class MainWindow : Window
     private bool syncingInputEvidenceUi;
     private readonly CheckBox inputEvidenceToggle = new() { Content = "Observe future emulator-window input (volatile, bounded)", Focusable = false };
     private readonly TextBlock inputEvidenceText = new() { Text = FrontendInputEvidence.Coverage, TextWrapping = Avalonia.Media.TextWrapping.Wrap };
-    private readonly Avalonia.Threading.DispatcherTimer presentation = new() { Interval = TimeSpan.FromMilliseconds(20) };
+    private readonly Avalonia.Threading.DispatcherTimer presentation = new(Avalonia.Threading.DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(20) };
 
     // Resize-aware present gating (see VideoPresentPolicy) - the
     // last SizeChanged stamp, the Stopwatch stamp of the previous presentation tick, and the
@@ -215,6 +215,8 @@ public partial class MainWindow : Window
         {
             screenSurface.BorderMode = Runtime.VideoSurface.ParseBorderMode(configurationStore.Load().Settings.Border);
             screenSurface.PresentationMode = session.PresentationMode;
+            screenSurface.DisplayPolish = Configuration.DisplayPolishOptions.ParseDisplay(configuration?.DisplayPolish);
+            screenSurface.PhosphorFade = Configuration.DisplayPolishOptions.ParsePhosphorFade(configuration?.PhosphorFade);
         }
         var modeSelector = this.FindControl<ComboBox>("PresentationModeSelector");
         if (modeSelector is not null) modeSelector.SelectedIndex = (int)session.PresentationMode;
@@ -658,6 +660,8 @@ public partial class MainWindow : Window
             var roms = await Task.Run(() => startProfile switch
             {
                 "hc2000-v2-hdd-cpm3-v1" => ProfileRomSelection.LoadCpm3V1(assetRoot),
+                "hc2000-v2-banked-cpm3-v1" => ProfileRomSelection.LoadCpm3BankedV1(assetRoot),
+                "hc2000-v2-cpm3-workstation-v1" => ProfileRomSelection.LoadCpm3WorkstationV1(assetRoot),
                 "hc2000-v2-hdd-cboot-v1" or "hc2000-v2-full-workstation-v1" => ProfileRomSelection.LoadWholeChipCbootV1(assetRoot),
                 _ => ProfileRomSelection.LoadWholeChipV2(assetRoot)
             });
@@ -723,10 +727,14 @@ public partial class MainWindow : Window
             session.OutboundGateway.SetEnabled(session.StartingConfiguration?.NetworkGateway == true || launchOptions?.NetworkGateway == true);
             session.HasX6Net = prepared.X6Net;
             session.HasMouse = prepared.Roms.Profile.Extended;
+            session.HasGameLink = prepared.Roms.Profile.Extended;
+            var appSettings = configurationStore.Load().Settings;
             var runtime = Runtime.BasicMachineComposition.CreateWorker(prepared, session.InputQueue, bridge, snapshots,
                 audioEnabled: true, writeback: ledger, soundDump: soundDumpResolution.Path, hostGate: session.CpNetHostGate,
                 network: network, inboundHostGate: session.CpNetInboundHostGate, networkServer: networkServer,
-                outbound: session.OutboundGateway, x6Ssh: X6SshConnector(session), x6Default: X6Default);
+                outbound: session.OutboundGateway, x6Ssh: X6SshConnector(session), x6Default: X6Default,
+                x6Agent: session.MachineAgent, turboCore: appSettings.TurboCore, parallelSlices: appSettings.ParallelSlices,
+                gameLink: session.HasGameLink ? session.GameLink : null);
             ownerStarted = true; // Only the actual owner may now acknowledge/release admission.
             session.AttachWorker(runtime);
             if (ReferenceEquals(CurrentSession, session))
@@ -1014,7 +1022,10 @@ public partial class MainWindow : Window
         this.FindControl<ContentControl>("ReconfigureConfiguration")!.Content = reconfigure;
         reconfigure.ApplyRequested = ApplyRunningDraftAsync;
         reconfigure.BorderChanged += SetRequestedBorder;
+        reconfigure.DisplayPolishChanged += SetSelectedDisplayPolish;
+        reconfigure.PhosphorFadeChanged += SetSelectedPhosphorFade;
         ApplyBorder(initialSettings.Border);
+        ApplySelectedDisplayPolish(workspace.Selected?.Configuration ?? CurrentSession.StartingConfiguration);
         this.FindControl<Button>("NewMachine")!.Click += (_, _) => OpenNewMachineDraft();
         // F4: the side-rail icon buttons select their panel; the toggle button and Ctrl+B open
         // or collapse it. The panel auto-collapses when the window is narrower than 1100 px.
@@ -1144,6 +1155,7 @@ public partial class MainWindow : Window
         Deactivated += (_, _) => KeyboardInput.ReleaseFocus(InputReleaseOrigin.Deactivated);
         presentation.Tick += (_, _) =>
         {
+            mouseCapture?.FlushPendingMotion();
             RefreshInputEvidenceSession();
             var session = CurrentSession;
             RefreshRateLine(session);
@@ -1255,16 +1267,17 @@ public partial class MainWindow : Window
             if (!sample.WarmingUp)
             {
                 if (sample.Overloaded) text += " · OVERLOADED (host cannot keep up; guest time is never skipped)";
-                else text += $" · requested {FormatTStates((double)sample.RequestedTStatesPerSecond)}";
+                else if (sample.RequestedTStatesPerSecond > 0) text += $" · requested {FormatTStates((double)sample.RequestedTStatesPerSecond)}";
             }
             var switchStatus = worker.MainCpuSwitchStatus;
             rateLine.Text = switchStatus is null ? text : switchStatus + " | " + text;
         }
 
-        // The requested rate as a choice label: an admitted target, the faithful class, or a legacy
+        // The requested rate as a choice label: an admitted target, the faithful class, unrestrained max, or a legacy
         // cpu-turbo multiple of the faithful rate — never a bare number alone.
         static string MainCpuChoiceLabel(long requested)
         {
+            if (requested == 0) return "max";
             foreach (var speed in Hc2000.Machine.MainCpuSpeedInfo.All)
             {
                 if (Hc2000.Machine.MainCpuSpeedInfo.TStatesPerSecond(speed) == requested)
@@ -1349,6 +1362,78 @@ public partial class MainWindow : Window
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             this.FindControl<TextBlock>("StatusLine")!.Text = "Border applied, not saved: " + ex.Message;
+        }
+    }
+
+    private void ApplySelectedDisplayPolish(Configuration.MachineConfiguration? configuration)
+    {
+        var screen = this.FindControl<Runtime.VideoSurface>("Screen");
+        if (screen is null) return;
+        screen.DisplayPolish = Configuration.DisplayPolishOptions.ParseDisplay(configuration?.DisplayPolish);
+        screen.PhosphorFade = Configuration.DisplayPolishOptions.ParsePhosphorFade(configuration?.PhosphorFade);
+    }
+
+    // Per-machine display-stage preference only: live update with no reset, no guest-state or timing change.
+    internal void SetSelectedDisplayPolish(string display)
+    {
+        var mode = Configuration.DisplayPolishOptions.ParseDisplay(display);
+        var normalized = Configuration.DisplayPolishOptions.FormatDisplay(mode);
+        var screen = this.FindControl<Runtime.VideoSurface>("Screen");
+        if (screen is not null) screen.DisplayPolish = mode;
+        UpdateSelectedMachineDisplaySettings(config => config with { DisplayPolish = normalized }, "Display polish");
+    }
+
+    internal void SetSelectedPhosphorFade(string phosphor)
+    {
+        var mode = Configuration.DisplayPolishOptions.ParsePhosphorFade(phosphor);
+        var normalized = Configuration.DisplayPolishOptions.FormatPhosphorFade(mode);
+        var screen = this.FindControl<Runtime.VideoSurface>("Screen");
+        if (screen is not null) screen.PhosphorFade = mode;
+        UpdateSelectedMachineDisplaySettings(config => config with { PhosphorFade = normalized }, "Phosphor fade");
+    }
+
+    private void UpdateSelectedMachineDisplaySettings(
+        Func<Configuration.MachineConfiguration, Configuration.MachineConfiguration> update,
+        string label)
+    {
+        Configuration.MachineConfiguration? updated = null;
+        if (workspace.CaptureSelectedDraft() is { } target && workspace.Selected is { } tab)
+        {
+            updated = update(tab.Configuration);
+            workspace.TryUpdateDraft(target, updated);
+            if (tab.Session.StartingConfiguration is not null)
+                tab.Session.StartingConfiguration = update(tab.Session.StartingConfiguration);
+            reconfigure.SyncDisplayPolish(updated.DisplayPolish, updated.PhosphorFade);
+        }
+        else if (CurrentSession.StartingConfiguration is { } started)
+        {
+            updated = update(started);
+            CurrentSession.StartingConfiguration = updated;
+        }
+        if (updated is null) return;
+
+        var loaded = configurationStore.Load();
+        if (loaded.Warning is not null)
+        {
+            this.FindControl<TextBlock>("StatusLine")!.Text = $"{label} applied, not saved: " + loaded.Warning;
+            return;
+        }
+        var savedWorkspace = loaded.Settings.Workspace;
+        if (savedWorkspace is not null && savedWorkspace.Machines.Any(m => m.Id == updated.Id))
+        {
+            var machines = savedWorkspace.Machines
+                .Select(m => m.Id == updated.Id
+                    ? m with { DisplayPolish = updated.DisplayPolish, PhosphorFade = updated.PhosphorFade }
+                    : m)
+                .ToImmutableArray();
+            try
+            {
+                configurationStore.Save(loaded.Settings with { Workspace = savedWorkspace with { Machines = machines } });
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                this.FindControl<TextBlock>("StatusLine")!.Text = $"{label} applied, not saved: " + ex.Message;
+            }
         }
     }
 
@@ -1447,9 +1532,17 @@ public partial class MainWindow : Window
         // the cold fields and the mounted media are refused above by TryPlan. The draft is already
         // equal to the current configuration, so nothing is committed and the draft revision is NOT
         // bumped: the panel's captured target stays valid for the next apply.
+        var displayChanged = previous.DisplayPolish != draft.DisplayPolish || previous.PhosphorFade != draft.PhosphorFade;
         if (previous.MainCpuTarget == draft.MainCpuTarget && previous.SpeedPercent == draft.SpeedPercent
             && previous.KeyboardMode == draft.KeyboardMode && previous.Scale == draft.Scale)
         {
+            if (displayChanged)
+            {
+                if (!workspace.TryUpdateDraft(target, draft))
+                    return "the machine draft changed while this apply was in flight.";
+                if (ReferenceEquals(workspace.Selected, tab))
+                    ApplySelectedDisplayPolish(draft);
+            }
             if (ReferenceEquals(workspace.Selected, tab))
                 this.FindControl<TextBlock>("StatusLine")!.Text = "No changes; this machine kept running. No settings saved.";
             return null;

@@ -1,0 +1,76 @@
+# TRACKER: the HC2000 music tracker
+
+`TRACKER` (at `C:/bin/TRACKER.COM`) is a ProTracker and FastTracker
+style music tracker for the extended HC2000. It composes, edits and
+plays 4-channel Amiga `.MOD` modules, up to 8-channel FastTracker
+`.XM` modules and native `.HCT` modules on the [X3](dev/X3) sound
+card, with all sequencing and multi-channel mixing running off the
+main CPU on a [Side Z80](dev/X0) compute unit.
+
+## Running TRACKER
+
+- `TRACKER` opens the 80 x 30 X2 VGA editor with a fresh 4-channel
+  song and four synthesized starter instruments.
+- `TRACKER FILE` opens `FILE` (`.MOD`, `.XM` or `.HCT`) in the
+  editor. Two original demo modules ship in `C:/prog/aud`:
+  `C:/prog/aud/DEMO4.MOD` (4-channel ProTracker) and
+  `C:/prog/aud/DEMO6.XM` (6-channel FastTracker).
+- `TRACKER /P FILE` plays `FILE` from the command line until the
+  song loops once or a key is pressed. Add `/T N` before `FILE` to
+  play exactly `N` CIA ticks.
+
+## Views and keys
+
+| Key | Action |
+| --- | --- |
+| `Space` | Play or stop song (or audition in Inst view) |
+| `^P` | Play or stop current pattern loop |
+| `^A` | Toggle Song Arranger (order list, speed, BPM) |
+| `^T` | Toggle Instrument and Sample Editor |
+| `^O` | Load `.MOD`, `.XM` or `.HCT` module |
+| `^W` | Save `.MOD`, `.XM` or `.HCT` module |
+| `^N` | Start a new 4, 6 or 8 channel song |
+| `^Q` | Stop playback and quit to CP/M |
+| `Esc` | Return to Pattern Editor from sub-views |
+
+## Pattern Editor
+
+Use the CP/M arrows (`^E` up, `^X` down, `^S` left, `^D` right) and
+`Tab` (next channel) to move across the 64-row pattern grid. Each
+channel column shows Note, Instrument, XM Volume Column and Effect.
+Four channels are shown at once; moving past channel 4 switches to
+channels 5-8 automatically.
+
+- Piano keys on the Note column: `Z S X D C V G B H N J M` (lower
+  octave) and `Q 2 W 3 E R 5 T 6 Y 7 U` (upper octave). `=` enters
+  an XM key-off (`===`); `BS`, `Del` or `.` clears the field.
+- `[` and `]` change octave (`0..4`); `<` and `>` change instrument
+  (`01..31`); `-` and `+` change edit step (`0..8`); `/` toggles
+  mute on the cursor's channel.
+- Edits made while playing are sent live to the Side Z80 and take
+  effect on the very next row without pausing the music.
+
+## Song Arranger and Sample Editor
+
+In the Song Arranger (`^A`), use `^E`/`^X` to pick an order slot,
+`+`/`-` to change its pattern, `I`/`D` to insert or delete slots,
+`P` to allocate a new blank pattern, `S`/`s` to adjust speed and
+`B`/`b` to adjust BPM. Press `Enter` to edit the selected pattern.
+
+In the Instrument and Sample Editor (`^T`), the right pane plots a
+live waveform scope read from X3 sample RAM. Press `1..6` to
+synthesize original waveforms (Sine, Square, Saw, Triangle, Snare,
+Kick), `+`/`-` for default volume, `L` to toggle loop, `F` to fade,
+`V` to invert polarity, `E` to toggle a 3-point XM volume envelope
+and `Space` to audition on X3.
+
+## Replay library for games
+
+The replay engine lives in `D:/lib/tools/MODPLAY.INC` and
+`D:/lib/tools/MODSIDE.ASM`. Games include `MODPLAY.INC` (below
+`0x8000`), call `mod_init`, load a module and call `mod_poll` once
+per frame. Sequencing, CIA BPM timing, ProTracker/XM effects, XM
+envelopes and >4-channel stereo mixing run on compute unit 16
+(`mod_unit`), keeping main-Z80 overhead minimal. Channels 1-4 map
+directly onto X3 hardware DMA; 5-8 channels mix into stereo onto
+X3 channels 0 (left) and 1 (right).

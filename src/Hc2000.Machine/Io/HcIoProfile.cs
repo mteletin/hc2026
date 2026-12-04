@@ -50,6 +50,22 @@ public static class HcIoProfile
         ];
     }
 
+    /// <summary>Provisional 8F selector for the isolated banked CP/M 3 profile.</summary>
+    public static IReadOnlyList<PortMapping> WithBankedRam(HcMemory memory, IPortDevice ula,
+        IPortDevice driveLatch, IPortDevice fdcStatus, IPortDevice fdcData,
+        IPortDevice serialF7, IPortDevice handshakeEf)
+    {
+        ArgumentNullException.ThrowIfNull(memory);
+        if (memory.Profile.BankedRam is not { } device) throw new ArgumentException("Profile has no banked RAM.", nameof(memory));
+        device.Validate();
+        return [
+            new(BankedRamPolicy.SelectorPort, 0xff, new PortDevice(
+                read: (_, _) => memory.Latches.BankSelector,
+                write: (_, value, _) => memory.SetBankedRam(value)), PortAccess.ReadWrite),
+            .. Faithful(memory, ula, driveLatch, fdcStatus, fdcData, serialF7, handshakeEf)
+        ];
+    }
+
     /// <summary>Exact spec-12 ports; every other xxFD address remains unallocated.</summary>
     public static IReadOnlyList<PortMapping> WithPagedRam(HcMemory memory, IPortDevice ula,
         IPortDevice driveLatch, IPortDevice fdcStatus, IPortDevice fdcData,
@@ -87,9 +103,14 @@ public static class HcIoProfile
             (!blockDisk.CompositeSwitchRefused || !blockDisk.HasDescriptorMemoryGuard || !blockDisk.UsesMemory(memory) ||
              profile.Memory with { RomProvenance = memory.Profile.RomProvenance } != memory.Profile))
             throw new ArgumentException("X5/HDD requires composite switch refusal and descriptor-map preflight.", nameof(blockDisk));
-        var core = memory.Profile.RamPaged is null
-            ? Faithful(memory, ula, driveLatch, fdcStatus, fdcData, serialF7, handshakeEf)
-            : WithPagedRam(memory, ula, driveLatch, fdcStatus, fdcData, serialF7, handshakeEf);
+        if (profile.Name == "hc2000-v2-banked-cpm3-v1" &&
+            profile.Memory with { RomProvenance = memory.Profile.RomProvenance } != memory.Profile)
+            throw new ArgumentException("Banked disk composition requires matching banked memory.", nameof(memory));
+        var core = memory.Profile.BankedRam is not null
+            ? WithBankedRam(memory, ula, driveLatch, fdcStatus, fdcData, serialF7, handshakeEf)
+            : memory.Profile.RamPaged is null
+                ? Faithful(memory, ula, driveLatch, fdcStatus, fdcData, serialF7, handshakeEf)
+                : WithPagedRam(memory, ula, driveLatch, fdcStatus, fdcData, serialF7, handshakeEf);
         return [.. core,
             .. blockDisk.Mappings()];
     }

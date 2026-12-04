@@ -80,7 +80,7 @@ public static class CpmUtilitiesImages
             files.Add(tool.Name, (tool.Source, bytes));
         }
         foreach (var (name, source) in new[] { ("TAPEINIT", "tape.init"), ("MFMT", "mfmt"), ("HDFMT", "hdfmt"), ("DRVSEL", "drvsel"), ("RAMSTAT", "ramstat"), ("SUM", "sum"), ("XJOB", "xjob"), ("X2INST", "x2.init"), ("ARCH", "arch"), ("NETX6", "x6.init"), ("NETECHO", "netecho"), ("SSH", "ssh"), ("CURL", "curl"), ("TIME", "time"), ("SYSINFO", "sysinfo"),
-            ("FOLDERS", "folders"), ("MKDIR", "mkdir"), ("RMDIR", "rmdir"), ("CCP", "ccp"), ("SHELL", "shell") })
+            ("FOLDERS", "folders"), ("MKDIR", "mkdir"), ("RMDIR", "rmdir"), ("CCP", "ccp"), ("SHELL", "shell"), ("UPDATE", "update") })
         {
             // Installers live with their drivers, X6 programs with NETX6, and ARCH in the BIOS tree.
             var path = source == "tape.init" ? "src-library/extended/bios-upgrade/tape/tape.init.asm"

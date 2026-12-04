@@ -30,7 +30,12 @@ public sealed partial class ExpansionComputeUnit
         var slot = (port >> 5) & 3;
         if (Kind != "compute" || !memory.HasStore) return;
         var page = (ushort)((port & 0xff00) | value);
-        windows[slot] = page < ExpansionArena.StorePages ? page : OwnPage;
+        var next = page < ExpansionArena.StorePages ? page : OwnPage;
+        if (windows[slot] != next)
+        {
+            windows[slot] = next;
+            core.InvalidateTurboSlot(slot);
+        }
         windowed = windows[0] != OwnPage || windows[1] != OwnPage || windows[2] != OwnPage || windows[3] != OwnPage;
     }
 
@@ -53,6 +58,7 @@ public sealed partial class ExpansionComputeUnit
         windows[0] = state?.Slot0 ?? OwnPage; windows[1] = state?.Slot1 ?? OwnPage;
         windows[2] = state?.Slot2 ?? OwnPage; windows[3] = state?.Slot3 ?? OwnPage;
         windowed = state is not null;
+        core.ClearTurboCache();
     }
 
     private void ResetWindows() => AdoptWindows(null);

@@ -64,7 +64,11 @@ public sealed class IdentityRecord : IPortDevice
         (23, "unit-cycles", "side-z80", "16"),
         // hc2000-mouse-cursor-driver: the X2's pointer, laid over its output and following the mouse. The pointer takes the
         // bit after the 3D engine's 21-23.
-        (24, "x2-cursor", "x2-vga", "true")
+        (24, "x2-cursor", "x2-vga", "true"),
+        // hc2000-game-link: the game link on the expansion row takes bit 25.
+        (25, "game-link", "side-z80", "16"),
+        // hc2000-display-polish: X2 Mode 5 polished ULA (once-per-frame ULA DMA copy drawn polished at 1280x960).
+        (26, "x2-polished-ula", "x2-vga", "true")
     ];
 
     private readonly byte[] bytes;
@@ -82,7 +86,9 @@ public sealed class IdentityRecord : IPortDevice
         ArgumentNullException.ThrowIfNull(profile);
         if (profile.Name is "hc2000-v1" or "hc2000-v2") return null;
         // These profiles report the same HDD hardware; their ROM identities are not interchangeable at launch.
-        var name = profile.Name is "hc2000-v2-hdd-guest-v1" or "hc2000-v2-hdd-cpm3-v1" ? "hc2000-v2-hdd-v1" : profile.Name;
+        // The CP/M 3 workstation is the full workstation's hardware with another ROM map.
+        var name = profile.Name is "hc2000-v2-hdd-guest-v1" or "hc2000-v2-hdd-cpm3-v1" ? "hc2000-v2-hdd-v1"
+            : MachineProfile.IsFullWorkstation(profile.Name) ? MachineProfile.FullWorkstationName : profile.Name;
         var set = CapabilityCatalog.FromProfile(name, profile.Video.TextOverlay, profile.CpuTurboMultiplier,
             profile.ExpansionDriverCount, x2, x3, x4, x6)
             ?? throw new ArgumentException($"{profile.Name} has no capability catalog entry.", nameof(profile));

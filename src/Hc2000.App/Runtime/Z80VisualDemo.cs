@@ -46,15 +46,13 @@ public static class Z80VisualDemo
         var portDecoder = new PortDecoder([]);
         var machineBus = new HcMachineBus(memory, portDecoder, adapter, scheduler);
         var timedBus = new CpuTimedBus(machineBus, adapter);
-        cpu = new CpuZ80(timedBus);
+        cpu = new CpuZ80(timedBus, new Hc2000.Z80.Registers { AF = 0xffff, PC = ProgramAddress, SP = 0xbfff });
         var actualCpu = cpu;
         timedBus.Attach(actualCpu);
         var image = paint ? PaintProgram : IdleProgram;
         for (var i = 0; i < image.Length; i++) memory.Write((ushort)(ProgramAddress + i), image[i]);
-        actualCpu.R.PC = ProgramAddress;
-        actualCpu.R.SP = 0xbfff;
-        clock.InterruptChanged += (_, asserted) => actualCpu.IntLine = asserted;
-        return new LiveMachine(scheduler, clock, adapter, ula, () => actualCpu.Step(), () => actualCpu.TStates);
+        clock.InterruptChanged += (_, asserted) => actualCpu.SetInterruptLine(asserted);
+        return new LiveMachine(scheduler, clock, adapter, ula, () => actualCpu.Step(), () => actualCpu.CpuTStates);
     }
 
     public static EmulationWorker CreateWorker(bool paint = true)

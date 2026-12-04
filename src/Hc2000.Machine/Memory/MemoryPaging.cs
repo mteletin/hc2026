@@ -110,6 +110,15 @@ public static class MemoryPaging
             var offset = checked(BankPolicy.BaseRamBytes + checked(bank * device.BankBytes));
             pages[5] = new(new(MemoryStore.Ram, offset, true, 0x1fff));
         }
+        if (profile.BankedRam is { } banked && latches.BankSelector != BankedRamPolicy.Disabled)
+        {
+            banked.Validate();
+            if (latches.BankSelector >= banked.BankCount)
+                throw new ArgumentOutOfRangeException(nameof(latches), "Banked RAM selector is outside the configured banks.");
+            var offset = checked(BankedRamPolicy.BaseRamBytes + latches.BankSelector * banked.BankBytes);
+            for (var page = 0; page < 6; page++)
+                pages[page] = new(new(MemoryStore.Ram, offset + page * 0x2000, true));
+        }
         return Array.AsReadOnly(pages);
     }
 }

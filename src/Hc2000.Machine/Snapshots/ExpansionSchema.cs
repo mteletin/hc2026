@@ -27,7 +27,7 @@ internal static class ExpansionSchema
     /// separate expansion-x5 component carries the driver roster and the managed maps, and the
     /// main event binds to the main map's recorded fault.</summary>
     internal static bool X5(MachineProfile profile) => profile.Name is "hc2000-v2-paged-expansion-x5-v1"
-        or "hc2000-v2-paged-expansion-x5-hdd-guest-v1" or "hc2000-v2-full-workstation-v1";
+        or "hc2000-v2-paged-expansion-x5-hdd-guest-v1" || MachineProfile.IsFullWorkstation(profile.Name);
 
     internal static JsonElement Encode(ExpansionSnapshotState state)
     {
@@ -213,7 +213,7 @@ internal static class ExpansionSchema
             Cpu.ValidateFrontierState(u.Cpu); ExpansionMailbox.ValidateState(u.Mailbox);
             if (u.RequestedMailboxEffect != ExpansionMailboxEffect.None &&
                 (u.Cpu.Pending is null || u.Lifecycle is not (ExpansionLifecycle.Running or ExpansionLifecycle.Paused))) throw Invalid();
-            if (u.Lifecycle is ExpansionLifecycle.ResetStopped or ExpansionLifecycle.WaitingMailbox or ExpansionLifecycle.ServiceIdle && u.Cpu.Pending is not null) throw Invalid();
+            if (u.Lifecycle is ExpansionLifecycle.ResetStopped or ExpansionLifecycle.WaitingMailbox or ExpansionLifecycle.ServiceIdle or ExpansionLifecycle.WaitingOutput && u.Cpu.Pending is not null) throw Invalid();
             if (u.Lifecycle == ExpansionLifecycle.ResetStopped && (u.Cpu.TStates != 0 || u.Cpu.Halted) ||
                 u.Lifecycle == ExpansionLifecycle.WaitingMailbox && u.Mailbox.HasInbox) throw Invalid();
             if (u.Lifecycle is ExpansionLifecycle.Running or ExpansionLifecycle.Halted)
@@ -275,6 +275,8 @@ internal static class ExpansionSchema
         if (r.RowInterrupt is { } row && (row.Queue is null || row.Queue.Length > 256)) throw Invalid();
         // The mouse (hc2000-mouse, additive): a bounded latch and cursor, buttons and the Kempston wheel in range.
         if (r.Mouse is { } mouse && (mouse.Latch is null || !mouse.Valid)) throw Invalid();
+        // The game link (hc2000-game-link, additive): bounded session/frame/message buffers.
+        if (r.GameLink is { } gameLink && !gameLink.Valid) throw Invalid();
         if (r.Loans is { } loans)
         {
             var loanPages = new HashSet<ushort>();

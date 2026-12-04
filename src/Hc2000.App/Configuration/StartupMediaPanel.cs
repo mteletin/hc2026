@@ -264,6 +264,14 @@ public sealed class StartupMediaPanel : UserControl
                     ApplyDefault(selectedProfile ?? original.Profile);
                 Refresh();
             }
+            // The disks come back on under another machine (one without disks was picked between): factory defaults
+            // kept behind it are swapped for this machine's own, as a move between two disk machines swaps them, so a
+            // CP/M 3 tile never starts on the workstation's CP/M 2.2 container. A selection of the user's own stays.
+            else if (SelectedDefault() is { } current && current != DefaultFor(selectedProfile))
+            {
+                ApplyDefault(selectedProfile);
+                Refresh();
+            }
             priorHddProfile = selectedProfile;
         }
         foreach (var field in hddFields.Values) { field.Path.IsEnabled = enabled; field.Protection.IsEnabled = enabled; field.Volume.IsEnabled = enabled; }
@@ -271,11 +279,14 @@ public sealed class StartupMediaPanel : UserControl
         Render();
     }
 
-    // The default disks of each HDD machine: the C:-boot machine its bootable C: alone, the full workstation
-    // (hc2000-full-workstation-default) C:-F: of its own container, every other one C:-F: of the factory container.
+    // The default disks of each HDD machine: the C:-boot machines their bootable C: alone (CP/M 2.2, and the two
+    // CP/M 3 systems their own prepared C:), the full workstation (hc2000-full-workstation-default) C:-F: of its own
+    // container, every other one C:-F: of the factory container.
     private static string? DefaultFor(string? profile) => profile switch
     {
-        "hc2000-v2-hdd-cpm3-v1" => null, // User prepares and selects the raw CP/M 3 C: image.
+        "hc2000-v2-hdd-cpm3-v1" => HddFactoryImages.Cpm3VolumeName,
+        "hc2000-v2-banked-cpm3-v1" => HddFactoryImages.Cpm3BankedVolumeName,
+        "hc2000-v2-cpm3-workstation-v1" => HddFactoryImages.Cpm3VolumeName,
         "hc2000-v2-hdd-cboot-v1" => HddFactoryImages.CBootVolumeName,
         "hc2000-v2-full-workstation-v1" => HddFactoryImages.WorkstationContainerName,
         _ => HddFactoryImages.ContainerName
@@ -285,7 +296,8 @@ public sealed class StartupMediaPanel : UserControl
     {
         bool MayUseSlot(string slot) => !clearedHddSlots.Contains(slot) && (previouslyOccupied?.ContainsKey(slot) ?? true);
         var name = DefaultFor(profile);
-        if (name == HddFactoryImages.CBootVolumeName) ApplyCBootDefault(MayUseSlot("C"));
+        if (name is HddFactoryImages.CBootVolumeName or HddFactoryImages.Cpm3VolumeName or HddFactoryImages.Cpm3BankedVolumeName)
+            ApplyCBootDefault(name, MayUseSlot("C"));
         else if (name is not null) ApplyContainerDefaults(name, MayUseSlot);
     }
 
@@ -312,7 +324,7 @@ public sealed class StartupMediaPanel : UserControl
     /// <summary>Which factory set supplies the populated slots, or null for a selection of the user's own.</summary>
     private string? SelectedDefault() =>
         new[] { HddFactoryImages.ContainerName, HddFactoryImages.WorkstationContainerName }.FirstOrDefault(IsContainerDefaultSelected)
-            ?? (IsCBootDefaultSelected() ? HddFactoryImages.CBootVolumeName : null);
+            ?? (IsCBootDefaultSelected() ? Path.GetFileName(hddFields["C"].Path.Text) : null);
 
     private bool IsContainerDefaultSelected(string containerName)
     {
@@ -328,10 +340,11 @@ public sealed class StartupMediaPanel : UserControl
         cBootFactorySelection && string.IsNullOrWhiteSpace(hddFields["C"].Volume.Text)
             && hddFields.All(pair => pair.Key == "C" || string.IsNullOrWhiteSpace(pair.Value.Path.Text));
 
-    private void ApplyCBootDefault(bool useC)
+    // A bootable raw C: alone (the CP/M 2.2 C:-boot image or a CP/M 3 one), the other slots empty.
+    private void ApplyCBootDefault(string name, bool useC)
     {
-        if (LaunchStartup.TryResolveDisk(HddFactoryImages.CBootVolumeName, [], baseDirectory, out var cbootPath, out _)
-            || LaunchStartup.TryResolveDisk(HddFactoryImages.CBootVolumeName, configDirectories, baseDirectory, out cbootPath, out _))
+        if (LaunchStartup.TryResolveDisk(name, [], baseDirectory, out var cbootPath, out _)
+            || LaunchStartup.TryResolveDisk(name, configDirectories, baseDirectory, out cbootPath, out _))
         {
             if (useC)
             {

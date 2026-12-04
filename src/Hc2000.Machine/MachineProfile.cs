@@ -91,14 +91,22 @@ public sealed record MachineProfile
     /// (hc2000-speed-140-turbo-280); the Classic profiles start at the faithful 3.5 MHz.</summary>
     public static bool IsExtended(string profileName) => profileName is "hc2000-v2-paged-expansion-v1"
         or "hc2000-v2-paged-expansion-x5-v1" or "hc2000-v2-paged-expansion-x5-hdd-guest-v1" or "hc2000-v2-cpnet-v1"
-        or "hc2000-v2-combined-workstation-v1" or "hc2000-v2-combined-workstation-v2" or "hc2000-v2-full-workstation-v1";
+        or "hc2000-v2-combined-workstation-v1" or "hc2000-v2-combined-workstation-v2" || IsFullWorkstation(profileName);
+
+    public const string FullWorkstationName = "hc2000-v2-full-workstation-v1";
+    public const string Cpm3WorkstationName = "hc2000-v2-cpm3-workstation-v1";
+
+    /// <summary>The full-workstation hardware identities: the full workstation (CP/M 2.2 from C:, its folder shell)
+    /// and the CP/M 3 workstation, the same hardware with the CP/M 3 C:-boot ROM (hc2000-cpm3-devices). Everything that
+    /// composes, snapshots or admits the workstation's devices asks this, not a profile name.</summary>
+    public static bool IsFullWorkstation(string? profileName) => profileName is FullWorkstationName or Cpm3WorkstationName;
 
     /// <summary>The extended profiles that start CP/M from their own drives: the workstations, CP/NET and the HDD guest
     /// preset. The main CPU's auto setting runs these at 140 MHz; the two BASIC expansion machines start in the ROM's
     /// BASIC, whose tape loader times the tape's edges by the real clock, so auto keeps them faithful.</summary>
     public static bool StartsCpm(string profileName) => profileName is "hc2000-v2-paged-expansion-x5-hdd-guest-v1"
         or "hc2000-v2-cpnet-v1" or "hc2000-v2-combined-workstation-v1" or "hc2000-v2-combined-workstation-v2"
-        or "hc2000-v2-full-workstation-v1";
+        || IsFullWorkstation(profileName);
 
     /// <summary>Whether this profile composes the expansion (see <see cref="IsExtended(string)"/>).</summary>
     public bool Extended => CpNet || IsExtended(Name);
@@ -168,6 +176,16 @@ public sealed record MachineProfile
         Name = "hc2000-v2-ram-banks-v1",
         Memory = new(HcRomLayout.V2, RamBytes: BankPolicy.RamBytes,
             RamBanks: new(BankPolicy.PolicyId, BankPolicy.BankCount, BankPolicy.BankBytes))
+    };
+
+    /// <summary>Provisional banked CP/M 3 identity; the console and its video/RAM latch remain faithful.</summary>
+    public static MachineProfile Hc2000V2BankedCpm3V1 => new()
+    {
+        Name = "hc2000-v2-banked-cpm3-v1",
+        BlockDisk = BlockDiskPolicy.HddGuestV1,
+        RomRegions = Hc2000V2HddCpm3V1.RomRegions,
+        Memory = new(HcRomLayout.V2, RamBytes: BankedRamPolicy.RamBytes,
+            BankedRam: new(BankedRamPolicy.PolicyId, BankedRamPolicy.BankCount, BankedRamPolicy.BankBytes))
     };
 
     /// <summary>Structural validation only; a valid v2 description still has no registry source file for the CP/M lower half (0x4000..0x5fff); the v2 8 KiB CP/M image is the complete BIOS, not a broken set.</summary>
@@ -271,6 +289,15 @@ public sealed record MachineProfile
             RamPaged: new(PagedRamPolicy.WorkstationPolicyId))
     };
 
+    /// <summary>The CP/M 3 workstation (hc2000-cpm3-devices): the full workstation's hardware - 1 GiB paged with the 8 MiB
+    /// M:, C:-F: on the guest-ACK port, the tape, sixteen side Z80s, driver units and the X cards - with the CP/M 3 C:-boot
+    /// ROM map, so the nonbanked CP/M 3 system boots from C: on it. Opt-in, off by default.</summary>
+    public static MachineProfile Hc2000V2Cpm3WorkstationV1 => Hc2000V2FullWorkstationV1 with
+    {
+        Name = Cpm3WorkstationName,
+        RomRegions = Hc2000V2HddCpm3V1.RomRegions
+    };
+
     public void Validate()
     {
         if (!Enum.IsDefined(typeof(MainCpuSpeed), MainCpuTarget))
@@ -280,21 +307,23 @@ public sealed record MachineProfile
         // silently reinterpreted.
         if (MainCpuTarget != MainCpuSpeed.Faithful && CpuTurboMultiplier != 1)
             throw new ArgumentException("An explicit main CPU target composes with no legacy cpu.turbo; set cpu.turbo to 1 (disabled).", nameof(CpuTurboMultiplier));
-        if (Name is "hc2000-v2-paged-expansion-x5-v1" or "hc2000-v2-paged-expansion-x5-hdd-guest-v1" or "hc2000-v2-full-workstation-v1")
+        if (Name != "hc2000-v2-banked-cpm3-v1" && Memory is { BankedRam: not null })
+            throw new ArgumentException("Banked RAM belongs only to its explicit identity.", nameof(Memory));
+        if (Name is "hc2000-v2-paged-expansion-x5-v1" or "hc2000-v2-paged-expansion-x5-hdd-guest-v1" || IsFullWorkstation(Name))
         {
             if (ExpansionDriverCount is < 0 or > ExpansionArena.DriverCount)
                 throw new ArgumentOutOfRangeException(nameof(ExpansionDriverCount), "Full X5 and the full workstation admit 0..8 driver units.");
         }
         else if (ExpansionDriverCount != 0)
             throw new ArgumentException("Driver units belong only to the full X5 identities and the full workstation.", nameof(ExpansionDriverCount));
-        if (Name == "hc2000-v2-full-workstation-v1")
+        if (IsFullWorkstation(Name))
         {
             ArgumentNullException.ThrowIfNull(Memory);
             if (!TapeControl || BlockDisk != BlockDiskPolicy.HddGuestV1
                 || Memory.RamPaged is not { PolicyId: PagedRamPolicy.WorkstationPolicyId, BoundCpmWindow: false })
                 throw new ArgumentException("The full workstation requires tape control, the guest-ACK C-F disks and the workstation paged policy.", nameof(Name));
-            // Strip to the C:-boot identity it extends; no admitted parent identity is widened.
-            (this with { Name = "hc2000-v2-hdd-cboot-v1", Memory = Memory with { RamBytes = 0x10000, RamPaged = null }, TapeControl = false, ExpansionDriverCount = 0 }).Validate();
+            // Strip to the C:-boot identity it extends (CP/M 2.2's or CP/M 3's); no admitted parent identity is widened.
+            (this with { Name = Name == Cpm3WorkstationName ? "hc2000-v2-hdd-cpm3-v1" : "hc2000-v2-hdd-cboot-v1", Memory = Memory with { RamBytes = 0x10000, RamPaged = null }, TapeControl = false, ExpansionDriverCount = 0 }).Validate();
             Memory.Validate();
             return;
         }
@@ -385,6 +414,14 @@ public sealed record MachineProfile
         if (Name is "hc2000-v1-ram-banks-v1" or "hc2000-v2-ram-banks-v1")
         {
             ValidateRamBanksUpgrade();
+            return;
+        }
+        if (Name == "hc2000-v2-banked-cpm3-v1")
+        {
+            ArgumentNullException.ThrowIfNull(Memory);
+            if (Memory.BankedRam is null) throw new ArgumentException("Banked identity requires its bank device.", nameof(Memory));
+            Memory.Validate();
+            (this with { Name = "hc2000-v2-hdd-cpm3-v1", Memory = Memory with { RamBytes = 0x10000, BankedRam = null } }).Validate();
             return;
         }
         if (Name is not ("hc2000-v1" or "hc2000-v2"))

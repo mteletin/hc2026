@@ -27,9 +27,11 @@ public sealed partial class Z80
 
     public void RestoreFrontier(FrontierState state)
     {
+        VerifyOwnerThread();
         ValidateFrontierState(state);
         // Validation and the only allocation precede every live assignment.
         var temps = state.Pending.HasValue ? (byte[])state.Temporaries.Clone() : null;
+        AdvanceLifecycleGeneration();
         R = state.Registers;
         TStates = state.TStates;
         Halted = state.Halted;

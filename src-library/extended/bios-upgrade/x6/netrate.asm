@@ -34,16 +34,18 @@ Lf   EQU 10
 Tail EQU 0x0080
     INCLUDE "../../../shared/targets/hc2000-v2/targets.inc"
     INCLUDE "../../../shared/machineid/1/machineid.inc"
+    INCLUDE "../../../shared/clock/1/clock.inc"
 
-; The session slot, the bytes per RECV and per SEND, and the poll bounds.
-; Before the first byte and while waiting for the answer each empty poll
-; also pauses (about 40,000 T-states): 2000 of them are about half a minute
-; of machine time. Once bytes flow, an empty RECV is retried at once.
+; The session slot, the bytes per RECV and per SEND, and how long to wait by
+; the clock (clock.inc, the same at every speed): for the connection, the
+; first byte and the far end's answer, each empty look waiting for the next
+; interrupt; and, once bytes flow, for the next ones, asking again at once
+; and looking at the clock every 32nd time.
 Slot      EQU 1
 RecvMax   EQU 56
 SendMax   EQU 60
-WaitPolls EQU 2000
-FlowPolls EQU 20000
+WaitMs    EQU 15000
+FlowMs    EQU 10000
 HostPiece EQU 59
 
 ; Entry from the CCP: own stack, and back to the CCP with its stack.
@@ -149,8 +151,9 @@ ConnectPort:
     LD B,0
     CALL Ask
     RET NZ
-    LD HL,WaitPolls
-    LD (Polls),HL
+    LD DE,Deadline
+    LD HL,WaitMs
+    CALL clock_set
 ConnectStatus:
     LD A,X6_STATUS
     LD B,0
@@ -161,9 +164,9 @@ ConnectStatus:
     RET Z
     CP 1
     JR NZ,ConnectFailed
-    CALL Pause
-    CALL CountDown
-    JR NZ,ConnectStatus
+    LD DE,Deadline
+    CALL clock_pause
+    JR NC,ConnectStatus
 ConnectFailed:
     LD DE,NotOpen
     CALL Print
@@ -175,8 +178,9 @@ ConnectFailed:
 ; Receive: RECV 56 at a time until Done reaches Count. Out: Z done; NZ with
 ; the reason printed.
 Receive:
-    LD HL,WaitPolls
-    LD (Polls),HL
+    LD DE,Deadline
+    LD HL,WaitMs
+    CALL clock_set
 ReceiveNext:
     LD A,RecvMax
     LD (Request+4),A
@@ -197,11 +201,17 @@ ReceiveNext:
 ; still on its way, so pause; once bytes flow, ask again at once.
 ReceiveEmpty:
 RateEmpty:
+    LD DE,Deadline
     LD A,(Moved)
     OR A
-    CALL Z,Pause
-    CALL CountDown
-    JR NZ,ReceiveNext
+    JR NZ,ReceiveFlow
+    CALL clock_pause
+    JR NC,ReceiveNext
+    JR ReceiveStalled
+ReceiveFlow:
+    CALL FlowLook
+    JR NC,ReceiveNext
+ReceiveStalled:
     LD DE,Stalled
     CALL Print
     OR 1
@@ -219,8 +229,9 @@ SendFill:
     INC HL
     INC A
     DJNZ SendFill
-    LD HL,FlowPolls
-    LD (Polls),HL
+    LD DE,Deadline
+    LD HL,FlowMs
+    CALL clock_set
 SendNext:
 ; Chunk = the smaller of SendMax and Count - Done (which is not zero here).
     LD HL,(Count)
@@ -244,8 +255,8 @@ SendChunk:
     CP 2
     CALL NZ,Refusal
     RET NZ
-    CALL CountDown
-    JR NZ,SendNext
+    CALL FlowLook
+    JR NC,SendNext
     LD DE,Stalled
     CALL Print
     OR 1
@@ -261,12 +272,13 @@ RateDone:
     RET
 
 ; Answer: after sending, RECV until the far end sends something back, with
-; a pause between empty polls, so CLOSE does not cut off bytes the host has
-; taken but not yet written out. A far end that never answers ends the wait
-; after WaitPolls.
+; a wait for the next interrupt between empty polls, so CLOSE does not cut
+; off bytes the host has taken but not yet written out. A far end that never
+; answers ends the wait after WaitMs.
 Answer:
-    LD HL,WaitPolls
-    LD (Polls),HL
+    LD DE,Deadline
+    LD HL,WaitMs
+    CALL clock_set
 AnswerNext:
     LD A,RecvMax
     LD (Request+4),A
@@ -277,9 +289,9 @@ AnswerNext:
     LD A,(x6_reply+3)
     OR A
     RET NZ
-    CALL Pause
-    CALL CountDown
-    JR NZ,AnswerNext
+    LD DE,Deadline
+    CALL clock_pause
+    JR NC,AnswerNext
     RET
 
 ; Move: one data request, through Req. RateCall is where every RECV and SEND
@@ -300,7 +312,8 @@ RateFirst:
     RET
 
 ; Add: Done += A. Out: carry while Done is still below Count. Every request
-; that moved bytes also refills the poll bound. Clobbers A, DE, HL.
+; that moved bytes marks progress, so the wait for the next ones starts again
+; (FlowLook). Clobbers A, DE, HL.
 Add:
     LD E,A
     LD D,0
@@ -310,10 +323,8 @@ Add:
     LD DE,(Count)
     OR A
     SBC HL,DE
-    PUSH AF
-    LD HL,FlowPolls
-    LD (Polls),HL
-    POP AF
+    LD A,1
+    LD (Progress),A
     RET
 
 ; ---------------------------------------------------------------------------
@@ -521,25 +532,32 @@ WordEnd:
     LD A,B
     RET
 
-; CountDown: one poll less. Out: NZ while polls remain. Clobbers A, HL.
-CountDown:
-    LD HL,(Polls)
-    DEC HL
-    LD (Polls),HL
-    LD A,H
-    OR L
+; FlowLook: a look that moved nothing while bytes flow: asked again at once,
+; and every 32nd time the clock is looked at: after progress the wait for
+; the next bytes starts again, else carry once FlowMs has passed (with the
+; frame interrupt as the clock, that look waits for the next interrupt).
+; Clobbers A, BC, DE, HL.
+FlowLook:
+    LD HL,Looks
+    INC (HL)
+    LD A,(HL)
+    AND 31
+    RET NZ
+    LD DE,Deadline
+    LD A,(Progress)
+    OR A
+    JR Z,FlowLookClock
+    XOR A
+    LD (Progress),A
+    LD HL,FlowMs
+    CALL clock_set
+    OR A
     RET
-
-; Pause: about 40,000 T-states of nothing, so a poll gives the host time.
-; Clobbers A, BC.
-Pause:
-    LD BC,1500
-PauseLoop:
-    DEC BC
-    LD A,B
-    OR C
-    JR NZ,PauseLoop
-    RET
+FlowLookClock:
+    LD A,(clock_kind)
+    CP CLOCK_KIND_X3
+    JP Z,clock_passed
+    JP clock_pause
 
 ; DecHL: print HL in decimal, leading zeros left out (as in NETECHO). Each
 ; digit counts how often its power of ten can be taken from HL; C says a
@@ -632,6 +650,7 @@ Pow10:
 
 ; The identity bank's routines (machineid.inc), then the X6 client.
     MACHINEID_CODE
+    CLOCK_CODE
     INCLUDE "x6.client.inc"
 
 ; Working storage.
@@ -646,7 +665,9 @@ Chunk:   DB 0
 Moved:   DB 0
 Piece:   DW 0
 Left:    DB 0
-Polls:   DW 0
+Deadline: DS 4,0
+Looks:    DB 0
+Progress: DB 0
 AskOp:   DB 0
 Request: DS 64
 Line:    DS 130

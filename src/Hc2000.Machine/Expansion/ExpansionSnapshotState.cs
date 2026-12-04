@@ -34,12 +34,19 @@ internal sealed record ExpansionRootState(ushort Selected, ushort Latched, byte[
     byte PendingOperation, ExpansionResult LastResult,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExpansionRowInterruptState? RowInterrupt = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExpansionPageLoan[]? Loans = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExpansionMouseState? Mouse = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExpansionMouseState? Mouse = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExpansionGameLinkState? GameLink = null,
+    // Additive (hc2000-side-processes): each compute unit's attached output page, 0 for none; null when none is attached.
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ushort[]? ProcessPages = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long[]? ProcessStarts = null);
 // Additive (Version 1): the row's status/ack register (enable bit + bounded pending queue) and the
 // arena's live page loans. Legacy documents carry neither; both default to null and read as
 // "no row interrupt / no loans". The mouse (hc2000-mouse) is additive the same way, and written only when it is
 // not at its power-on state, so a machine whose mouse was never used saves the file it saved before.
-internal sealed record ExpansionRowInterruptState(bool Enabled, ushort[] Queue);
+internal sealed record ExpansionRowInterruptState(bool Enabled, ushort[] Queue,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool ProcessEnabled = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ushort[]? ProcessQueue = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool ProcessSelected = false);
 
 public sealed partial class ExpansionMailbox
 {
@@ -146,7 +153,8 @@ public sealed partial class ExpansionController
         collecting, overflow, response?.ToArray(), responseCursor, pendingId, pendingOperation, lastResult,
         RowInterrupt is { } row ? row.CaptureState() : null,
         arena.CaptureLoans() is { Length: > 0 } loans ? loans : null,
-        Mouse?.CaptureState());
+        Mouse?.CaptureState(),
+        GameLink?.CaptureState(), CaptureProcessPages(), CaptureProcessStarts());
 
     internal ExpansionUnitState[] CaptureUnits() => units.Select(u => u.CaptureState(arena.GetGrant(u.Id),
         arena.OwnsExchange(u.Id) ? (byte)u.Id : (byte)0, arena.PreviousExchangeBank(u.Id))).ToArray();
@@ -204,20 +212,28 @@ public sealed partial class ExpansionController
         collecting = r.Collecting; overflow = r.Overflow; response = r.Response; responseCursor = r.ResponseCursor;
         pendingId = r.PendingId; pendingOperation = r.PendingOperation; lastResult = r.LastResult;
         if (r.RowInterrupt is { } rowState) RowInterrupt?.AdoptState(rowState);
+        AdoptProcessPages(r.ProcessPages, r.ProcessStarts);
         if (r.Loans is { } loans) arena.AdoptLoans(loans);
         if (r.Mouse is not null && Mouse is null) throw new ArgumentException("Mouse state for a machine without a mouse.");
         Mouse?.AdoptState(r.Mouse);
+        if (r.GameLink is not null && GameLink is null) throw new ArgumentException("GameLink state for a machine without a game link.");
+        GameLink?.AdoptState(r.GameLink);
     }
 }
 
 public sealed partial class ExpansionRowInterrupt
 {
-    internal ExpansionRowInterruptState CaptureState() => new(Enabled, queue.ToArray());
+    internal ExpansionRowInterruptState CaptureState() => new(Enabled, queue.ToArray(), processEnabled,
+        processQueue.Count == 0 ? null : processQueue.ToArray(), ProcessSelected);
 
     internal void AdoptState(ExpansionRowInterruptState s)
     {
         queue.Clear();
         foreach (var source in s.Queue) queue.Enqueue(source);
+        processQueue.Clear();
+        foreach (var source in s.ProcessQueue ?? []) processQueue.Enqueue(source);
+        ProcessSelected = s.ProcessSelected;
+        ProcessEnabled = s.ProcessEnabled;
         Enabled = s.Enabled;
     }
 }

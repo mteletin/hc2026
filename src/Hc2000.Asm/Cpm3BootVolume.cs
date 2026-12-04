@@ -7,8 +7,12 @@ public static class Cpm3BootVolume
 {
     private const int BlockSize = 0x4000;
 
-    public static byte[] Build(ReadOnlySpan<byte> system, ReadOnlySpan<byte> ccp, ReadOnlySpan<byte> dirCom)
+    /// <param name="deviceCom">DRI's DEVICE.COM, which assigns the BIOS's character devices; left off when empty.</param>
+    public static byte[] Build(ReadOnlySpan<byte> system, ReadOnlySpan<byte> ccp, ReadOnlySpan<byte> dirCom,
+        ReadOnlySpan<byte> deviceCom = default)
     {
+        if (deviceCom.Length > BlockSize)
+            throw new ArgumentException("Expected a DEVICE.COM of at most one block.", nameof(deviceCom));
         if (system.Length != 0x10000) throw new ArgumentException("Expected CPM3-RAM.BIN.", nameof(system));
         if (ccp.IsEmpty || ccp.Length > BlockSize || ccp.Length % 128 != 0)
             throw new ArgumentException("Expected a record-aligned CCP.COM of at most one block.", nameof(ccp));
@@ -45,6 +49,14 @@ public static class Cpm3BootVolume
         // Run the unmodified DRI DIR.COM as LST, avoiding the CCP built-in DIR.
         Entry(volume.AsSpan(4 * 32, 32), "LST     COM"u8, 0, (byte)(dirCom.Length / 128), [5]);
         dirCom.CopyTo(volume.AsSpan(5 * BlockSize));
+        if (!deviceCom.IsEmpty)
+        {
+            // Whole records, the last padded with ^Z as CP/M stores a file.
+            var records = (deviceCom.Length + 127) / 128;
+            Entry(volume.AsSpan(5 * 32, 32), "DEVICE  COM"u8, 0, (byte)records, [6]);
+            volume.AsSpan(6 * BlockSize, records * 128).Fill(0x1a);
+            deviceCom.CopyTo(volume.AsSpan(6 * BlockSize));
+        }
         return volume;
     }
 

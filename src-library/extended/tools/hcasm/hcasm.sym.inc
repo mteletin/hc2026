@@ -35,6 +35,9 @@ SymInit:
     LD A,(MapCached)
     OR A
     JR Z,.haveHeap
+    LD A,(MapPaged)       ; a map kept in the store takes nothing of the heap
+    OR A
+    JR NZ,.haveHeap
     LD DE,(MapCacheLen)
     ADD HL,DE
     JR .haveHeap
@@ -297,10 +300,11 @@ MapSymEntry:
     RLCA
     RLCA
     AND 3
+    ADD A,HcasmSymPage&0xFF
     LD BC,0x7EFD
     OUT (C),A
     LD B,0x7D
-    LD A,0x40
+    LD A,HcasmSymPage/256
     OUT (C),A
     LD B,0x7C
     LD A,1

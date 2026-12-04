@@ -22,7 +22,7 @@ public enum HddSelectedCaptureError
 
 /// <summary>Opt-in virtual guest ABI v1/v2 (not the faithful 8272 or an upgraded BIOS).
 /// One emulation-thread owner; caller drains device time before each bus operation.</summary>
-public sealed partial class BlockDiskPort : IPortDevice, ISteadyReadDevice, ISteadyWriteDevice
+public sealed partial class BlockDiskPort : IPortDevice, ISteadyReadDevice
 {
     private readonly int owner = Environment.CurrentManagedThreadId;
     private readonly HcMemory memory;
@@ -89,7 +89,7 @@ public sealed partial class BlockDiskPort : IPortDevice, ISteadyReadDevice, ISte
     /// This unused native seam does not save host bytes or establish host persistence.</summary>
     public bool TryAcknowledgeHddSaved(ReadOnlySpan<(byte Unit, HddSlotState Expected)> expectations)
     {
-        if (Environment.CurrentManagedThreadId != owner || slots is null ||
+        if ((Environment.CurrentManagedThreadId != owner && !OwnerDelegation.IsDelegatedFor(owner)) || slots is null ||
             expectations.Length is < 1 or > 4)
             return false;
 
@@ -116,7 +116,7 @@ public sealed partial class BlockDiskPort : IPortDevice, ISteadyReadDevice, ISte
     public HddSelectedCaptureReceipt TryCaptureSelectedHdd(byte unit, HddPreparedSelection selection,
         HddSlotState expectedCurrent, bool discardCurrentDirty)
     {
-        if (Environment.CurrentManagedThreadId != owner)
+        if (Environment.CurrentManagedThreadId != owner && !OwnerDelegation.IsDelegatedFor(owner))
             return new(HddSelectedCaptureError.WrongOwner, "Capture belongs to the emulation owner.");
         if (slots is null) return new(HddSelectedCaptureError.HddDisabled, "disk.hdd is disabled.");
         if (uncooperated)
@@ -221,8 +221,10 @@ public sealed partial class BlockDiskPort : IPortDevice, ISteadyReadDevice, ISte
     /// <summary>Pointer and status reads (0x81, 0x83, 0x89) use no time and depend only on main writes and host operations.</summary>
     public bool ReadIsSteady(ushort port) => (HddEnabled ? port : port & 0xff) is 0x81 or 0x83 or 0x89;
 
-    /// <summary>Descriptor pointer writes (0x81, 0x83) latch only the 16-bit pointer; doorbell 0x89 stays on the frontier.</summary>
-    public bool WriteIsSteady(ushort port) => (HddEnabled ? port : port & 0xff) is 0x81 or 0x83;
+    // The descriptor pointer writes (0x81, 0x83) are not steady: made in place inside the main's quanta they broke FM5's
+    // directory walk under CP/M 2.9 (its BDOS closes and reopens the paged window around every BIOS call), while the
+    // frontier path runs it right. Each disk request already leaves the quantum at its doorbell (0x89), so two more exits
+    // cost next to nothing.
 
     public byte Read(ushort port, long masterTick)
     {
@@ -324,13 +326,30 @@ public sealed partial class BlockDiskPort : IPortDevice, ISteadyReadDevice, ISte
             transfer.WriteDma(dma, reply);
         }
         else if (operation == 1) transfer.WriteDma(dma, slot.Read(lba));
-        else slot.Write(lba, transfer.ReadDma(dma));
+        else
+        {
+            if (BeforeBlockWrite is { } observer) observer(command[2], lba, slot.Read(lba));
+            slot.Write(lba, transfer.ReadDma(dma));
+        }
         return 0;
+    }
+
+    /// <summary>Passive host-side observer invoked before a 512-byte HDD block is mutated (null when idle).</summary>
+    internal Action<byte, uint, byte[]>? BeforeBlockWrite { get; set; }
+
+    /// <summary>Restores a previously recorded 512-byte HDD block before-image in place.</summary>
+    internal void RestoreBlock(byte drive, uint lba, ReadOnlySpan<byte> data)
+    {
+        VerifyOwner();
+        if (slots is null || drive is < 2 or > 5) return;
+        var slot = slots[drive - 2];
+        if (!slot.Present || lba >= slot.SectorCount || data.Length != 512) return;
+        slot.Write(lba, data);
     }
 
     private void VerifyOwner()
     {
-        if (Environment.CurrentManagedThreadId != owner)
+        if (Environment.CurrentManagedThreadId != owner && !OwnerDelegation.IsDelegatedFor(owner))
             throw new InvalidOperationException("Block disk access belongs to the emulation owner.");
     }
 

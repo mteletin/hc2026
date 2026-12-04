@@ -25,6 +25,21 @@ internal static class ChoiceSegments
         ("Full", "Full", "The full 352×296 video frame.")
     });
 
+    public static Control DisplayPolish(StackPanel target, TextBox bound) => Build(target, "Display", bound, new[]
+    {
+        (DisplayPolishOptions.PixelExact, "Pixel-exact", "Original machine pixels with no upscaler, colour calibration or CRT look."),
+        (DisplayPolishOptions.Smooth, "Smooth", "Calibrated period-monitor colours with xBR smooth pixel-art edges (default)."),
+        (DisplayPolishOptions.Crt, "CRT", "Calibrated period-monitor colours with CRT scanlines, shadow mask, slight curvature and glow."),
+        (DisplayPolishOptions.SmoothCrt, "Smooth + CRT", "Calibrated colours with both xBR smooth pixel-art edges and the CRT look.")
+    });
+
+    public static Control PhosphorFade(StackPanel target, TextBox bound) => Build(target, "Phosphor fade", bound, new[]
+    {
+        (DisplayPolishOptions.PhosphorOff, "Off", "Pixels turn off immediately with no phosphor persistence."),
+        (DisplayPolishOptions.PhosphorLow, "Low", "Short CRT phosphor persistence (about 2 frames) for subtle motion and FLASH softening."),
+        (DisplayPolishOptions.PhosphorHeavy, "Heavy", "Longer CRT phosphor persistence (about 4 frames, twice Low) like older monitors.")
+    });
+
     public static Control Build(StackPanel target, string label, TextBox bound, (string Value, string Label, string Tip)[] options)
     {
         target.Children.Add(new TextBlock { Text = label, TextWrapping = Avalonia.Media.TextWrapping.Wrap, Classes = { "muted" } });

@@ -99,7 +99,7 @@ public sealed partial class Z80
             case FrontierStage.EdReturn:
                 R.PC = R.WZ = FWord;
                 R.IFF1 = R.IFF2;
-                RetireFrontier();
+                RetireFrontier(Frontier.FrontierReturnKind.EdRet);
                 break;
             case FrontierStage.EdSpecial:
                 if (FY == 0) R.I = R.A;

@@ -99,6 +99,11 @@ public sealed class AspectRatioViewport : Decorator
         var preferred = RequestedScale == 0 ? 1 : RequestedScale;
         if (FitToWindow)
             scale = double.IsFinite(fit) ? fit : preferred;
+        else if (fit < 1)
+            // A picture larger than the space is shrunk to fit, never cut: the X2's 1280x960 polished ULA (the boot
+            // screen, from power-on) or its 1280x1024 mode in a window smaller than that (the owner, 2026-12-03: "do we
+            // have the boot screen on 2.9? haven't seen it in the last build").
+            scale = fit;
         else if (double.IsFinite(fit))
             // Integer zoom only; keep the request even when a smaller scale must be displayed.
             scale = Math.Max(1, Math.Min(RequestedScale == 0 ? double.PositiveInfinity : RequestedScale, Math.Floor(fit)));

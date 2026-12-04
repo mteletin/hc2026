@@ -6,7 +6,7 @@ namespace Hc2000.Tools;
 
 public static class Program
 {
-    private static readonly string[] Subcommands = { "asm", "build", "disasm", "dsk", "hdd", "fs", "tap", "tape", "rom", "paging", "backup", "support", "settings", "world" };
+    private static readonly string[] Subcommands = { "asm", "build", "packages", "disasm", "dsk", "hdd", "fs", "tap", "tape", "rom", "paging", "backup", "support", "settings", "world", "logo" };
 
     /// <summary>The release's feature flags; the installed manifest unless a test sets another.</summary>
     internal static Hc2000.Features.FeatureSet Features { get; set; } = Hc2000.Features.FeatureSet.Current;
@@ -57,8 +57,12 @@ public static class Program
             return SupportCommand.Run(rest, Console.Out, Console.Error);
         if (subcommand.Equals("asm", StringComparison.OrdinalIgnoreCase))
             return AsmCommand.Run(rest, Console.Error);
+        if (subcommand.Equals("packages", StringComparison.OrdinalIgnoreCase))
+            return PackagesCommand.Run(rest, Console.Out, Console.Error);
         if (subcommand.Equals("world", StringComparison.OrdinalIgnoreCase))
             return WorldCommand.Run(rest, Console.Out, Console.Error);
+        if (subcommand.Equals("logo", StringComparison.OrdinalIgnoreCase))
+            return LogoCommand.Run(rest, Console.Out, Console.Error);
         if (subcommand.Equals("build", StringComparison.OrdinalIgnoreCase))
             return BuildCommand.Run(rest, Console.Out, Console.Error);
         if (subcommand.Equals("disasm", StringComparison.OrdinalIgnoreCase))

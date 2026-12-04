@@ -92,6 +92,43 @@ public sealed class MediaSession(FloppyDrive driveA, FloppyDrive driveB, TapeTra
     private long generationA;
     private long generationB;
 
+    internal bool OwnsFloppyDrive(DiskSlot slot, FloppyDrive drive)
+    {
+        VerifyOwner();
+        return ReferenceEquals(drive, slot switch { DiskSlot.A => driveA, DiskSlot.B => driveB, _ => null });
+    }
+
+    /// <summary>Opaque, session-local identity of a floppy mount, not of its contents.</summary>
+    public sealed class FloppyMountIdentity
+    {
+        internal FloppyMountIdentity(MediaSession session, DiskSlot slot, object image, long generation)
+        { Session = session; Slot = slot; Image = image; Generation = generation; }
+        internal MediaSession Session { get; }
+        internal DiskSlot Slot { get; }
+        internal object Image { get; }
+        internal long Generation { get; }
+    }
+
+    /// <summary>Capture at an owner-thread boundary. Only A/B have identities; empty or unsupported slots return null.
+    /// Generation tracks mounts through this session, not changes to media bytes.</summary>
+    public FloppyMountIdentity? CaptureFloppyMountIdentity(DiskSlot slot)
+    {
+        VerifyOwner();
+        var drive = slot switch { DiskSlot.A => driveA, DiskSlot.B => driveB, _ => null };
+        var image = drive?.Image;
+        return image is null ? null : new(this, slot, image, slot == DiskSlot.A ? generationA : generationB);
+    }
+
+    /// <summary>Validate on the owner thread at an ordered boundary; this does not validate content bytes.</summary>
+    public bool ValidateFloppyMountIdentity(FloppyMountIdentity? identity)
+    {
+        VerifyOwner();
+        if (identity is null || !ReferenceEquals(identity.Session, this)) return false;
+        var drive = identity.Slot switch { DiskSlot.A => driveA, DiskSlot.B => driveB, _ => null };
+        return drive?.Image is { } image && ReferenceEquals(image, identity.Image)
+            && identity.Generation == (identity.Slot == DiskSlot.A ? generationA : generationB);
+    }
+
     /// <summary>A drive held by an open read-write drive share (decision hc2000-drive-sharing-sftp-v1 §1d): queued
     /// inserts and ejects for it are refused unless they carry the hold's key, so only the share's own close (or its
     /// stop sharing) gives the drive back. The owner-ledger eject stays exempt: it is how the share takes a drive that

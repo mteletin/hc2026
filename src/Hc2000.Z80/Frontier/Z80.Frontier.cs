@@ -12,6 +12,8 @@ public sealed partial class Z80
     private PrefixFamily frontierFamily;
     private byte frontierOpcode;
     private bool frontierActive, frontierPrepared, frontierImmediate, frontierRefresh, frontierRetired, frontierOpcodePresent;
+    private FrontierReturnKind frontierReturnKind;
+    private ushort? frontierCallTarget;
 
     private enum FrontierStage : ushort
     {
@@ -85,23 +87,33 @@ public sealed partial class Z80
     {
         if (!FrontierUnstarted) throw new InvalidOperationException("Only an unstarted frontier can be discarded.");
         frontierActive = frontierPrepared = false;
-        frontierImmediate = frontierRefresh = frontierRetired = false;
+        frontierImmediate = frontierRefresh = false;
+        frontierRetired = false;
         frontierStage = FrontierStage.None;
         frontierEffect = default;
         Array.Clear(FT);
     }
 
-    public FrontierEffect PeekNextFrontier()
+    public FrontierEffect PeekNextFrontier() => PeekNextFrontier(null);
+
+    internal FrontierEffect PeekNextFrontier(object? authority)
     {
+        VerifyOwnerThread(authority);
         if (!frontierPrepared) BeginFrontier();
         return frontierEffect;
     }
 
-    public FrontierCommit CommitFrontier(byte readValue = 0, bool intLine = false, bool nmiEdge = false)
+    public FrontierCommit CommitFrontier(byte readValue = 0, bool intLine = false, bool nmiEdge = false) =>
+        CommitFrontier(null, readValue, intLine, nmiEdge);
+
+    internal FrontierCommit CommitFrontier(object? authority, byte readValue = 0, bool intLine = false, bool nmiEdge = false)
     {
+        VerifyOwnerThread(authority);
         if (!frontierPrepared) throw new InvalidOperationException("Peek a frontier before committing its effect.");
         frontierPrepared = false;
         frontierRetired = false;
+        frontierReturnKind = FrontierReturnKind.None;
+        frontierCallTarget = null;
         IntLine = intLine;
         if (FT[31] != 0)
         {
@@ -126,7 +138,7 @@ public sealed partial class Z80
         if (frontierRefresh) R.R = (byte)((R.R & 0x80) | ((R.R + 1) & 0x7f));
         if (frontierImmediate) R.PC = unchecked((ushort)(R.PC + 1));
         DispatchFrontier(frontierStage, readValue);
-        return new(frontierRetired);
+        return new(frontierRetired) { ReturnKind = frontierReturnKind, CallTarget = frontierCallTarget };
     }
 
     private void BeginFrontier()
@@ -193,9 +205,10 @@ public sealed partial class Z80
         FPort = port;
         ScheduleFrontier(FrontierEffectKind.PortWrite, 1, port, next, value);
     }
-    private void RetireFrontier()
+    private void RetireFrontier(FrontierReturnKind returnKind = FrontierReturnKind.None)
     {
         if (FT[22] == 0 && eiDelay > 0) eiDelay--;
+        frontierReturnKind = returnKind;
         frontierRetired = true;
         frontierActive = frontierPrepared = false;
         frontierStage = FrontierStage.None;

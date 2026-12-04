@@ -137,9 +137,34 @@ send_round:
     JR NZ,wait_reply
     LD A,7
     CALL empty_rpc
-; Poll with QUERY until the job has replied and gone back to WAIT
-; (lifecycle 6). Running (1) means not yet; any other lifecycle fails.
+; Wait until the job has replied and gone back to WAIT (lifecycle 6).
+; Uses row interrupt (0x41 / 0x21) in HALT when available, falling back to
+; bounded QUERY polling when interrupts or row interrupts are unavailable.
 wait_reply:
+    CALL em_rw_begin
+    JR C,wait_reply_poll
+    LD A,25 ; 500 ms at 50 Hz
+    LD (em_rw_ticks),A
+wait_reply_int:
+    CALL query
+    LD A,(response+2)
+    CP 6
+    JR Z,wait_reply_int_done
+    CP 1
+    JP NZ,invalid
+wait_reply_sleep:
+    CALL em_rw_sleep
+    OR A
+    JR NZ,wait_reply_int
+    LD A,(em_rw_ticks)
+    DEC A
+    LD (em_rw_ticks),A
+    JR NZ,wait_reply_sleep
+    JP timed_out
+wait_reply_int_done:
+    CALL em_rw_end
+    JR read_reply
+wait_reply_poll:
     LD HL,4095 ; plus the initial QUERY: at most 4096 per USR call
     LD (queries_left),HL
 poll_lifecycle:
@@ -212,8 +237,11 @@ complete:
     JP finish
 timed_out:
     LD BC,9004
-; finish: restore the caller's SP and saved registers; return BC to BASIC.
+; finish: restore row-interrupt state, caller's SP and saved registers; return BC.
 finish:
+    PUSH BC
+    CALL em_rw_end
+    POP BC
     LD SP,(caller_sp)
     EXX
     POP HL
@@ -506,6 +534,161 @@ zeros:
     INC HL
     DJNZ zeros
     RET
+; Self-contained row-interrupt HALT helper for unit 1 (0x41 / 0x21), matching rowwait/1.
+em_rw_begin:
+    XOR A
+    LD (em_rw_mode),A
+    LD (em_rw_hit),A
+    LD (em_rw_last),A
+    LD BC,0x76FD
+    IN A,(C)
+    CP 1
+    SCF
+    RET NZ
+    LD HL,-2
+    ADD HL,SP
+    LD (HL),0
+    INC HL
+    LD (HL),0
+    DEC HL
+    LD A,I
+    DI
+    JP PE,em_rw_iff_on
+    LD A,(HL)
+    INC HL
+    OR (HL)
+    JR NZ,em_rw_iff_on
+    SCF
+    RET
+em_rw_iff_on:
+    LD A,I
+    LD (em_rw_saved_i),A
+    LD BC,0x79FD
+    LD A,6
+    OUT (C),A
+    LD B,0x77
+    IN A,(C)
+    AND 0xF0
+    CP 0x60
+    JR NZ,em_rw_ok
+    EI
+    SCF
+    RET
+em_rw_ok:
+    LD BC,0x7F9D
+em_rw_drain:
+    IN A,(C)
+    OR A
+    JR NZ,em_rw_drain
+    LD A,(em_rw_saved_i)
+    CP 0x3F
+    JR Z,em_rw_im1
+    OR A
+    JR Z,em_rw_im1
+    LD H,A
+    LD L,0xFF
+    LD E,(HL)
+    INC HL
+    LD D,(HL)
+    XOR A
+    LD (em_rw_was_im1),A
+    JR em_rw_install
+em_rw_im1:
+    LD DE,0x0038
+    LD A,1
+    LD (em_rw_was_im1),A
+em_rw_install:
+    LD (em_rw_chain+1),DE
+    LD H,HIGH(em_rw_vec_buf)
+    LD L,0xFF
+    LD DE,em_rw_isr
+    LD (HL),E
+    INC HL
+    LD (HL),D
+    LD A,HIGH(em_rw_vec_buf)
+    LD I,A
+    IM 2
+    LD A,1
+    LD (em_rw_mode),A
+    EI
+    OR A
+    RET
+
+em_rw_sleep:
+    DI
+    LD A,(em_rw_hit)
+    OR A
+    JR NZ,em_rw_take
+    EI
+    HALT
+    DI
+em_rw_take:
+    XOR A
+    LD (em_rw_hit),A
+    LD A,(em_rw_last)
+    LD B,A
+    XOR A
+    LD (em_rw_last),A
+    EI
+    LD A,B
+    RET
+
+em_rw_end:
+    PUSH AF
+    LD A,(em_rw_mode)
+    OR A
+    JR Z,em_rw_end_out
+    DI
+    LD BC,0x79FD
+    LD A,7
+    OUT (C),A
+    LD A,(em_rw_saved_i)
+    LD I,A
+    LD A,(em_rw_was_im1)
+    OR A
+    JR Z,em_rw_end_im2
+    IM 1
+    JR em_rw_end_ei
+em_rw_end_im2:
+    IM 2
+em_rw_end_ei:
+    XOR A
+    LD (em_rw_mode),A
+    EI
+em_rw_end_out:
+    POP AF
+    RET
+
+em_rw_isr:
+    PUSH AF
+    PUSH BC
+    LD BC,0x7F9D
+    IN A,(C)
+    OR A
+    JR Z,em_rw_frame
+em_rw_loop:
+    CP 0x41
+    JR Z,em_rw_match
+    CP 0x21
+    JR NZ,em_rw_next
+em_rw_match:
+    LD (em_rw_last),A
+    LD A,1
+    LD (em_rw_hit),A
+em_rw_next:
+    IN A,(C)
+    OR A
+    JR NZ,em_rw_loop
+    POP BC
+    POP AF
+    EI
+    RETI
+em_rw_frame:
+    POP BC
+    POP AF
+em_rw_chain:
+    JP 0x0038
+
 ; State kept between USR calls (stage, initialized) and per call (round,
 ; answer, caller_sp, queries_left, payload_pointer). zero is the one-byte
 ; CLEAR payload (fill with 0) and the dummy pointer for empty payloads.
@@ -517,6 +700,13 @@ caller_sp: DW 0
 queries_left: DW 0
 payload_pointer: DW 0
 zero: DB 0
+em_rw_mode: DB 0
+em_rw_saved_i: DB 0
+em_rw_was_im1: DB 0
+em_rw_hit: DB 0
+em_rw_last: DB 0
+em_rw_ticks: DB 0
+em_rw_vec_buf: DS 257,0
 ; query_identity: the 32-byte QUERY reply this example expects from unit 1:
 ; unit id 1, role 1 (compute), 16 compute units, 64-byte mailbox payload,
 ; 0x4000-byte pages, 65544 (0x10008) maximum request payload, then two fixed

@@ -1,0 +1,87 @@
+namespace Hc2000.Z80.Turbo;
+
+/// <summary>
+/// Execution engine for the turbo core. Translates and runs decoded blocks using host locals,
+/// lazy flags, page-version invalidation, cycle costing, and block chaining.
+/// </summary>
+public sealed class TurboEngine
+{
+    private readonly TurboBlockCache cache = new();
+    private readonly TurboCompiler compiler;
+    private readonly TurboContext context = new();
+
+    public TurboBlockCache Cache => cache;
+
+    public TurboEngine()
+    {
+        compiler = new TurboCompiler(cache);
+    }
+
+    public int RunTurbo<TPort>(Z80 cpu, PagedMemory pages, long tStatesLimit, int maxInstructions, TPort ownPort)
+        where TPort : struct, IPagedPortHandler =>
+        RunTurbo(cpu, pages, tStatesLimit, maxInstructions, (IPagedPortHandler)ownPort);
+
+    public int RunTurbo(Z80 cpu, PagedMemory pages, long tStatesLimit, int maxInstructions, IPagedPortHandler ownPort)
+    {
+        if (cpu.Halted || cpu.NmiPendingState || cpu.IntLine) return 0;
+
+        context.LoadFrom(cpu, pages, ownPort, tStatesLimit, maxInstructions);
+        pages.Cache = cache;
+
+        var blocks = cache.blocks;
+        var versions = cache.pageVersions;
+        var pc = context.PC;
+        var block = blocks[pc];
+        if (block is null || (block.CodeEpoch != cache.codeEpoch && (block.EndPageIndex != block.PageIndex || block.PageVersion != versions[block.PageIndex])))
+        {
+            block = compiler.Compile(pc, pages);
+            cache.Put(block);
+        }
+
+        while (true)
+        {
+            if (context.TStates + block.MaxCycles >= tStatesLimit)
+                break;
+
+            var next = block.Runner(context, block);
+            if (context.StopBurst || context.InstructionsRan >= maxInstructions || context.TStates >= tStatesLimit)
+                break;
+
+            if (next is not null)
+            {
+                if (next.CodeEpoch == cache.codeEpoch)
+                {
+                    block = next;
+                    continue;
+                }
+                if (next.EndPageIndex == next.PageIndex && next.PageVersion == versions[next.PageIndex])
+                {
+                    next.CodeEpoch = cache.codeEpoch;
+                    block = next;
+                    continue;
+                }
+                if (ReferenceEquals(block.NextBlock, next)) block.NextBlock = null;
+                else if (ReferenceEquals(block.BranchBlock, next)) block.BranchBlock = null;
+            }
+
+            var targetPc = context.PC;
+            var resolved = blocks[targetPc];
+            if (resolved is null || (resolved.CodeEpoch != cache.codeEpoch && (resolved.EndPageIndex != resolved.PageIndex || resolved.PageVersion != versions[resolved.PageIndex])))
+            {
+                resolved = compiler.Compile(targetPc, pages);
+                cache.Put(resolved);
+            }
+
+            if (!block.IsDynamicPc && targetPc == block.FallthroughPC && block.NextBlock is null)
+                block.NextBlock = resolved;
+            else if (block.HasBranchTarget && targetPc == block.BranchTargetPC && block.BranchBlock is null)
+                block.BranchBlock = resolved;
+
+            block = resolved;
+        }
+
+        var total = context.InstructionsRan;
+        context.SaveTo(cpu);
+        return total;
+    }
+}

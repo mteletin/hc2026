@@ -21,9 +21,11 @@ public sealed class Z80SnapshotSeam(Cpu cpu) : ICpuSnapshotSeam
 
     public void Restore(CpuLogicalState s)
     {
+        cpu.VerifyOwnerThread();
         ArgumentNullException.ThrowIfNull(s);
         if (s.Im is < 0 or > 2 || s.TStates < 0)
             throw new ArgumentException("Invalid logical CPU state.", nameof(s));
+        cpu.NoteLogicalRestore();
         cpu.R.AF = s.Af; cpu.R.BC = s.Bc; cpu.R.DE = s.De; cpu.R.HL = s.Hl;
         cpu.R.IX = s.Ix; cpu.R.IY = s.Iy; cpu.R.SP = s.Sp; cpu.R.PC = s.Pc;
         cpu.R.AFShadow = s.AfShadow; cpu.R.BCShadow = s.BcShadow;

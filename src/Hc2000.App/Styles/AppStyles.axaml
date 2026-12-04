@@ -14,7 +14,7 @@
         <SolidColorBrush x:Key="AppAccentHoverBrush" Color="#0947A1"/>
         <SolidColorBrush x:Key="AppMutedTextBrush" Color="#5D6675"/>
         <SolidColorBrush x:Key="AppStatusNoticeBrush" Color="#EAECEF"/>
-        <SolidColorBrush x:Key="AppScreenSurroundBrush" Color="#0B0C0F"/>
+        <SolidColorBrush x:Key="AppScreenSurroundBrush" Color="#1A1D23"/>
         <SolidColorBrush x:Key="AppStatusRunningBrush" Color="#218A54"/>
         <SolidColorBrush x:Key="AppStatusStoppedBrush" Color="#C42B1C"/>
         <SolidColorBrush x:Key="AppIconBrush" Color="#5F6B7A"/>
@@ -32,7 +32,7 @@
         <SolidColorBrush x:Key="AppAccentHoverBrush" Color="#3182CE"/>
         <SolidColorBrush x:Key="AppMutedTextBrush" Color="#8C95A5"/>
         <SolidColorBrush x:Key="AppStatusNoticeBrush" Color="#2D3748"/>
-        <SolidColorBrush x:Key="AppScreenSurroundBrush" Color="#0B0C0F"/>
+        <SolidColorBrush x:Key="AppScreenSurroundBrush" Color="#1A1D23"/>
         <SolidColorBrush x:Key="AppStatusRunningBrush" Color="#2F855A"/>
         <SolidColorBrush x:Key="AppStatusStoppedBrush" Color="#9B2C2C"/>
         <SolidColorBrush x:Key="AppIconBrush" Color="#A0AEC0"/>

@@ -9,7 +9,7 @@ public enum ExpansionResult : byte
 }
 
 /// <summary>A plain record of requested control, applied by the owner at true instruction retirement.</summary>
-public enum ExpansionMailboxEffect : byte { None, Wait, Idle }
+public enum ExpansionMailboxEffect : byte { None, Wait, Idle, Output }
 
 /// <summary>One compute's bounded message state. No CPU, peer, controller or scheduler references.</summary>
 public sealed partial class ExpansionMailbox
@@ -116,6 +116,11 @@ public sealed partial class ExpansionMailbox
             case 7:
                 lastError = 0;
                 return ExpansionMailboxEffect.Idle;
+            // 8 OUTPUT (hc2000-side-processes): deliver the span the descriptor at BFF0 names into the unit's attached
+            // output page; the controller does it when the instruction retires (ExpansionController.DeliverOutput).
+            case 8:
+                lastError = 0;
+                return ExpansionMailboxEffect.Output;
             default:
                 lastError = 3;
                 break;

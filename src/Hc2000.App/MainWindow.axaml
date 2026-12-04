@@ -5,6 +5,7 @@
         xmlns:media="using:Hc2000.App.Media"
         xmlns:snapshots="using:Hc2000.App.Snapshots"
         xmlns:network="using:Hc2000.App.Network"
+        xmlns:gamelink="using:Hc2000.App.Network.GameLink"
         x:Class="Hc2000.App.MainWindow"
         Title="HC2000"
         MinWidth="900"
@@ -195,6 +196,8 @@
                   <network:CpNetPanel Name="CpNetControls" IsVisible="False"/>
                   <!-- hc2000-ssh-terminal: the running machine's X6 network gateway, shown when it has the card. -->
                   <network:OutboundGatewayPanel Name="X6GatewayControls" IsVisible="False"/>
+                  <!-- Universal game link host / join panel for extended machines. -->
+                  <gamelink:GameLinkPanel Name="GameLinkControls" IsVisible="False"/>
                   <TextBlock Name="EffectiveHardware" Classes="caption" TextWrapping="Wrap"/>
                   <TextBlock Name="EffectiveOverlay" Classes="caption" TextWrapping="Wrap"/>
                   <TextBlock Classes="caption" Text="Reset, mounted media, snapshots and guest input affect only this selected machine." TextWrapping="Wrap"/>
@@ -240,6 +243,7 @@
                   <TextBlock Classes="caption" Text="Mouse: click the screen to use it in the machine, F12 gives it back"
                              TextWrapping="Wrap"/>
                   <ComboBox Name="MouseSensitivityBox" AutomationProperties.Name="Mouse sensitivity">
+                    <ComboBoxItem Content="Sensitivity 0.25×"/>
                     <ComboBoxItem Content="Sensitivity 0.5×"/>
                     <ComboBoxItem Content="Sensitivity 1×"/>
                     <ComboBoxItem Content="Sensitivity 2×"/>

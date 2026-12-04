@@ -17,9 +17,10 @@
 ; Provenance:  house code (hc2000-emu).
 ; ===========================================================================
 VgaSetMode        EQU 16
-; The mode in which the card shows the ULA's own picture (3 stays invalid:
-; programs probe call 115 with it).
+; Modes in which the card shows the ULA picture (4 direct, 5 polished ULA;
+; 3 stays invalid: programs probe call 115 with it).
 VgaUlaMode        EQU 4
+VgaPolishedMode   EQU 5
 VgaSetAttribute   EQU 33
 ; Bright green on black, as on the HC screen (folders.layout.inc): the card,
 ; like the HC console, draws a character in the ink colour on the paper.
@@ -70,8 +71,12 @@ VgaToConsole:
     LD (VgaIobyte),A
     RET
 
+VgaToPolishedUla:
+    LD A,VgaPolishedMode
+    JR VgaToUlaSet
 VgaToUla:
     LD A,VgaUlaMode
+VgaToUlaSet:
     LD (VgaModeByte),A
     LD HL,VgaModeFrame
     CALL VgaSend

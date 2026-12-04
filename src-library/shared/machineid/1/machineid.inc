@@ -39,8 +39,10 @@
 ;            (hc2000-3d-engine), 22 the controller's STORE GATHER
 ;            (hc2000-3d-engine), 23 the units' cycle counters
 ;            (hc2000-3d-engine), 24 the X2's pointer
-;            (hc2000-mouse-cursor-driver);
-;            25-31 reserved (a reader ignores bits it does not know)
+;            (hc2000-mouse-cursor-driver), 25 the game link on the expansion
+;            row (hc2000-game-link), 26 the X2's polished ULA mode
+;            (hc2000-display-polish);
+;            27-31 reserved (a reader ignores bits it does not know)
 ;   11     HDD drive count, C: up
 ;   12     paged RAM beyond the 64K map as log2 bytes; 0 = none
 ;   13-14  M: drive size in 1024-byte blocks, low byte first

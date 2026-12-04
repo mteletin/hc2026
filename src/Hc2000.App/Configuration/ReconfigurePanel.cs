@@ -16,7 +16,7 @@ namespace Hc2000.App.Configuration;
 /// Apply never persists: saving stays the explicit prestart save and Settings… only.</summary>
 internal sealed class ReconfigurePanel : UserControl
 {
-    private readonly TextBox speed, scale, border;
+    private readonly TextBox speed, scale, border, displayPolish, phosphorFade;
     private readonly TextBox mainCpu;
     private readonly ComboBox keyboard;
     private readonly TextBlock status = new() { Text = "Apply keeps mounted media and restarts only this machine.", TextWrapping = Avalonia.Media.TextWrapping.Wrap, Classes = { "notice" } };
@@ -26,9 +26,11 @@ internal sealed class ReconfigurePanel : UserControl
     private MachineDraftTarget? target;
     private MachineConfiguration? original;
     private SettingsEditor? editor;
-    private bool applying, syncingBorder;
+    private bool applying, syncingBorder, syncingDisplayPolish;
     public Func<MachineDraftTarget, MachineConfiguration, Task<string?>>? ApplyRequested { get; set; }
     public event Action<string>? BorderChanged;
+    public event Action<string>? DisplayPolishChanged;
+    public event Action<string>? PhosphorFadeChanged;
     public string? Status => status.Text;
 
     // The field controls are built in code (not XAML), so they never join the window NameScope and
@@ -36,6 +38,8 @@ internal sealed class ReconfigurePanel : UserControl
     public TextBox SpeedField => speed;
     public TextBox ScaleField => scale;
     public TextBox BorderField => border;
+    public TextBox DisplayPolishField => displayPolish;
+    public TextBox PhosphorFadeField => phosphorFade;
     public ComboBox KeyboardField => keyboard;
     public Button ApplyButton => apply;
     public SoundSpeedNotice SoundNotice => soundNotice;
@@ -52,6 +56,17 @@ internal sealed class ReconfigurePanel : UserControl
             border.Text = value;
         }
         finally { syncingBorder = false; }
+    }
+
+    public void SyncDisplayPolish(string displayValue, string phosphorValue)
+    {
+        syncingDisplayPolish = true;
+        try
+        {
+            displayPolish.Text = displayValue;
+            phosphorFade.Text = phosphorValue;
+        }
+        finally { syncingDisplayPolish = false; }
     }
 
     public ReconfigurePanel()
@@ -89,16 +104,36 @@ internal sealed class ReconfigurePanel : UserControl
         soundNotice.Restored += async (_, _) => await ApplyAsync();
         scale = new TextBox { Name = "ReconfigureScale", IsVisible = false };
         border = new TextBox { Name = "ReconfigureBorder", Text = "Thin", IsVisible = false };
+        displayPolish = new TextBox { Name = "ReconfigureDisplayPolish", Text = DisplayPolishOptions.DefaultDisplay, IsVisible = false };
+        phosphorFade = new TextBox { Name = "ReconfigurePhosphorFade", Text = DisplayPolishOptions.DefaultPhosphorFade, IsVisible = false };
         display.Children.Add(scale);
         display.Children.Add(border);
+        display.Children.Add(displayPolish);
+        display.Children.Add(phosphorFade);
         ChoiceSegments.Zoom(display, scale);
         ChoiceSegments.Border(display, border);
+        ChoiceSegments.DisplayPolish(display, displayPolish);
+        ChoiceSegments.PhosphorFade(display, phosphorFade);
         border.PropertyChanged += (_, change) =>
         {
             if (change.Property != TextBox.TextProperty || syncingBorder) return;
             var next = (border.Text ?? "").Trim();
             if (next is "Thin" or "None" or "Full")
                 BorderChanged?.Invoke(next);
+        };
+        displayPolish.PropertyChanged += (_, change) =>
+        {
+            if (change.Property != TextBox.TextProperty || syncingDisplayPolish) return;
+            var next = (displayPolish.Text ?? "").Trim();
+            if (next is DisplayPolishOptions.PixelExact or DisplayPolishOptions.Smooth or DisplayPolishOptions.Crt or DisplayPolishOptions.SmoothCrt)
+                DisplayPolishChanged?.Invoke(next);
+        };
+        phosphorFade.PropertyChanged += (_, change) =>
+        {
+            if (change.Property != TextBox.TextProperty || syncingDisplayPolish) return;
+            var next = (phosphorFade.Text ?? "").Trim();
+            if (next is DisplayPolishOptions.PhosphorOff or DisplayPolishOptions.PhosphorLow or DisplayPolishOptions.PhosphorHeavy)
+                PhosphorFadeChanged?.Invoke(next);
         };
         input.Children.Add(new TextBlock { Text = "Keyboard mapping" });
         keyboard = new ComboBox { Name = "ReconfigureKeyboard", ItemsSource = new[] { "Positional", "Symbolic" }, SelectedIndex = 0 };
@@ -126,6 +161,7 @@ internal sealed class ReconfigurePanel : UserControl
         scale.Text = editor.Scale;
         keyboard.SelectedIndex = configuration.KeyboardMode == "Positional" ? 0 : 1;
         mainCpu.Text = configuration.MainCpuTarget;
+        SyncDisplayPolish(configuration.DisplayPolish, configuration.PhosphorFade);
         turboChoices.Children.Clear();
         var turbo = new TextBox { Name = "ReconfigureTurbo", Text = configuration.CpuTurboMultiplier.ToString(CultureInfo.InvariantCulture), IsVisible = false };
         turboChoices.Children.Add(turbo);
@@ -147,7 +183,9 @@ internal sealed class ReconfigurePanel : UserControl
             SpeedPercent = preferences.SpeedPercent,
             Scale = preferences.Scale,
             KeyboardMode = keyboard.SelectedIndex == 0 ? "Positional" : "Symbolic",
-            MainCpuTarget = (mainCpu.Text ?? "").Trim()
+            MainCpuTarget = (mainCpu.Text ?? "").Trim(),
+            DisplayPolish = string.IsNullOrWhiteSpace(displayPolish.Text) ? DisplayPolishOptions.DefaultDisplay : displayPolish.Text.Trim(),
+            PhosphorFade = string.IsNullOrWhiteSpace(phosphorFade.Text) ? DisplayPolishOptions.DefaultPhosphorFade : phosphorFade.Text.Trim()
         };
         draft.Validate();
         return draft;

@@ -36,9 +36,18 @@ internal sealed class MachineSession
     public CpNetServerSettings NetworkServerSettings { get; } = new();
     // The X6 network card's one door out (hc2000-ssh-terminal): off until the owner switches it on for this machine.
     public OutboundGateway OutboundGateway { get; } = new();
+    /// <summary>The machine agent's brain on this machine's X6 card (hc2000-machine-agent): its conversation outlives
+    /// AGENT leaving, run-and-come-back and a reset of the machine.</summary>
+    public Network.Agent.X6Agent MachineAgent => machineAgent ??= new(() => Network.Agent.AgentModels.Current(OutboundGateway), OutboundGateway);
+    private Network.Agent.X6Agent? machineAgent;
     public bool HasX6Net { get; set; }
     /// <summary>The machine has the mouse (hc2000-mouse): every machine with the expansion row.</summary>
     public bool HasMouse { get; set; }
+    /// <summary>The machine has the expansion-row game link device.</summary>
+    public bool HasGameLink { get; set; }
+    /// <summary>In-process game link host (always-on TCP server + client) for this machine.</summary>
+    public Network.GameLink.GameLinkHost GameLink => gameLink ??= new();
+    private Network.GameLink.GameLinkHost? gameLink;
     public bool GatewayLogKept { get; set; }
     /// <summary>The drive share of this machine's open SSH session, when it names one (hc2000-remote-drive-mount).</summary>
     public Network.DriveShareState? DriveShare { get; set; }
@@ -102,6 +111,8 @@ internal sealed class MachineSession
         closed = true;
         Interlocked.Increment(ref runtimeGeneration);
         NetworkServerSettings.Dispose();
+        machineAgent?.Dispose();
+        gameLink?.Dispose();
         KeyboardInput.ReleaseFocus(InputReleaseOrigin.SessionEnd);
         KeyboardInput.Evidence.EndSession();
         InputQueue.Enqueue(new RuntimeControl(InputControlKind.Shutdown));

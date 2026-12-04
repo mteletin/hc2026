@@ -75,8 +75,8 @@ CcpEnterBatch:
 IF FolderV2
     LD E,PipeModeQuery
     CALL PipeCall
-    CP PipeCapture
-    CALL NZ,FolderNewLine
+    RRCA                      ; bit 0: capturing (CP/M 2.9's mode 3 too)
+    CALL NC,FolderNewLine
 ELSE
     CALL FolderNewLine
 ENDIF
@@ -130,11 +130,13 @@ CcpLineRead:
     OR A
     JR Z,CcpPrompt
 IF FolderV2
-; Shell v2: an alias's line is rewritten before it runs (folders.alias.inc).
+; CP/M 2.9: the line is the job (folders.pipe.inc): its commands come back one
+; by one, each set up with its own redirection, and run from here.
+    JP PipeLine
+CcpJobRun:
+; An alias's command is rewritten before it runs (folders.alias.inc).
     CALL AliasExpand
-; ... and a "> file", "< file" or "| command" taken off it (folders.pipe.inc).
-    CALL PipeParse
-; Both leave A changed: the drive test below reads the line's first character in A.
+; It leaves A changed: the drive test below reads the line's first character in A.
     LD A,(HL)
 ENDIF
 ; "d:" alone (A-P, a colon, then only blanks) selects that drive with BDOS
@@ -220,10 +222,6 @@ IF FolderV2
     CALL CcpMatchName
     JP Z,CcpClearCommand
     LD HL,CcpCommandFcb+1
-    LD DE,CcpClsName
-    CALL CcpMatchName
-    JP Z,CcpClearCommand
-    LD HL,CcpCommandFcb+1
     LD DE,CcpModeName
     CALL CcpMatchName
     JP Z,CcpModeCommand
@@ -231,6 +229,10 @@ IF FolderV2
     LD DE,CcpFontName
     CALL CcpMatchName
     JP Z,CcpFontCommand
+    LD HL,CcpCommandFcb+1
+    LD DE,CcpVerName
+    CALL CcpMatchName
+    JP Z,CcpVerCommand
 ENDIF
     POP HL
     JP CcpLaunch
@@ -329,6 +331,12 @@ CcpTypeCommand:
 ; CcpError: print "?" and CR LF, back to the prompt. Every refusal ends
 ; here.
 CcpError:
+IF FolderV2
+; CP/M 2.9: a command that ends here failed, for && (call 117).
+    LD E,1
+    LD C,StatusFunction
+    CALL 5
+ENDIF
     LD E,'?'
     LD C,2
     CALL 5
@@ -418,6 +426,77 @@ FolderWarmNext:
     JP 0x0000
 ; Where the SUBMIT batch is (user * 16 + drive), 0xFF for none.
 FolderSubAt: DB 0xFF
+IF FolderV2
+; WatchHandler: the frame interrupt while a command runs under a time limit
+; (CP/M 2.9's 118 arms it, cpm29.inc). It counts the frames down; at the
+; limit it stops the command where it is safe to: when the interrupt came in
+; the program's own code (below the BDOS), at once; when it came in the
+; system (a BDOS or BIOS call), at a later frame in the program, or after two
+; seconds still in the system, as waiting for a key nobody gives when that
+; BDOS call reads the keyboard, else as busy (the stub's StubWatchClass,
+; from the function in progress). Stopping is
+; the interrupt's return sent to WatchAbort: the status, then a warm boot,
+; which ends the command as JP 0 would. Then the system's own handler, as
+; always. The data first, at fixed places the job engine writes.
+WatchCount: DW 0
+WatchWait:  DB 0
+WatchWhy:   DB 0
+WatchHandler:
+    PUSH AF
+    PUSH HL
+    LD HL,(WatchCount)
+    LD A,H
+    OR L
+    JR Z,WatchChain
+    DEC HL
+    LD (WatchCount),HL
+    LD A,H
+    OR L
+    JR NZ,WatchChain
+    INC HL
+    LD (WatchCount),HL        ; again next frame, unless stopped now
+    LD HL,5
+    ADD HL,SP                 ; the interrupted PC's high byte
+    LD A,(7)                  ; the BDOS's first page: below it, the program
+    CP (HL)
+    JR Z,WatchSystem
+    JR C,WatchSystem
+    LD A,WatchTimedOut
+WatchStop:
+    LD (WatchWhy),A
+    LD (HL),WatchAbort/256
+    DEC HL
+    LD (HL),WatchAbort&0xFF
+    XOR A
+    LD (WatchCount),A         ; the count was 1: now 0, not watching
+    JR WatchChain
+WatchSystem:
+    LD A,(WatchWait)
+    INC A
+    LD (WatchWait),A
+    CP 100
+    JR C,WatchChain
+    CALL WatchClassAt         ; waiting for a key, or busy in the system
+    JR WatchStop
+WatchChain:
+    POP HL
+    POP AF
+    PUSH HL
+    LD HL,(WatchSystemPage*256+0xFF)
+    EX (SP),HL
+    RET
+WatchAbort:
+    LD SP,0x0100
+    LD A,(WatchWhy)
+    LD E,A
+    LD C,StatusFunction
+    CALL 5
+    JP 0
+ASSERT WatchCount == WatchCountAt
+ASSERT WatchWait == WatchWaitAt
+ASSERT WatchWhy == WatchWhyAt
+ASSERT WatchHandler == WatchHandlerAt
+ENDIF
 FolderEnd:
 ASSERT FolderEnd <= FolderLimit
     DEFS FolderLimit-FolderEnd,0

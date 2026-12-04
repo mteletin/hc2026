@@ -163,23 +163,30 @@ internal sealed class ExpansionX2Cursor
         (measuredWidth, measuredHeight) = (width, height);
     }
 
-    /// <summary>Lays the pointer over a frame of the card's own picture (its pixels are the picture's).</summary>
-    internal void DrawOver(VideoFrame frame) => DrawOver(frame, 0, 0);
-
-    /// <summary>Lays the pointer over the ULA's frame, whose picture starts at (<paramref name="left"/>,
-    /// <paramref name="top"/>); over its text overlay too, which is cleared under the pointer so its ink does not
-    /// cover it.</summary>
-    internal void DrawOver(VideoFrame frame, int left, int top)
+    internal X2PointerOverlay CaptureOverlay(int left, int top, byte[]? shapeScratch = null)
     {
-        if (!shown) return;
-        var pixels = MemoryMarshal.AsMemory(frame.Pixels).Span;
-        var overlay = frame is TextOverlayVideoFrame text ? MemoryMarshal.AsMemory(text.TextOverlay.Pixels).Span : default;
-        var overlayWidth = frame is TextOverlayVideoFrame t ? t.TextOverlay.Width : 0;
-        var overlayHeight = frame is TextOverlayVideoFrame u ? u.TextOverlay.Height : 0;
+        if (!shown) return default;
         var scale = Scale;
         var (x, y) = Position;
         var originX = left + x - hotX * scale;
         var originY = top + y - hotY * scale;
+        var buffer = shapeScratch ?? new byte[ShapeBytes];
+        shape.CopyTo(buffer, 0);
+        return new(true, scale, originX, originY, buffer);
+    }
+
+    /// <summary>Lays the pointer over a frame of the card's own picture (its pixels are the picture's).</summary>
+    internal void DrawOver(VideoFrame frame) => DrawOver(frame, 0, 0);
+
+    /// <summary>Lays the pointer over a scaled ULA picture (Mode 5 polished ULA: 256x192 scaled by <paramref name="scale"/>
+    /// inside a larger frame starting at (<paramref name="left"/>, <paramref name="top"/>)).</summary>
+    internal void DrawOverScaled(VideoFrame frame, int left, int top, int scale)
+    {
+        if (!shown) return;
+        var pixels = MemoryMarshal.AsMemory(frame.Pixels).Span;
+        var (x, y) = Position;
+        var originX = left + (x - hotX) * scale;
+        var originY = top + (y - hotY) * scale;
         for (var row = 0; row < Size; row++)
             for (var column = 0; column < Size; column++)
             {
@@ -195,12 +202,20 @@ internal sealed class ExpansionX2Cursor
                         if (px < 0 || px >= frame.Width) continue;
                         ref var pixel = ref pixels[py * frame.Width + px];
                         pixel = value switch { 1 => 0xff000000u, 2 => 0xffffffffu, _ => pixel ^ 0x00ffffffu };
-                        if (overlayWidth == frame.Width * 2 && overlayHeight == frame.Height * 2)
-                            for (var oy = 0; oy < 2; oy++)
-                                overlay.Slice((py * 2 + oy) * overlayWidth + px * 2, 2).Clear();
                     }
                 }
             }
+    }
+
+    /// <summary>Lays the pointer over the ULA's frame, whose picture starts at (<paramref name="left"/>,
+    /// <paramref name="top"/>); over its text overlay too, which is cleared under the pointer so its ink does not
+    /// cover it.</summary>
+    internal void DrawOver(VideoFrame frame, int left, int top)
+    {
+        if (!shown) return;
+        var scale = Scale;
+        var (x, y) = Position;
+        X2PointerOverlay.DrawOver(frame, scale, left + x - hotX * scale, top + y - hotY * scale, shape);
     }
 
     internal X2CursorState? CaptureState()

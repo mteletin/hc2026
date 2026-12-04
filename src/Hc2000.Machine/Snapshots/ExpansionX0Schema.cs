@@ -27,7 +27,7 @@ internal static class ExpansionX0Schema
 
     internal static bool Enabled(MachineProfile profile) =>
         profile.Name is "hc2000-v2-paged-expansion-v1" or "hc2000-v2-paged-expansion-x5-v1" or "hc2000-v2-cpnet-v1" or "hc2000-v2-combined-workstation-v1" or "hc2000-v2-combined-workstation-v2"
-            or "hc2000-v2-paged-expansion-x5-hdd-guest-v1" or "hc2000-v2-full-workstation-v1";
+            or "hc2000-v2-paged-expansion-x5-hdd-guest-v1" || MachineProfile.IsFullWorkstation(profile.Name);
 
     internal static JsonElement Encode(ExpansionX0.ExpansionX0State state)
     {

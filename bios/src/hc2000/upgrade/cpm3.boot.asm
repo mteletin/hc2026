@@ -1,10 +1,13 @@
-; Independent nonbanked resident BOOT block. Load at 7800h separately from
-; the D300h BIOS; the CCP must not overwrite 7000h-7fffh. The system
-; builder relocates the operand marked below and includes this block.
+; Independent nonbanked resident BOOT block. Load at D9C0h (the BIOS's
+; BootBlock), above the D300h BIOS code and below its clock record at DAF0h,
+; so no program can overwrite it: the TPA ends at A8FF, below the system block
+; (cpm3.buf.asm). The system builder relocates the operand marked below and
+; includes this block.
 ; Cold device and drive initialization is not implemented here: unlike DRI's
 ; BIOSKRNL, this standalone block has no linked ?cinit/?init or XDPH init hooks.
 ; The caller must initialize the platform (including the console ROM) first.
-ORG 0x7800
+ORG 0xD9C0
+INCLUDE "cpm3.time-override.inc"
     JP Boot
     JP Boot
 
@@ -13,6 +16,11 @@ ORG 0x7800
 MXTPA EQU 0xFE62
 Boot:
     LD SP,StackTop
+    ; Cold boot: the guest clock is the host clock again. The volatile clock
+    ; override (cpm3.time-override.inc) is RAM-only and may be stale; a warm CP/M
+    ; reset does not run this entry, so it keeps the override.
+    XOR A
+    LD (TimeOvFlag),A
     LD A,0xC3
     LD (0),A
     LD (5),A
@@ -65,7 +73,7 @@ ReadOk:
     ADD HL,DE
     LD (NextDma),HL
     LD A,H
-    CP 0x70                  ; never allow CCP to overwrite resident area
+    CP 0xA9                  ; never read past the TPA (system block at A900)
     JR C,ReadLoop
 Failure:
     ; No usable CCP. The machine must not HALT: after a short delay the
@@ -83,3 +91,4 @@ FcbTemplate: DB 3,"CCP     COM"
 Fcb: DEFS 36,0
     DEFS 64,0
 StackTop:
+ASSERT $ <= TimeOvFlag

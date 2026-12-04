@@ -30,6 +30,7 @@
     <ProjectReference Include="../../tools/UtilitiesDiskBuilder/UtilitiesDiskBuilder.csproj" ReferenceOutputAssembly="false" Private="false" GlobalPropertiesToRemove="RuntimeIdentifier;SelfContained" />
     <ProjectReference Include="../../tools/CpNetSprBuilder/CpNetSprBuilder.csproj" ReferenceOutputAssembly="false" Private="false" GlobalPropertiesToRemove="RuntimeIdentifier;SelfContained" />
     <ProjectReference Include="../../tools/WorkstationSystemDiskBuilder/WorkstationSystemDiskBuilder.csproj" ReferenceOutputAssembly="false" Private="false" GlobalPropertiesToRemove="RuntimeIdentifier;SelfContained" />
+    <ProjectReference Include="../../tools/Cpm3BootBuilder/Cpm3BootBuilder.csproj" ReferenceOutputAssembly="false" Private="false" GlobalPropertiesToRemove="RuntimeIdentifier;SelfContained" />
     <EmbeddedResource Include="..\..\software\demos\z80-visual.bin" LogicalName="Hc2000.App.Demos.z80-visual.bin" />
     <EmbeddedResource Include="..\..\software\demos\z80-visual-negative.bin" LogicalName="Hc2000.App.Demos.z80-visual-negative.bin" />
   </ItemGroup>
@@ -93,6 +94,18 @@
   <Target Name="GenerateWorkstationDisk" BeforeTargets="AssignTargetPaths" DependsOnTargets="ResolveProjectReferences;GenerateUtilitiesDisks" Condition="'$(DesignTimeBuild)' != 'true'">
     <Exec Condition="'$(Hc2000PublicDistribution)' != 'true'" Command="dotnet &quot;$(MSBuildProjectDirectory)/../../tools/WorkstationSystemDiskBuilder/bin/$(Configuration)/$(TargetFramework)/WorkstationSystemDiskBuilder.dll&quot; &quot;$(MSBuildProjectDirectory)/../..&quot; &quot;$(UtilitiesDiskOutput)HC2000-UTIL.DSK&quot; &quot;$(WorkstationDiskOutput)&quot;" />
     <Exec Condition="'$(Hc2000PublicDistribution)' == 'true'" Command="dotnet &quot;$(MSBuildProjectDirectory)/../../tools/FactoryHddBuilder/bin/$(Configuration)/$(TargetFramework)/FactoryHddBuilder.dll&quot; copy-public &quot;$(PublicGuestPayloadRoot)&quot; workstation &quot;$(WorkstationDiskOutput)&quot;" />
+  </Target>
+  <PropertyGroup>
+    <Cpm3DiskOutput>$(MSBuildProjectDirectory)/$(BaseIntermediateOutputPath)$(Configuration)/$(TargetFramework)/$(RuntimeIdentifier)/cpm3-disks/</Cpm3DiskOutput>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- The prepared C: images of the two CP/M 3 tiles (nonbanked and banked), so picking a tile boots it. -->
+    <Content Include="$(Cpm3DiskOutput)HC2000-CPM3-C.DSK;$(Cpm3DiskOutput)HC2000-CPM3-BANKED-C.DSK"
+             Link="disks/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="GenerateCpm3Disks" BeforeTargets="AssignTargetPaths" DependsOnTargets="ResolveProjectReferences" Condition="'$(DesignTimeBuild)' != 'true'">
+    <Exec Condition="'$(Hc2000PublicDistribution)' != 'true'" Command="dotnet &quot;$(MSBuildProjectDirectory)/../../tools/Cpm3BootBuilder/bin/$(Configuration)/$(TargetFramework)/Cpm3BootBuilder.dll&quot; &quot;$(Cpm3DiskOutput)&quot;" />
+    <Exec Condition="'$(Hc2000PublicDistribution)' == 'true'" Command="dotnet &quot;$(MSBuildProjectDirectory)/../../tools/FactoryHddBuilder/bin/$(Configuration)/$(TargetFramework)/FactoryHddBuilder.dll&quot; copy-public &quot;$(PublicGuestPayloadRoot)&quot; cpm3 &quot;$(Cpm3DiskOutput)&quot;" />
   </Target>
   <PropertyGroup>
     <Hc2000FeaturePayload>true</Hc2000FeaturePayload>

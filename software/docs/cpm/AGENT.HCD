@@ -1,0 +1,96 @@
+# AGENT: a coding agent on the machine
+
+AGENT is a coding agent that lives on this HC2000. You ask it in plain words for a program; it
+writes Z80 assembly or Turbo Pascal on the machine's own drives, assembles it with HCASM or compiles
+it with TPC, reads the errors, fixes them and runs what it built, and it tells you what it did.
+
+Its brain is the X6 network card: the card holds the conversation and talks to a language model
+on the PC or beyond, through the machine's network gateway. Its hands are AGENT.COM, in C:/bin: it
+shows the conversation and does the work on the drives. The model never sees the machine and the
+machine never sees the model or its keys.
+
+It differs from [AF-AGENT](cpm/AFAGENT), which is a screen for the AI agent of af-agent on the PC,
+whose tools work on the PC's files. AGENT's tools work on the HC2000's own drives and folders.
+
+## Starting it
+```
+AGENT          the conversation, where it stopped
+AGENT ?        a few lines of help
+```
+The first line says the model, and how full the conversation is. Then type a request and Enter. A
+line can be up to 126 characters.
+
+```
+AGENT  qwen3.8-27b  ctx 4%
+> write a program that prints HELLO ten times
+I'll write HELLO.ASM and assemble it.
+ write  HELLO.ASM  12 lines written
+ hcasm  HELLO.ASM  HELLO.ASM(7): Undefined label.
+ edit   HELLO.ASM  7: -CALL BDOS +CALL 5
+ hcasm  HELLO.ASM  HCASM: 31 bytes
+ run    HELLO  HELLO
+HELLO.COM prints HELLO ten times; type HELLO to run it.
+>
+```
+
+## At the prompt
+| type | does |
+|---|---|
+| a request | the agent works on it |
+| /new | forgets the conversation |
+| /ctx | how full the context is |
+| /bye | leaves (so does Enter twice) |
+
+A key while it works stops the request at the next safe point; what it did so far stays. Leaving
+keeps the conversation on the card: AGENT again goes on where it stopped, after a reset too.
+
+## What it can do
+| tool | does |
+|---|---|
+| ls | a folder's subfolders and files |
+| read | a file's lines, 200 at a time |
+| write | a whole file |
+| edit | changes a text found exactly once |
+| grep | finds a text in files |
+| find | finds files by name |
+| hcasm | assembles a source with HCASM |
+| run | runs a command: TPC, a program |
+| undo | puts back a file's last text |
+
+The tool lines on the screen say what it did and how it went; on the X2 console they are coloured.
+
+Paths are the folder shell's: C:/bin/AGENT.COM, /src/X.PAS on the current drive, or a name
+alone in the folder you started AGENT in. A write goes to NAME.$$$ first and replaces the file only
+when it is whole; the old text stays as NAME.UN$, which undo puts back.
+
+hcasm and run use CP/M 2.9's run and come back (see [the folder shell](cpm/SHELL)): AGENT ends,
+the shell runs the command with its output captured, and starts AGENT again, which hands the output
+to the card. You see the machine warm-boot in between; the conversation does not notice.
+
+Each command has a time limit, counted on the frame interrupt: 10 seconds of machine time for a
+program, 120 for TPC and HCASM, and the model may ask for up to 240. A program that has not ended by
+then, or that waits for a key, is stopped by CP/M 2.9, and the model is told so with the last lines
+it wrote; it then fixes its program. A program can never hang the machine this way.
+
+## The model
+The card talks to an OpenAI-compatible model: an address, a model's name and, when it wants one, a
+key. The house build reads them from agent-house.json beside the App. Without a model AGENT says so
+and stops. The network gateway must be on: the agent's connections go through it and its log, as
+SSH's do.
+
+The card keeps a window of 32,000 tokens. Past 24,000 it asks the model for a summary of the older
+part and goes on from the summary and the newest part.
+
+## How it talks to the card
+Through the X6 driver, as SSH does, with the card's agent operations (see [the X6 card](dev/X6)):
+START, SAY the request, NEXT about fifty times a second while the model works, and for each tool
+TAKE its input and GIVE its answer.
+
+## Where the sources are
+| file | is |
+|---|---|
+| D:/lib/bios agent.asm | AGENT.COM |
+| D:/lib/bios x6.client.inc | the X6 client |
+
+D:/lib/NAMES.TXT gives each file's 8.3 name. The card's side is part of the emulator (the App's
+X6Agent).

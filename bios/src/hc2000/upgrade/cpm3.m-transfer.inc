@@ -1,14 +1,14 @@
 ; Linked into the stable BIOS page. No page ownership is implied.
 ; CALL MTransfer with DE = caller-authorized physical page 0..1023,
 ; HL = aligned record address 8000..bf80, A = 0 read / 1 write.
-; Read puts 128 bytes in MBuffer; write takes them from MBuffer (7e00).
+; Read puts 128 bytes in MBuffer; write takes them from MBuffer (the
+; including BIOS defines it, outside 8000-bfff).
 ; Returns A=0 success, A=1 failure; clobbers AF,BC,DE,HL. IFF restored.
 ; Caller must ensure exclusive ownership of the page, a writable resident
 ; allocation, CP/M base view and no NMI/reentry. Caller stack and return word
 ; must be outside 7800-bfff. No BDOS, BCB or DMA assumptions are made.
 ; A gate or latch readback failure is an error; a hardware failure to unmap
 ; cannot be repaired here. Nothing establishes ownership of pages 882..1023.
-MBuffer EQU 0x7E00
 MTransfer:
     LD (MOp),A
     LD (MPage),DE
@@ -50,6 +50,13 @@ MIffDone:
     LD B,0x7d
     IN A,(C)
     LD (MOldHigh),A
+    ; The page latch changes one byte at a time, and the machine refuses a bank
+    ; that belongs to a side unit (the compute arena from page 512): pass
+    ; through high byte 0, pages 0-255, which are never a unit's, so neither
+    ; step lands on one (from page 0240 back to 0000 the low byte first would
+    ; ask for page 0200).
+    XOR A
+    OUT (C),A
     LD B,0x7e
     LD A,(MPage)
     OUT (C),A
@@ -91,6 +98,9 @@ MRestore:
     LD A,1
     LD (MStatus),A
 MRestoreBanks:
+    LD B,0x7d
+    XOR A
+    OUT (C),A
     LD B,0x7e
     LD A,(MOldLow)
     OUT (C),A

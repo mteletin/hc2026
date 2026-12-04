@@ -26,7 +26,7 @@ public static class HddFactoryImages
     /// SUM.COM (hc2000-cpm-asm-tool-trial) is the first in-house Z80 utility, assembled by Hc2000.Asm;
     /// X2INST.COM (hc2000-cpm-x2-devices) installs the X2 VGA console and printer devices; NETX6.COM, NETECHO.COM
     /// and SSH.COM (hc2000-ssh-terminal) start the X6 network card's driver and use it.</summary>
-    public static readonly string[] CuratedNames = ["CCP.COM", "CURL.COM", "D.COM", "DDT.COM", "DRVSEL.COM", "FOLDERS.COM", "HDFMT.COM", "LOAD.COM", "MBASIC.COM", "MFMT.COM", "MKDIR.COM", "NETECHO.COM", "NETX6.COM", "PIP.COM", "RAMSTAT.COM", "RMDIR.COM", "SHELL.COM", "SSH.COM", "SSH.HLP", "STAT.COM", "SUBMIT.COM", "SUM.COM", "SYSINFO.COM", "TAPEINIT.COM", "TIME.COM", "X2INST.COM", "XSUB.COM"];
+    public static readonly string[] CuratedNames = ["CCP.COM", "CURL.COM", "D.COM", "DDT.COM", "DRVSEL.COM", "FOLDERS.COM", "HDFMT.COM", "LOAD.COM", "MBASIC.COM", "MFMT.COM", "MKDIR.COM", "NETECHO.COM", "NETX6.COM", "PIP.COM", "RAMSTAT.COM", "RMDIR.COM", "SHELL.COM", "SSH.COM", "SSH.HLP", "STAT.COM", "SUBMIT.COM", "SUM.COM", "SYSINFO.COM", "TAPEINIT.COM", "TIME.COM", "UPDATE.COM", "X2INST.COM", "XSUB.COM"];
     public const string Provenance = "hc2000-cpm-utilities-provenance-v1";
 
     /// <summary>Append-only physical packing (hc2000-sysinfo-utilities-disk): names keep their
@@ -42,8 +42,10 @@ public static class HddFactoryImages
                 "FOLDERS.COM" or "MKDIR.COM" or "RMDIR.COM" or "CCP.COM" or "SHELL.COM" => 2,
                 "ARCH.COM" or "HDINST.COM" or "HDSWAP.COM" or "BIGFILE.COM" or "DIRLOAD.COM" or "USERS.COM" or "COPYCHK.COM"
                     or "RANDOMIO.COM" => 3,
-                // SSH's help text (hc2000-x2-font) comes last, so nothing before it moves.
+                // SSH's help text (hc2000-x2-font) comes after the proving tools, so nothing before it moves.
                 "SSH.HLP" => 4,
+                // UPDATE.COM (hc2000-cpm-update-packages) comes after SSH.HLP.
+                "UPDATE.COM" => 5,
                 _ => 0
             })
             .ThenBy(name, StringComparer.Ordinal);
@@ -58,6 +60,7 @@ public static class HddFactoryImages
         "SSH.COM" => "hc2000-v2-paged-expansion-x5-v1 profile with two driver Z80s and the X6 network card; starts the card's driver itself, connects the App's default connection when run alone, shares A: and B: with the remote host (SSH /S), needs the gateway switched on in the App, and refuses on any other machine",
         "SSH.HLP" => "text: SSH.COM's help, typed by SSH ? from the folder it is in or from C:/bin",
         "CURL.COM" => "hc2000-v2-paged-expansion-x5-v1 profile with two driver Z80s and the X6 network card; starts the driver itself, needs the gateway switched on, and /I preserves URL case",
+        "UPDATE.COM" => "hc2000-v2-paged-expansion-x5-v1 profile with two driver Z80s and the X6 network card; checks, lists and updates extended CP/M 2.2 tool packages through the gateway with host-side SHA-256 verification",
         "X2INST.COM" => "hc2000-v2-paged-expansion-x5-v1 profile with the X2 VGA card; installs the resident that makes CON:=UC1: and LST:=UL1: the VGA screen, and refuses on any other machine",
         "SYSINFO.COM" => "CP/M 2.2; reports available system and HC2000 identity information",
         "TIME.COM" => "CP/M 2.2; reads host date/time on extended machines, handles absence on original",
@@ -161,7 +164,7 @@ public static class HddFactoryImages
     [
         ("CURL.COM", 1), ("D.COM", 1), ("DDT.COM", 1), ("FOLDERS.COM", 1), ("LOAD.COM", 1), ("MBASIC.COM", 1),
         ("MKDIR.COM", 1), ("NETECHO.COM", 1), ("PIP.COM", 1), ("RAMSTAT.COM", 1), ("RMDIR.COM", 1), ("SSH.COM", 1), ("SSH.HLP", 1),
-        ("STAT.COM", 1), ("SUBMIT.COM", 1), ("SUM.COM", 1), ("SYSINFO.COM", 1), ("TIME.COM", 1), ("XSUB.COM", 1),
+        ("STAT.COM", 1), ("SUBMIT.COM", 1), ("SUM.COM", 1), ("SYSINFO.COM", 1), ("TIME.COM", 1), ("UPDATE.COM", 1), ("XSUB.COM", 1),
         ("DRVSEL.COM", 5), ("HDFMT.COM", 5), ("MFMT.COM", 5), ("NETX6.COM", 5), ("TAPEINIT.COM", 5), ("X2INST.COM", 5),
     ];
 
@@ -176,6 +179,12 @@ public static class HddFactoryImages
     /// TPA (disks/cpm/SHELL-WS.SYS), under the names the C: boot reads, BOOTIMG.000 and SHELL.SYS; D:, E: and F:
     /// are empty. The default machine takes C:-F: from it as named volumes, as the combined workstation does.</summary>
     public const string WorkstationContainerName = "HC2000-WORKSTATION.hdd";
+
+    /// <summary>The prepared raw C: volumes of the two CP/M 3 tiles (tools/Cpm3BootBuilder): the nonbanked system
+    /// (hc2000-v2-hdd-cpm3-v1) and the banked one (hc2000-v2-banked-cpm3-v1), each with CCP.COM and DIR.COM as LST.
+    /// The CP/M 3 C:-boot ROM loads the system from them; picking either tile starts from its image.</summary>
+    public const string Cpm3VolumeName = "HC2000-CPM3-C.DSK";
+    public const string Cpm3BankedVolumeName = "HC2000-CPM3-BANKED-C.DSK";
     public const string WorkstationBootAssetPath = "disks/cpm/BOOTIMG-WS.000";
     public const string WorkstationShellAssetPath = "disks/cpm/SHELL-WS.SYS";
     /// <summary>System v2's paged BDOS (hc2000-v2-system), BDOS.SYS on the workstation's C:.</summary>

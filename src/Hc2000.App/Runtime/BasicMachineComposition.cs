@@ -55,7 +55,7 @@ public static class BasicMachineComposition
             throw new ArgumentException("X2 VGA requires the X5 profile.", nameof(x2Vga));
         if (x3Sound && roms.Profile.Name != "hc2000-v2-paged-expansion-x5-v1")
             throw new ArgumentException("X3 sound requires the X5 profile.", nameof(x3Sound));
-        if (x4Math && roms.Profile.Name != "hc2000-v2-paged-expansion-x5-v1")
+        if (x4Math && roms.Profile.Name is not ("hc2000-v2-paged-expansion-x5-v1" or "hc2000-v2-paged-expansion-x5-hdd-guest-v1"))
             throw new ArgumentException("X4 math requires the X5 profile.", nameof(x4Math));
         if (x6Net && roms.Profile.Name is not ("hc2000-v2-paged-expansion-x5-v1" or "hc2000-v2-paged-expansion-x5-hdd-guest-v1"))
             throw new ArgumentException("The X6 network card requires the X5 profile.", nameof(x6Net));
@@ -124,7 +124,8 @@ public static class BasicMachineComposition
     {
         ArgumentNullException.ThrowIfNull(images);
         if (roms.Profile.Name != MachineProfile.Hc2000V2.Name && roms.Profile.Name != MachineProfile.Hc2000V2HddCbootV1.Name
-            && roms.Profile.Name != MachineProfile.Hc2000V2HddCpm3V1.Name)
+            && roms.Profile.Name != MachineProfile.Hc2000V2HddCpm3V1.Name && roms.Profile.Name != MachineProfile.Hc2000V2BankedCpm3V1.Name
+            && roms.Profile.Name != MachineProfile.Cpm3WorkstationName)
             throw new ArgumentException("HDD cold configuration requires the whole-chip faithful v2 or C:-boot ROM map.", nameof(roms));
         if (cpuTurbo != 1)
             throw new ArgumentException(CapabilityCatalog.TurboNotAdmitted, nameof(cpuTurbo));
@@ -133,13 +134,17 @@ public static class BasicMachineComposition
         // ROM map (hc2000-direct-c-boot) adopts the C:-boot identity, whose disk policy is the guest-ACK wire the
         // boot loader speaks; the faithful map defaults to the raw HDD identity.
         var cpm3Name = MachineProfile.Hc2000V2HddCpm3V1.Name;
+        var bankedName = MachineProfile.Hc2000V2BankedCpm3V1.Name;
         adopt ??= roms.Profile.Name == cpm3Name ? MachineProfile.Hc2000V2HddCpm3V1
+            : roms.Profile.Name == bankedName ? MachineProfile.Hc2000V2BankedCpm3V1
             : roms.Profile.Name == MachineProfile.Hc2000V2HddCbootV1.Name
                 ? MachineProfile.Hc2000V2HddCbootV1 : MachineProfile.Hc2000V2HddV1;
-        if ((adopt.Name == cpm3Name) != (roms.Profile.Name == cpm3Name))
+        if ((adopt.Name == cpm3Name) != (roms.Profile.Name == cpm3Name) || (adopt.Name == bankedName) != (roms.Profile.Name == bankedName))
             throw new ArgumentException("CP/M 3 requires its own C:-boot ROM map and identity.", nameof(adopt));
-        if (adopt.Name is not ("hc2000-v2-hdd-v1" or "hc2000-v2-hdd-cboot-v1" or "hc2000-v2-hdd-cpm3-v1" or "hc2000-v2-combined-workstation-v1" or "hc2000-v2-combined-workstation-v2"
-            or "hc2000-v2-full-workstation-v1"))
+        if ((adopt.Name == MachineProfile.Cpm3WorkstationName) != (roms.Profile.Name == MachineProfile.Cpm3WorkstationName))
+            throw new ArgumentException("The CP/M 3 workstation requires its own CP/M 3 C:-boot ROM map.", nameof(adopt));
+        if (adopt.Name is not ("hc2000-v2-hdd-v1" or "hc2000-v2-hdd-cboot-v1" or "hc2000-v2-hdd-cpm3-v1" or "hc2000-v2-banked-cpm3-v1" or "hc2000-v2-combined-workstation-v1" or "hc2000-v2-combined-workstation-v2")
+            && !MachineProfile.IsFullWorkstation(adopt.Name))
             throw new ArgumentException("HDD cold configuration adopts the raw HDD or the combined workstation identity.", nameof(adopt));
         var owned = images.Select(image =>
         {
@@ -160,7 +165,7 @@ public static class BasicMachineComposition
         // The composite carries the GiB paged store and the sixteen-compute arena; it takes the same
         // trusted snapshot admission as the expansion identity, never a file-derived one.
         var snapshotPolicy = adopted.Name is "hc2000-v2-combined-workstation-v1" or "hc2000-v2-combined-workstation-v2"
-            or "hc2000-v2-full-workstation-v1"
+            || MachineProfile.IsFullWorkstation(adopted.Name)
             ? HcsWavPolicy.Default with { TransientBytes = 16L * 0x44000000 }
             : null;
         if (snapshotPolicy is not null) snapshotPolicy.ValidateExpansionStep1Admission();
@@ -168,34 +173,38 @@ public static class BasicMachineComposition
     }
 
     /// <summary>The full workstation (hc2000-full-workstation-default): the C:-boot ROM map with C:-F: on the guest-ACK
-    /// disk policy, the tape, 1 GiB of paged RAM with M:, the sixteen side Z80s, driver units and the X2, X3 and X6
-    /// cards, in one explicitly admitted identity. X6 needs two driver units, as on X5.</summary>
+    /// disk policy, the tape, 1 GiB of paged RAM with M:, the sixteen side Z80s, driver units and the X2, X3, X4 and X6
+    /// cards, in one explicitly admitted identity. X6 needs two driver units, as on X5. X4 (the maths card,
+    /// hc2000-x4-workstation) is fitted unless asked off.</summary>
     public static PreparedBasicMachine PrepareFullWorkstationWholeChipV2(
         (MachineProfile Profile, byte[] Basic, byte[] Cpm, byte[] If1) roms, IEnumerable<HddInitialMedia> images,
         int expansionDriverCount = 2, bool x2Vga = true, bool x3Sound = true, bool x6Net = true, bool textOverlay = false,
-        string mainCpuTarget = "faithful")
+        string mainCpuTarget = "faithful", bool x4Math = true)
     {
-        if (roms.Profile.Name != MachineProfile.Hc2000V2HddCbootV1.Name)
+        // The CP/M 3 workstation (hc2000-cpm3-devices) is the same hardware on the CP/M 3 C:-boot ROM map.
+        var cpm3 = roms.Profile.Name == MachineProfile.Cpm3WorkstationName;
+        if (roms.Profile.Name != MachineProfile.Hc2000V2HddCbootV1.Name && !cpm3)
             throw new ArgumentException("The full workstation requires the whole-chip C:-boot ROM map.", nameof(roms));
         if (x6Net && expansionDriverCount < 2)
             throw new ArgumentException(CapabilityCatalog.X6NeedsDrivers, nameof(x6Net));
         var hdd = PrepareHddWholeChipV2(roms, images, textOverlay,
-            adopt: MachineProfile.Hc2000V2FullWorkstationV1 with { ExpansionDriverCount = expansionDriverCount },
+            adopt: (cpm3 ? MachineProfile.Hc2000V2Cpm3WorkstationV1 : MachineProfile.Hc2000V2FullWorkstationV1) with { ExpansionDriverCount = expansionDriverCount },
             mainCpuTarget: mainCpuTarget);
         return new PreparedBasicMachine(hdd.Roms, hdd.InitialHdd, snapshotPolicy: hdd.SnapshotPolicy,
-            x2Vga: x2Vga, x3Sound: x3Sound, x6Net: x6Net);
+            x2Vga: x2Vga, x3Sound: x3Sound, x4Math: x4Math, x6Net: x6Net);
     }
 
     // The full workstation's C:-F: as named volumes of one container (its default, HC2000-WORKSTATION.hdd), admitted
     // cold through the same HddColdVolume path as the combined workstation.
     internal static PreparedBasicMachine PrepareAdmittedFullWorkstationMapWholeChipV2(
         (MachineProfile Profile, byte[] Basic, byte[] Cpm, byte[] If1) roms, HddColdVolume volume,
-        int expansionDriverCount, bool x2Vga, bool x3Sound, bool x6Net, bool textOverlay, string mainCpuTarget = "faithful")
+        int expansionDriverCount, bool x2Vga, bool x3Sound, bool x6Net, bool textOverlay, string mainCpuTarget = "faithful",
+        bool x4Math = true)
     {
         var cold = PrepareFullWorkstationWholeChipV2(roms, volume.MappedMedia, expansionDriverCount, x2Vga, x3Sound, x6Net,
-            textOverlay, mainCpuTarget);
+            textOverlay, mainCpuTarget, x4Math);
         var prepared = new PreparedBasicMachine(cold.Roms, cold.InitialHdd, volume.Admission, cold.SnapshotPolicy,
-            x2Vga: x2Vga, x3Sound: x3Sound, x6Net: x6Net);
+            x2Vga: x2Vga, x3Sound: x3Sound, x4Math: x4Math, x6Net: x6Net);
         volume.Admission.BindPrepared(prepared);
         return prepared;
     }
@@ -203,21 +212,21 @@ public static class BasicMachineComposition
     public static PreparedBasicMachine PrepareX5HddWholeChipV2(
         (MachineProfile Profile, byte[] Basic, byte[] Cpm, byte[] If1) roms,
         IEnumerable<HddInitialMedia> images, bool textOverlay = false, int expansionDriverCount = 0, bool x6Net = false,
-        string mainCpuTarget = "faithful")
+        string mainCpuTarget = "faithful", bool x4Math = true)
     {
         var hdd = PrepareHddWholeChipV2(roms, images, textOverlay, mainCpuTarget: mainCpuTarget);
         var x5 = PrepareRamWholeChipV2(roms, "hc2000-v2-paged-expansion-x5-hdd-guest-v1",
-            textOverlay, expansionDriverCount: expansionDriverCount, x6Net: x6Net, mainCpuTarget: mainCpuTarget);
-        return new PreparedBasicMachine(x5.Roms, hdd.InitialHdd, snapshotPolicy: x5.SnapshotPolicy, x6Net: x6Net);
+            textOverlay, expansionDriverCount: expansionDriverCount, x4Math: x4Math, x6Net: x6Net, mainCpuTarget: mainCpuTarget);
+        return new PreparedBasicMachine(x5.Roms, hdd.InitialHdd, snapshotPolicy: x5.SnapshotPolicy, x4Math: x4Math, x6Net: x6Net);
     }
 
     internal static PreparedBasicMachine PrepareAdmittedX5HddMapWholeChipV2(
         (MachineProfile Profile, byte[] Basic, byte[] Cpm, byte[] If1) roms, HddColdVolume volume,
-        bool textOverlay, int expansionDriverCount, bool x6Net, string mainCpuTarget = "faithful")
+        bool textOverlay, int expansionDriverCount, bool x6Net, string mainCpuTarget = "faithful", bool x4Math = true)
     {
-        var cold = PrepareX5HddWholeChipV2(roms, volume.MappedMedia, textOverlay, expansionDriverCount, x6Net, mainCpuTarget);
+        var cold = PrepareX5HddWholeChipV2(roms, volume.MappedMedia, textOverlay, expansionDriverCount, x6Net, mainCpuTarget, x4Math);
         var prepared = new PreparedBasicMachine(cold.Roms, cold.InitialHdd, volume.Admission,
-            cold.SnapshotPolicy, x6Net: x6Net);
+            cold.SnapshotPolicy, x4Math: x4Math, x6Net: x6Net);
         volume.Admission.BindPrepared(prepared);
         return prepared;
     }
@@ -262,10 +271,12 @@ public static class BasicMachineComposition
         CpNetHostGate? hostGate = null, CpNetBridge? network = null, CpNetHostGate? inboundHostGate = null,
         CpNetServerBridge? networkServer = null, OutboundGateway? outbound = null,
         Func<X6SessionParameters, IX6Channel?, CancellationToken, Task<IX6Channel>>? x6Ssh = null,
-        X6DefaultConnection? x6Default = null)
+        X6DefaultConnection? x6Default = null, Network.Agent.X6Agent? x6Agent = null, bool turboCore = true,
+        bool parallelSlices = true, Network.GameLink.GameLinkHost? gameLink = null)
         => CreateWorker(prepared, inputQueue, media, slot: null, snapshots, audioEnabled, writeback, soundDump,
             hostGate: hostGate, network: network, inboundHostGate: inboundHostGate, networkServer: networkServer,
-            outbound: outbound, x6Ssh: x6Ssh, x6Default: x6Default);
+            outbound: outbound, x6Ssh: x6Ssh, x6Default: x6Default, x6Agent: x6Agent, turboCore: turboCore,
+            parallelSlices: parallelSlices, gameLink: gameLink);
 
     /// <summary>Same production worker. <paramref name="slot"/> publishes the composed FDC so a
     /// test can observe READ DATA without touching the owner-thread machine.</summary>
@@ -278,7 +289,8 @@ public static class BasicMachineComposition
         CpNetHostGate? inboundHostGate = null, Action<CpNetInboundRuntime>? observeCpNetInbound = null,
         CpNetServerBridge? networkServer = null, OutboundGateway? outbound = null,
         Func<X6SessionParameters, IX6Channel?, CancellationToken, Task<IX6Channel>>? x6Ssh = null,
-        X6DefaultConnection? x6Default = null, IHostClock? hostClock = null)
+        X6DefaultConnection? x6Default = null, IHostClock? hostClock = null, Network.Agent.X6Agent? x6Agent = null,
+        bool turboCore = true, bool parallelSlices = true, Network.GameLink.GameLinkHost? gameLink = null)
     {
         ArgumentNullException.ThrowIfNull(prepared);
         ArgumentNullException.ThrowIfNull(inputQueue);
@@ -356,19 +368,22 @@ public static class BasicMachineComposition
         // state, so no snapshot can capture a connection it could not restore.
         ExpansionX6NetCard? pendingX6 = null, replacementX6 = null;
         X6NetRuntime? liveX6 = null;
+        PackageStagingGate? livePackageGate = null;
         IDisposable? x6Lease = null;
         void BindX6(LiveMachine machine, ExpansionX6NetCard? card)
         {
+            livePackageGate?.Dispose(); livePackageGate = null;
             x6Lease?.Dispose(); x6Lease = null;
             liveX6?.Dispose(); liveX6 = null;
             if (card is null || outbound is null) return;
-            var runtime = new X6NetRuntime(outbound, x6Ssh, defaults: x6Default);
+            var runtime = new X6NetRuntime(outbound, x6Ssh, defaults: x6Default, agent: x6Agent);
             liveX6 = runtime;
             card.EventPending = () => runtime.EventPending;
-            card.Host = request =>
+            card.Host = (request, tick) =>
             {
-                var reply = runtime.Handle(request);
-                if (runtime.OpenSessions > 0) x6Lease ??= machine.AcquireExternalState();
+                var reply = runtime.Handle(request, tick);
+                // A model call or a tool round trip of the machine agent is live external state too.
+                if (runtime.OpenSessions > 0 || x6Agent?.Busy == true) x6Lease ??= machine.AcquireExternalState();
                 else { x6Lease?.Dispose(); x6Lease = null; }
                 return reply;
             };
@@ -378,6 +393,13 @@ public static class BasicMachineComposition
         BlockDiskPort? replacementHdd = null;
         BlockDiskPortState? retainedHdd = null;
         HddMediaAdapter? hddAdapter = null;
+        void BindPackageGate(LiveMachine machine)
+        {
+            livePackageGate?.Dispose(); livePackageGate = null;
+            if (liveX6 is null || liveCpu is null || liveMemory is null) return;
+            livePackageGate = new PackageStagingGate(machine, liveCpu, liveMemory, liveX6,
+                driveA, driveB, liveHdd, () => session);
+        }
         bool coldNew = true;
         BeeperAudioOutput? audio = null;
         string? audioReason = audioEnabled ? null : "Host audio disabled.";
@@ -520,7 +542,7 @@ public static class BasicMachineComposition
                     observeHdd: value => candidateHdd = value,
                     experimentalX2: prepared.X2Vga, experimentalX3: prepared.X3Sound, experimentalX4: prepared.X4Math,
                     x3Output: x3Edges.Add, observeCpNet: value => candidateCpNet = value, hostGate: hostGate,
-                    experimentalX6: prepared.X6Net, observeX6: card => candidateX6 = card);
+                    experimentalX6: prepared.X6Net, observeX6: card => candidateX6 = card, turboCore: turboCore, parallelSlices: parallelSlices);
                 loaded = new HcsSession(candidate).Apply(command);
                 if (loaded.Applied)
                 {
@@ -612,6 +634,7 @@ public static class BasicMachineComposition
                     slot.Publish(loaded.Controller); liveTape = loaded.Machine.Tape!;
                     session = new(driveA, driveB, liveTape, manualDeck: true, hdd: hddAdapter,
                         tapeVolume: () => loaded.Machine.TapeVolume);
+                    BindPackageGate(loaded.Machine);
                     session.RestoredMetadata(liveTape.Capture().Value.Cassette);
                     earEdges.Clear(); x3Edges.Clear(); loaded.ActivateMonitor();
                     audio!.Reset(loaded.Machine.MasterTick, loaded.Ula.Beeper.Speaker, loaded.Ula.Beeper.Microphone);
@@ -626,6 +649,7 @@ public static class BasicMachineComposition
                     // The rate line and Turbo show the loaded machine's speed; a switch asked before the load is dropped.
                     rateMeter.SetRequested(replacementTStates);
                     pendingMainCpu = null; Volatile.Write(ref mainCpuSwitchBox[0], null);
+                    gameLink?.BindMachine(loaded.Machine);
                     return loaded.Machine;
                 }
                 // All calls run on the same owner. Keep media (including dirty overlays and
@@ -643,7 +667,7 @@ public static class BasicMachineComposition
                     coldNew = false;
                     machine = CreateColdNewMachine(prepared, slot, driveA, driveB, earEdges.Add, value => liveHdd = value,
                         (c, m) => { liveCpu = c; liveMemory = m; }, value => liveCpNet = value, x3Output: x3Edges.Add, hostGate: hostGate,
-                        observeX6: card => pendingX6 = card);
+                        observeX6: card => pendingX6 = card, turboCore: turboCore, parallelSlices: parallelSlices);
                     if (liveHdd is not null) hddAdapter = new(liveHdd, prepared.InitialHdd);
                 }
                 else
@@ -653,7 +677,7 @@ public static class BasicMachineComposition
                         snapshotPolicy: prepared.SnapshotPolicy, experimentalX2: prepared.X2Vga,
                         experimentalX3: prepared.X3Sound, x3Output: x3Edges.Add, experimentalX4: prepared.X4Math,
                         observeCpNet: value => liveCpNet = value, hostGate: hostGate, experimentalX6: prepared.X6Net,
-                        observeX6: card => pendingX6 = card);
+                        observeX6: card => pendingX6 = card, turboCore: turboCore, parallelSlices: parallelSlices);
                     liveCpu = freshCpu; liveMemory = freshMemory;
                     if (retainedHdd is not null)
                     {
@@ -667,6 +691,7 @@ public static class BasicMachineComposition
                 BindLiveNetwork(machine, liveCpNet);
                 BindX6(machine, pendingX6);
                 pendingX6 = null;
+                BindPackageGate(machine);
                 if (retainedTape is not null)
                 {
                     var restored = liveTape.Restore(retainedTape);
@@ -679,6 +704,7 @@ public static class BasicMachineComposition
                 // recommendation lasted only as long as the machine it switched), and a pending switch is dropped.
                 rateMeter.SetRequested(prepared.Roms.Profile.CpuTStatesPerSecond);
                 pendingMainCpu = null; Volatile.Write(ref mainCpuSwitchBox[0], null);
+                gameLink?.BindMachine(machine);
                 return machine;
                 }
                 catch
@@ -698,6 +724,7 @@ public static class BasicMachineComposition
                 if (pendingMainCpu is not null && !context.Resetting && !context.Stopping) TrySwitchMainCpu(context.Machine);
                 if (!context.Resetting && !context.Stopping)
                 {
+                    livePackageGate?.OnInstructionBoundary();
                     hddAdapter?.PumpGuestSwitch();
                     cpNetRetirements!.Pump();
                     if (cpNetOwner is not null) cpNetOwner.Pump();
@@ -709,6 +736,7 @@ public static class BasicMachineComposition
                         inheritedHostLease.Dispose();
                         inheritedHostLease = null;
                     }
+                    gameLink?.PumpMachineBoundary(context.Machine);
                     observeBoundary?.Invoke(context.Machine);
                 }
             },
@@ -734,6 +762,7 @@ public static class BasicMachineComposition
                     cpNetServerOwner = null;
                     inheritedHostLease?.Dispose();
                     inheritedHostLease = null;
+                    livePackageGate?.Dispose(); livePackageGate = null;
                     x6Lease?.Dispose(); x6Lease = null;
                     liveX6?.Dispose(); liveX6 = null;
                     hddAdapter?.RetireGuestSwitch();
@@ -793,7 +822,9 @@ public static class BasicMachineComposition
         Action<CpuZ80, HcMemory>? observeCpu = null, Action<CpNetRuntime>? observeCpNet = null,
         bool experimentalX2 = false, Action<PortDecoder>? observePorts = null,
         Action<X3PcmEdge>? x3Output = null, CpNetHostGate? hostGate = null, Action<ExpansionX6NetCard>? observeX6 = null,
-        Func<DateTime>? hostCivilTime = null)
+        Func<DateTime>? hostCivilTime = null, bool turboCore = true, bool parallelSlices = true,
+        Action<ExpansionFrontierDriver>? observeFrontier = null,
+        Action<TapeTransport>? observeTape = null)
     {
         prepared.ColdAdmission?.VerifyFreshOwnerCandidate(prepared);
         BlockDiskPort? controller = null;
@@ -802,7 +833,8 @@ public static class BasicMachineComposition
             snapshotPolicy: prepared.SnapshotPolicy, experimentalX2: experimentalX2 || prepared.X2Vga, observePorts: observePorts,
             experimentalX3: prepared.X3Sound, x3Output: x3Output, experimentalX4: prepared.X4Math,
             observeCpNet: observeCpNet, hostGate: hostGate, experimentalX6: prepared.X6Net, observeX6: observeX6,
-            hostCivilTime: hostCivilTime);
+            hostCivilTime: hostCivilTime, turboCore: turboCore, parallelSlices: parallelSlices,
+            observeFrontier: observeFrontier, observeTape: observeTape);
         observeCpu?.Invoke(cpu, memory);
         prepared.ColdAdmission?.ValidateBeforeAdoption(prepared, machine);
         foreach (var image in prepared.InitialHdd)
@@ -818,7 +850,9 @@ public static class BasicMachineComposition
         bool experimentalX3 = false, Action<X3PcmEdge>? x3Output = null, bool experimentalX4 = false,
         Action<CpNetRuntime>? observeCpNet = null, CpNetHostGate? hostGate = null,
         bool experimentalX6 = false, Action<ExpansionX6NetCard>? observeX6 = null,
-        Func<DateTime>? hostCivilTime = null)
+        Func<DateTime>? hostCivilTime = null, bool turboCore = true, bool parallelSlices = true,
+        Action<ExpansionFrontierDriver>? observeFrontier = null,
+        Action<TapeTransport>? observeTape = null)
     {
         var profile = roms.Profile;
         var scheduler = new DeviceScheduler();
@@ -854,7 +888,7 @@ public static class BasicMachineComposition
         // The full workstation (hc2000-full-workstation-default) is X5-managed like the X5 HDD successor: its HDD
         // keeps the MAIN-legacy DMA admission and the refused native switch (hc2000-x5-hdd-guest-composition-v1),
         // and it adds the tape, M: and the X2/X3 cards on its own identity.
-        var fullWorkstation = profile.Name == "hc2000-v2-full-workstation-v1";
+        var fullWorkstation = MachineProfile.IsFullWorkstation(profile.Name);
         ExpansionController? expansionRoot = null;
         BlockDiskPort? hdd = null;
         if (profile.BlockDisk is BlockDiskPolicy.HddV1 or BlockDiskPolicy.HddGuestV1)
@@ -895,7 +929,7 @@ public static class BasicMachineComposition
         var x5 = profile.Name == "hc2000-v2-paged-expansion-x5-v1" || x5Hdd || fullWorkstation;
         if (experimentalX2 && (!x5 || x5Hdd)) throw new ArgumentException("X2 requires the full X5 profile.");
         if (experimentalX3 && (!x5 || x5Hdd)) throw new ArgumentException("X3 requires the full X5 profile.");
-        if (experimentalX4 && (!x5 || x5Hdd || fullWorkstation)) throw new ArgumentException("X4 requires the full X5 profile.");
+        if (experimentalX4 && !x5) throw new ArgumentException("X4 requires the X5 profile or the full workstation.");
         if (experimentalX6 && !x5) throw new ArgumentException("X6 requires the full X5 profile.");
         // A card only a HANDOFF between two driver units can own is never composed dark (hc2000-x6-net-device-v1).
         if (experimentalX6 && profile.ExpansionDriverCount < 2) throw new ArgumentException(CapabilityCatalog.X6NeedsDrivers);
@@ -916,6 +950,8 @@ public static class BasicMachineComposition
             // The mouse lives on the row (hc2000-mouse): every machine with the row has it, its interrupt off
             // until a program turns it on.
             expansionRoot.Mouse = new ExpansionMouse(rowInterrupt);
+            // The game link device lives on the row (hc2000-game-link): every machine with the row has it.
+            expansionRoot.GameLink = new ExpansionGameLink(rowInterrupt);
             x0 = new ExpansionX0(memory, scheduler);
             expansionRoot.Dma = x0.Dma;
             x0.Dma.OnLentPageSettled = (cardId, page) => expansionArena.EndLentPage(cardId, page);
@@ -929,6 +965,7 @@ public static class BasicMachineComposition
                     throw new ArgumentException("X2 resources cannot be composed.");
                 x2!.OnPresentCompleted = () => rowInterrupt!.Raise(ExpansionRowInterruptSource.FramePresented, 0);
                 x2.OnFrameShown = () => rowInterrupt!.Raise(ExpansionRowInterruptSource.FrameShown, 0);
+                x2.OnCardFree = () => rowInterrupt!.Raise(ExpansionRowInterruptSource.X2CardFree, 0);
                 // The card's pointer follows the mouse by itself (hc2000-mouse-cursor-driver).
                 expansionRoot.Mouse.Reported = x2.Engine.Cursor.Report;
             }
@@ -950,7 +987,7 @@ public static class BasicMachineComposition
                 observeX6?.Invoke(x6!);
             }
             mappings = ExpansionIoProfile.Compose(profile, memory, mappings, expansionRoot);
-            mappings = [.. mappings, .. expansionRoot.Mouse.Mappings()];
+            mappings = [.. mappings, .. expansionRoot.Mouse.Mappings(), .. expansionRoot.GameLink.Mappings()];
             if (profile.CpNet)
             {
                 var cpnet = new CpNetX0Card(x0!);
@@ -962,54 +999,58 @@ public static class BasicMachineComposition
         }
         // The identity bank (decision hc2000-machine-identity-bank-v1): read-only, on every extended profile only,
         // naming the cards fitted above.
+        HostClockPort? hostClock = null;
         if (IdentityRecord.FromProfile(profile, x2 is not null, x3 is not null, x4 is not null, x6 is not null) is { } identity)
         {
             mappings = [.. mappings, identity.Mapping()];
-            var hostClock = new HostClockPort(hostCivilTime);
+            hostClock = new HostClockPort(hostCivilTime);
             mappings = [.. mappings, hostClock.Mapping()];
         }
         var ports = expansionRoot is null ? new PortDecoder(mappings) : new PortDecoder(mappings, expansionRoot, expansionRoot.MainOrigin);
         observePorts?.Invoke(ports);
         var machineBus = new HcMachineBus(memory, ports, adapter, scheduler);
         var timedBus = new CpuTimedBus(machineBus, adapter);
-        cpu = new CpuZ80(timedBus);
+        // The cold entry is installed in the constructor, before the CPU escapes this scope
+        // (doc receipt-window-enforcement): the register file has no public mutation surface.
+        // Only the opt-in C:-boot profile and the full workstation, which boots the same way,
+        // start at the CP/M ROM cold entry. It must precede the expansion frontier: the frontier
+        // driver prepares the main CPU's first bus effect when it is composed, so a later PC
+        // would run the effect prepared for 0000.
+        var cpmColdEntry = profile.Name == MachineProfile.Hc2000V2HddCbootV1.Name ||
+            profile.Name == MachineProfile.Hc2000V2HddCpm3V1.Name ||
+            profile.Name == MachineProfile.Hc2000V2BankedCpm3V1.Name ||
+            MachineProfile.IsFullWorkstation(profile.Name);
+        cpu = cpmColdEntry
+            ? new CpuZ80(timedBus, new Hc2000.Z80.Registers { AF = 0xffff, PC = 0xf800, SP = 0x7ffe, IM = 2, I = 0xfe })
+            : new CpuZ80(timedBus);
         // The out parameter cannot be captured in the lambdas below; use the same instance via a local.
         var newCpu = cpu;
         timedBus.Attach(cpu);
-        clock.InterruptChanged += (_, asserted) => newCpu.IntLine = asserted;
-        // Only the opt-in C:-boot profile and the full workstation, which boots the same way, start at the CP/M ROM cold
-        // entry. It is applied before the expansion frontier exists: the frontier driver prepares the main CPU's first
-        // bus effect when it is composed, so a later PC would run the effect prepared for 0000.
-        if (profile.Name is "hc2000-v2-hdd-cboot-v1" or "hc2000-v2-hdd-cpm3-v1" or "hc2000-v2-full-workstation-v1")
-            ApplyCpmColdEntry(cpu, memory);
+        if (cpmColdEntry) MapCpmColdEntry(memory);
         var frontier = expansionRoot is null ? null : new ExpansionFrontierDriver(scheduler, clock, mapper, expansionRoot, memory, ports, cpu);
-        if (frontier is not null) { frontier.X0 = x0; frontier.X2 = x2; frontier.X3 = x3; frontier.X4 = x4; frontier.Arena = expansionArena; }
-        // The machine INT line is the OR of the frame clock's interrupt line and the row's interrupt
-        // source (design contract 2): both contributors update the same line; the row's enable bit
-        // gates only its own contribution, so with it disabled everything works by asking, as today.
-        if (rowInterrupt is { } row) {
-            var updateIntLine = () => { newCpu.IntLine = clock.IntAsserted || row.LineAsserted; };
-            clock.InterruptChanged += (_, _) => updateIntLine();
-            row.LineChanged += updateIntLine;
-            updateIntLine();
-        }
+        if (frontier is not null) { frontier.X0 = x0; frontier.X2 = x2; frontier.X3 = x3; frontier.X4 = x4; frontier.Arena = expansionArena; observeFrontier?.Invoke(frontier); }
+        // The expansion row exists only with a frontier; that driver samples both INT sources at commit.
+        if (frontier is null) clock.InterruptChanged += (_, asserted) => newCpu.SetInterruptLine(asserted);
         if (x5)
         {
             var mmu = new ExpansionMmu(expansionArena!);
             expansionRoot!.Mmu = mmu;
             frontier!.Mmu = mmu;
-            frontier.Arena = expansionArena;
         }
 
         // Authentic power-on: reset PC/latches, no RAM program, screen writes or ROM routine jump.
         var machine = new LiveMachine(scheduler, clock, adapter, ula,
-            () => { hdd?.NotifyGuestInstruction(); newCpu.Step(); }, () => newCpu.TStates, frontier);
+            () => { hdd?.NotifyGuestInstruction(); newCpu.Step(); }, () => newCpu.CpuTStates, frontier);
+        machine.HostClock = hostClock;
+        machine.TurboCore = turboCore;
+        machine.ParallelSlices = parallelSlices;
         // The machine owns its memory: disposing it hands the paged RAM back to the pool (hc2000-ram-one-buffer).
         machine.Own(memory);
         var tape = machine.EnableTape(200);
         tapeControl?.Attach(tape);
-        if (profile.Name is ("hc2000-v2-paged-tape-v2" or "hc2000-v2-combined-workstation-v1" or "hc2000-v2-combined-workstation-v2"
-            or "hc2000-v2-full-workstation-v1"))
+        observeTape?.Invoke(tape);
+        if (profile.Name is "hc2000-v2-paged-tape-v2" or "hc2000-v2-combined-workstation-v1" or "hc2000-v2-combined-workstation-v2"
+            || MachineProfile.IsFullWorkstation(profile.Name))
             machine.EnableTapeVolume(profile, memory,
                 // The four raw HDD volumes occupy drives 2-5, which the guest sees as C-F
                 // (drive N = letter - 'A'); slotPresent only ever reports those letters.
@@ -1027,26 +1068,18 @@ public static class BasicMachineComposition
         return machine;
     }
 
-    /// <summary>CP/M cold entry (hc2000-direct-c-boot): the CP/M ROM stub at 0xF800 under the CP/M
-    /// memory state, exactly the seam the boot tests drive. Applied at composition, before the first
-    /// instruction, and re-applied by the worker's cold factory on every reset. IM2 with I=FE; IFF
-    /// left false: the ROM does DI at its entry (0xE021) and EI after its own setup. The IM2 vector
-    /// the EI releases into is burned into the cboot ROM (58 EE at 0x1EFF/0x1F00 -> JP 0xEE58, the
-    /// console/INT handler); the builder refuses a ROM without it. Applied only for the C:-boot
-    /// identity and the full workstation; no faithful machine changes.</summary>
-    private static void ApplyCpmColdEntry(CpuZ80 cpu, HcMemory memory)
+    /// <summary>CP/M cold-entry memory side (hc2000-direct-c-boot): the port 7E switch and the
+    /// CP/M flag, the memory state of the ROM stub at 0xF800 the boot tests drive. The register
+    /// side is installed in the CPU constructor before the instance escapes. Re-applied by the
+    /// worker's cold factory on every reset. IM2 with I=FE; IFF left false: the ROM does DI at its
+    /// entry (0xE021) and EI after its own setup. The IM2 vector the EI releases into is burned
+    /// into the cboot ROM (58 EE at 0x1EFF/0x1F00 -> JP 0xEE58, the console/INT handler); the
+    /// builder refuses a ROM without it. Applied only for the C:-boot identity and the full
+    /// workstation; no faithful machine changes.</summary>
+    private static void MapCpmColdEntry(HcMemory memory)
     {
         memory.WritePort7E(0x0F);
         memory.SetCpm(true);
-        // Registers is a struct: write through the live field, not a copy (a copied write is lost).
-        cpu.R.IM = 2;
-        cpu.R.I = 0xFE;
-        cpu.R.IFF1 = false;
-        cpu.R.IFF2 = false;
-        cpu.R.SP = 0x7FFE;
-        cpu.R.PC = 0xF800;
-        cpu.R.BC = 0;
-        cpu.R.DE = 0;
     }
 }
 

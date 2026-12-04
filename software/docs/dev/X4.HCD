@@ -1,16 +1,45 @@
 # The X4 maths card
 
 X4 does arithmetic for the Z80: checked integer arithmetic on 32 and 64 bits, floating point in
-single and double precision, and conversions between those and the number formats of MBASIC and
-Turbo Pascal. A program hands it two numbers and an operation, and reads the result when it is
-done. It does not do sines, logarithms or other functions.
+single and double precision, square roots, sines, cosines, arc tangents, logarithms and
+exponentials, conversions between those and the number formats of MBASIC and Turbo Pascal, and
+arithmetic in those two programs' own formats as the programs themselves do it. A program hands it
+one or two numbers and an operation, and reads the result when it is done.
 
-The full workstation does not have X4. It can be switched on, for a new machine with the X5
-profile, in the App's Startup hardware panel; it is off by default.
+The full workstation and the X5 HDD machine have X4: the boot screen shows X4 MATHS and SYSINFO
+lists X4 MATH among the cards. The App's Startup hardware panel can switch it off for a new machine,
+and fit it to an X5 machine.
+
+## Programs that use it by themselves
+Programs TPC compiled and MBASIC use X4 without being told. Before the shell runs a program it asks
+the BDOS (call 121) to look at it. For a Turbo Pascal program or MBASIC 5.2 the BDOS puts a little
+glue in memory and sends the program's real-number work through it to X4:
+
+- a Turbo Pascal program: +, -, * and / on reals, and Sqrt, Sin, Cos, ArcTan, Ln and Exp;
+- MBASIC: * and / in single precision, +, -, * and / in double precision, and SQR, SIN, COS, ATN,
+LOG and EXP. A single-precision + or - stays MBASIC's own: it takes MBASIC less time than a trip
+to the card.
+
+The card works these out exactly as the program's own code does, to the last bit: the same
+rounding, the same series with the same coefficients. A program prints the same with X4 as without
+it; it only runs faster. When X4 is not there, or turns an operation down (an overflow, a
+logarithm of a negative number), the program's own code does that operation, errors and messages
+included. The program's file on the disk is never changed.
+
+The glue sits at C780h for a Turbo Pascal program, above what it uses. For MBASIC it sits at C800h
+and becomes the BDOS's entry, so MBASIC keeps below it and its banner counts 512 bytes less free;
+the next warm boot (the end of MBASIC) gives the program area back whole.
+
+Measured on the full workstation, a Turbo Pascal program that sums sines, cosines, logarithms,
+exponentials, square roots and arc tangents 200 times runs 3.7 times faster with X4; an MBASIC
+program that does the same 100 times, with a sum in double precision beside it, runs 2.1 times
+faster.
 
 ## The ports
 - 7A9Dh, a write: 1 begins a request (this Z80 becomes the card's user until 3), 2 submits it, 3
-ends the exchange, 4 reads the reply again from its start.
+ends the exchange, 4 reads the reply again from its start, 5 moves the reading to the reply's
+result (its byte 48), 6 asks how this Z80's own operation stands: the reply becomes QUERY's,
+without a request written.
 - 7A9Dh, a read: 10h when the card answers this Z80, plus bit 0 busy with an operation, bit 1 a
 request is being written, bit 2 the last request was refused, bit 3 reply bytes are left.
 - 7B9Dh: a write is the request's next byte, at most 32; a read the reply's next byte.
@@ -29,25 +58,43 @@ first.
 | 4 ACK | frees the card for the next one |
 
 START's payload: byte 0 the operation, 1 the source format, 2 the result's format, 3 options, 4-11
-the first operand, 12-19 the second, 20-23 zero. A second operand a square root or a conversion does
-not use must be 0.
+the first operand, 12-19 the second, 20-23 zero. A second operand an operation does not use must
+be 0.
 
 | op | does | format | is |
 |---|---|---|---|
 | 1 | add | 1 | 32-bit integer |
 | 2 | subtract | 2 | 64-bit integer |
 | 3 | multiply | 3 | 32-bit float |
-| 4 | divide (floats) | 4 | 64-bit float |
+| 4 | divide (not integers) | 4 | 64-bit float |
 | 5 | quotient and remainder | 5 | MBASIC single |
-| 6 | square root (floats) | 6 | MBASIC double |
+| 6 | square root | 6 | MBASIC double |
 | 7 | convert | 7 | Turbo Pascal real |
+| 8 | sine | | |
+| 9 | cosine | | |
+| 10 | arc tangent | | |
+| 11 | natural logarithm | | |
+| 12 | e to the power | | |
 
 Arithmetic takes both operands and the result in the same format; quotient and remainder is for
-integers only. MBASIC's and Turbo Pascal's formats are for conversions only. For a conversion,
-option bit 0 asks for rounding; otherwise the options are 0.
+integers only. Square root and the functions (8 to 12, angles in radians) take one operand of a
+floating-point format, 3 to 7, and give the result in the same format. For a conversion, option bit
+0 asks for rounding; otherwise the options are 0.
 
-START says the card took the operation, not that it is done. Ask QUERY with the same tag until the
-state is done, an error or cancelled, read the result, and ACK that tag before the next START.
+How the card works a result out depends on the format:
+- 3 and 4: the true value rounded to the nearest; the functions are within one unit in the last
+place in 4 and correctly rounded in 3.
+- 5 and 6: as MBASIC 5.2 does it, to the last bit. MBASIC's functions are single precision; in 6
+the card gives the true value rounded.
+- 7: as Turbo Pascal 1.0's runtime does it, to the last bit.
+
+A square root below 0, or a logarithm of 0 or less, is out of the domain. A result too large for
+its format is an overflow (3), or out of the format's range (6) in formats 3 and 4.
+
+START says the card took the operation, not that it is done. Ask QUERY with the same tag (or write
+6 to 7A9Dh) until the state is done, an error or cancelled, read the result, and ACK that tag before
+the next START. A START from the Z80 whose operation is done frees the card first, as an ACK
+would, so a program that does one operation after another can leave the ACK out.
 
 ## Replies
 A reply starts 1, the operation, the admission result, the payload's length, then the tag. An
@@ -82,9 +129,9 @@ overflow, 4 an unsupported infinity or NaN, 5 precision lost, 6 out of the forma
 internal failure, 8 a number not well encoded. Flag 4 says a negative zero could not be kept.
 
 ## Where the sources are
-X4 is part of the emulator; no program on the machine's drives uses it. The emulator's installer
-carries an example with its sources, examples/x4-service, which sends one request and reads its
-reply.
+The glue is part of BDOS.SYS: D:/lib/bios/X4LOAD.INC. The emulator's installer also carries an
+example with its sources, examples/x4-service, which sends one request and reads its reply.
 
 ## Building it on the machine
-X4 has no driver to build or reload: programs use it through its ports.
+X4 has no driver to build or reload: programs use it through its ports. The glue is built with the
+BDOS (see [building on the machine](cpm/BUILD)).

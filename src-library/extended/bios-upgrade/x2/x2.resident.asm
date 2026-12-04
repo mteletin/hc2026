@@ -218,17 +218,45 @@ GlyphPack:
     LD D,18
     JP Send
 
-; Send: one X2 frame, HL = its bytes, D = its length. Waits until the engine
-; is idle and no frame is open, opens one, writes the bytes and submits it.
-; The next Send waits for this command to finish. IN/OUT (C) put BC on the
-; address bus: B selects the command or data port, C is their low byte 0x9D.
+; Send: one X2 frame, HL = its bytes, D = its length. Waits if the card is
+; already busy, writes the frame, arms the X2 card-free row interrupt (0xA1)
+; before submitting so the post-wait HALTs until the card is free with at most
+; one status read per wake, falling back to polling if interrupts or the row
+; interrupt are unavailable.
 ; Clobbers A, BC, D, HL.
 Send:
     LD BC,X2Command
-SendWait:
     IN A,(C)
     AND 0x03
-    JR NZ,SendWait
+    JR Z,SendBeginFrame
+    PUSH HL
+    PUSH DE
+    LD A,ROWWAIT_CLASS_X2_FREE
+    LD E,0
+    CALL rowwait_begin
+    JR C,SendPrePoll
+SendPreInt:
+    CALL rowwait_sleep
+    JR C,SendPrePollEnd
+    LD BC,X2Command
+    IN A,(C)
+    AND 0x03
+    JR NZ,SendPreInt
+    CALL rowwait_end
+    JR SendPreDone
+SendPrePollEnd:
+    CALL rowwait_end
+SendPrePoll:
+    LD BC,X2Command
+SendPrePollLoop:
+    IN A,(C)
+    AND 0x03
+    JR NZ,SendPrePollLoop
+SendPreDone:
+    POP DE
+    POP HL
+SendBeginFrame:
+    LD BC,X2Command
     LD A,1
     OUT (C),A
     LD B,X2Data>>8
@@ -238,10 +266,32 @@ SendByte:
     INC HL
     DEC D
     JR NZ,SendByte
-    LD B,X2Command>>8
+    LD A,ROWWAIT_CLASS_X2_FREE
+    LD E,0
+    CALL rowwait_begin
+    LD BC,X2Command
     LD A,2
     OUT (C),A
+    RET C
+SendPostWait:
+    CALL rowwait_sleep
+    JR C,SendPostPoll
+    LD BC,X2Command
+    IN A,(C)
+    AND 0x03
+    JR NZ,SendPostWait
+    CALL rowwait_end
     RET
+SendPostPoll:
+    CALL rowwait_end
+    LD BC,X2Command
+SendPostPollLoop:
+    IN A,(C)
+    AND 0x03
+    JR NZ,SendPostPollLoop
+    RET
+
+    ROWWAIT_CODE_AT 0xBBFF
 
 ; X2 version-1 frames: an 8-byte header (version 1, opcode, payload length,
 ; a reserved 0, a zero 32-bit tag), then the payload, little-endian.

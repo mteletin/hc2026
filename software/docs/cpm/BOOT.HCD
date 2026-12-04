@@ -1,0 +1,89 @@
+# The boot screen
+
+When CP/M comes up after power-on or a reset, the HC screen shows the boot screen for ten seconds:
+a drawing of the HC2000 and the machine, part by part. Then the console moves to the X2 VGA card and
+CP/M names itself there: CP/M 2.9 (2.2 COMPATIBLE). A warm boot (^C at the prompt, or a program that
+ends) does not show it.
+
+A key pauses the boot screen, so it can be read at your own pace: the report and the bar stop, and
+under the report it says PAUSED - PRESS A KEY TO GO ON. The next key goes on from where it stopped.
+The boot screen ends only when its ten seconds have passed, not counting a pause.
+
+## What it shows
+At the top, a drawing of the HC2000: its case, its keys and its drive, seen from the front and from
+above. It is the house's own model of the machine, drawn on the PC by `hc logo` in shades of dots;
+nothing in it is traced from a photograph. Under it: HC2000   CP/M 2.9   (2.2 COMPATIBLE).
+
+Then the parts, one a line. Each gets [OK] once it has answered, or [--] when the machine has none:
+
+| line | what it says |
+|---|---|
+| CP/M | 2.9, from BDOS call 116 |
+| MAIN Z80 | its speed, measured |
+| RAM | 64K, and the paged RAM counting up |
+| X2 VGA | the graphics card |
+| X3 SOUND | the sound card |
+| X4 MATHS | the maths card, when the machine has it |
+| X5 MEMORY | the memory manager and the driver Z80s |
+| X6 NETWORK | the card, and whether its driver runs |
+| SIDE Z80S | the side Z80s and the compute units |
+| MOUSE | the mouse, and the X2's pointer |
+| DRIVES | A: and B:, the hard disks, M: |
+| DATE | the PC's date and time |
+
+At the bottom, a bar fills as the ten seconds pass. With the emulator at its 200%, 400% or unlimited
+speed the machine's own time runs ahead of yours, and the bar fills a second at a time with the
+PC's clock: the boot screen still shows for ten seconds of your time.
+
+The speed is measured, not read from a setting: the Z80 runs a loop of 520,000 T-states with
+interrupts off between two readings of the X3's master clock, so 3.5 MHz shows 3.5 and 140 MHz
+shows 140. The parts come from the machine's identity record, which SYSINFO reads too (see [the
+extended HC2000](hw/HARDWARE)). The X6 line asks the X5 whether driver unit 18 runs; at power-on it
+does not yet, and NETX6 starts it.
+
+## Switching it off
+BOOTSCR, in C:/sbin, keeps the setting:
+
+| command | does |
+|---|---|
+| BOOTSCR | says whether the boot screen is on |
+| BOOTSCR OFF | switches it off |
+| BOOTSCR ON | switches it on again |
+| BOOTSCR SHOW | shows it now, then the console again |
+
+BOOTSCR OFF writes BOOTSCR.CFG in C:/etc, which says OFF; BOOTSCR ON erases it. BOOTSCR SHOW brings
+the console back where it was, cleared. With BOOTSCR.SYS gone from C:/sbin the boot is as it was
+before the boot screen.
+
+## How it works
+On a cold boot (no warm boot kept a drive and a folder for it), the boot hook in BOOTIMG.000
+(in the root of C:) finds BOOTSCR.SYS in C:/sbin, loads it at 3000h, above the hook and below the
+paged drives' window, and calls it; only then does it move the console to the VGA. BOOTSCR.SYS
+reads BOOTSCR.CFG in C:/etc.
+Unless it says OFF, it has the X2 show the HC screen and draws there: the picture straight into the
+screen's memory, the text through the BIOS console. It waits ten seconds of the machine's time
+by the clock library (see [Timing](dev/TIMING)), the X3's master clock or the frame interrupt,
+and ten changes of the PC's second (port 709D, see [the extended HC2000](hw/HARDWARE)); a pause
+stops both.
+At every frame it looks for a key with BDOS 11 and takes it with BDOS 1, so the shell never sees it.
+
+## Where the sources are
+On D:/lib/tools (D:/lib/NAMES.TXT gives each file's 8.3 name):
+
+| file | is |
+|---|---|
+| bootscr.inc | the screen, for both programs |
+| bootscr.asm | BOOTSCR.COM, at 0100h |
+| bootsys.asm | BOOTSCR.SYS, at 3000h |
+| bootlogo.bin | the drawing, 128 x 72 dots |
+
+The hook's step is ws.screen.inc, on D:/lib/bios. The drawing is made on the PC from the model in
+the emulator's sources (software/boot/hc2000.wire):
+```
+hc logo hc2000.wire -o bootlogo.bin --size 128x72
+```
+A model is a few lines: v x y z (a corner; the corners are numbered from 0), f shade a b c d (a
+face on those corners, its shade from black 0 to white 1), e a b (an edge), box shade x1 y1 z1 x2 y2
+z2, edge shade width (how the edges after it are drawn), camera from-x from-y from-z at-x at-y at-z
+angle, and light x y z. The faces are shaded and dithered, and the edges are drawn on top where
+nothing nearer hides them.

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
@@ -16,7 +17,7 @@ public sealed class MouseCapture
 {
     /// <summary>The key that gives the pointer back. The machine maps no F12, so it never reaches the guest.</summary>
     public const Key ReleaseKey = Key.F12;
-    public static readonly double[] Sensitivities = [0.5, 1, 2, 4];
+    public static readonly double[] Sensitivities = [0.25, 0.5, 1, 2, 4];
 
     private readonly Control surface;
     private readonly Func<InputQueue?> queue;
@@ -24,7 +25,11 @@ public sealed class MouseCapture
     private readonly IPointerWarp? warp;
     private IPointer? pointer;
     private Point last;
+    private bool warpPending;
+    private Point warpTarget;
+    private long warpPendingStamp;
     private double restX, restY, restWheel;
+    private int pendingDx, pendingDy;
     private MouseButtons buttons;
 
     public MouseCapture(Control surface, Func<InputQueue?> queue, Func<bool> hasMouse, IPointerWarp? warp = null)
@@ -47,6 +52,22 @@ public sealed class MouseCapture
     /// <summary>Machine counts per device-independent pixel of motion: 1 by default.</summary>
     public double Sensitivity { get; set; } = 1;
 
+    /// <summary>When true, motion-only deltas accumulate on the UI thread and are flushed on
+    /// <see cref="FlushPendingMotion"/> (and immediately on button, wheel, or release transitions)
+    /// so high-rate OS pointer events do not flood the input queue.</summary>
+    public bool CoalesceMotion { get; set; }
+
+    /// <summary>Flushes any accumulated coalesced motion as one report.</summary>
+    public void FlushPendingMotion()
+    {
+        if (pendingDx == 0 && pendingDy == 0) return;
+        var dx = pendingDx;
+        var dy = pendingDy;
+        pendingDx = 0;
+        pendingDy = 0;
+        Send(dx, dy, 0);
+    }
+
     /// <summary>Raised when the pointer goes to the machine (true) or comes back (false).</summary>
     public event Action<bool>? CaptureChanged;
 
@@ -61,7 +82,9 @@ public sealed class MouseCapture
             e.Pointer.Capture(surface);
             surface.Cursor = new Cursor(StandardCursorType.None);
             last = e.GetPosition(surface);
+            warpPending = false;
             restX = restY = restWheel = 0;
+            pendingDx = pendingDy = 0;
             buttons = MouseButtons.None;
             surface.Focus();
             e.Handled = true;
@@ -83,14 +106,65 @@ public sealed class MouseCapture
     {
         if (pointer is null) return;
         var position = e.GetPosition(surface);
-        restX += (position.X - last.X) * Sensitivity;
-        restY += (position.Y - last.Y) * Sensitivity;
+        double deltaX, deltaY;
+        if (warpPending)
+        {
+            var dwx = position.X - warpTarget.X;
+            var dwy = position.Y - warpTarget.Y;
+            var dlx = position.X - last.X;
+            var dly = position.Y - last.Y;
+            var distWarpSq = dwx * dwx + dwy * dwy;
+            var distLastSq = dlx * dlx + dly * dly;
+            if (distWarpSq <= distLastSq)
+            {
+                warpPending = false;
+                // Ignore sub-pixel DPI rounding on the synthetic warp event itself; keep any real
+                // post-warp motion the OS coalesced onto it.
+                if (distWarpSq <= 1.0)
+                {
+                    deltaX = 0;
+                    deltaY = 0;
+                }
+                else
+                {
+                    deltaX = dwx;
+                    deltaY = dwy;
+                }
+            }
+            else
+            {
+                // Stale pre-warp OS event that was already queued before SetCursorPos/XWarpPointer:
+                // measure from the previous pre-warp position instead of jumping from the center.
+                deltaX = dlx;
+                deltaY = dly;
+                if (Stopwatch.GetElapsedTime(warpPendingStamp).TotalMilliseconds > 50.0)
+                    warpPending = false;
+            }
+        }
+        else
+        {
+            deltaX = position.X - last.X;
+            deltaY = position.Y - last.Y;
+        }
         last = position;
+        restX += deltaX * Sensitivity;
+        restY += deltaY * Sensitivity;
         var dx = (int)Math.Truncate(restX);
         var dy = (int)Math.Truncate(restY);
         restX -= dx; restY -= dy;
-        if (dx != 0 || dy != 0) Send(dx, dy, 0);
-        Recentre();
+        if (dx != 0 || dy != 0)
+        {
+            if (CoalesceMotion)
+            {
+                pendingDx = Math.Clamp(pendingDx + dx, short.MinValue, short.MaxValue);
+                pendingDy = Math.Clamp(pendingDy + dy, short.MinValue, short.MaxValue);
+            }
+            else
+            {
+                Send(dx, dy, 0);
+            }
+        }
+        if (!warpPending) Recentre();
         e.Handled = true;
     }
 
@@ -100,7 +174,14 @@ public sealed class MouseCapture
         restWheel += e.Delta.Y;
         var notches = (int)Math.Truncate(restWheel);
         restWheel -= notches;
-        if (notches != 0) Send(0, 0, notches);
+        if (notches != 0)
+        {
+            var dx = pendingDx;
+            var dy = pendingDy;
+            pendingDx = 0;
+            pendingDy = 0;
+            Send(dx, dy, notches);
+        }
         e.Handled = true;
     }
 
@@ -111,7 +192,11 @@ public sealed class MouseCapture
             (properties.IsMiddleButtonPressed ? MouseButtons.Middle : 0);
         if (held == buttons) return;
         buttons = held;
-        Send(0, 0, 0);
+        var dx = pendingDx;
+        var dy = pendingDy;
+        pendingDx = 0;
+        pendingDy = 0;
+        Send(dx, dy, 0);
     }
 
     /// <summary>Give the pointer back: the buttons are let go in the machine, the cursor shows again.</summary>
@@ -120,10 +205,15 @@ public sealed class MouseCapture
         if (pointer is null) return;
         var held = pointer;
         pointer = null;
-        if (buttons != MouseButtons.None)
+        warpPending = false;
+        var dx = pendingDx;
+        var dy = pendingDy;
+        pendingDx = 0;
+        pendingDy = 0;
+        if (buttons != MouseButtons.None || dx != 0 || dy != 0)
         {
             buttons = MouseButtons.None;
-            Send(0, 0, 0);
+            Send(dx, dy, 0);
         }
         surface.Cursor = Cursor.Default;
         if (ReferenceEquals(held.Captured, surface)) held.Capture(null);
@@ -140,8 +230,8 @@ public sealed class MouseCapture
     }
 
     /// <summary>Where the platform allows it, the cursor goes back to the screen's middle once it leaves the
-    /// middle half, so the PC's screen edge never stops the motion. The warp's own motion event then measures from
-    /// the middle and reports nothing.</summary>
+    /// middle half, so the PC's screen edge never stops the motion. Stale pre-warp events still measure from
+    /// the pre-warp position until the warp lands near the middle, preventing synthetic jumps.</summary>
     private void Recentre()
     {
         if (warp is null) return;
@@ -150,7 +240,12 @@ public sealed class MouseCapture
         if (Math.Abs(last.X - size.Width / 2) < size.Width / 4 && Math.Abs(last.Y - size.Height / 2) < size.Height / 4) return;
         var middle = new Point(Math.Round(size.Width / 2), Math.Round(size.Height / 2));
         var screen = surface.PointToScreen(middle);
-        if (warp.MoveTo(screen.X, screen.Y)) last = middle;
+        if (warp.MoveTo(screen.X, screen.Y))
+        {
+            warpPending = true;
+            warpTarget = middle;
+            warpPendingStamp = Stopwatch.GetTimestamp();
+        }
     }
 }
 

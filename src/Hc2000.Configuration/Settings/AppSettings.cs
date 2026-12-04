@@ -56,6 +56,38 @@ public sealed record AppSettings
     // never a password. Absent until set or remembered.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? SshDefault { get; init; }
+    // hc2000-machine-agent: the model the machine agent (AGENT.COM, the X6 card's agent) talks to: an OpenAI-compatible
+    // endpoint and the model's name. Its key, when it has one, is kept beside this file in agent/key, never here.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AgentEndpoint { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AgentModel { get; init; }
+
+    // hc2000-z80-turbo-core: enables the decoded-block turbo core for side compute units at 140 and 280 MHz.
+    // Default true (omitted from settings.json while true); set false to fall back to the exact interpreter.
+    [JsonIgnore]
+    public bool TurboCore { get; init; } = true;
+
+    [JsonPropertyName("turboCore")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? TurboCoreJson
+    {
+        get => TurboCore ? null : false;
+        init { if (value.HasValue) TurboCore = value.Value; }
+    }
+
+    // Enables fixed-slice multi-threaded execution of all Z80s at 140 and 280 MHz.
+    // Default true (omitted from settings.json while true); set false to fall back to the exact burst/quanta model.
+    [JsonIgnore]
+    public bool ParallelSlices { get; init; } = true;
+
+    [JsonPropertyName("parallelSlices")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? ParallelSlicesJson
+    {
+        get => ParallelSlices ? null : false;
+        init { if (value.HasValue) ParallelSlices = value.Value; }
+    }
 
     public Configuration.WorkspaceSettings? Workspace { get; init; }
 
@@ -85,6 +117,11 @@ public sealed record AppSettings
             throw new ArgumentException("soundDump must be absent or a non-empty string.");
         if (SshDefault is not null && (SshDefault.Length is 0 or > 200 || SshDefault.Contains('\n') || !SshDefault.Contains('@')))
             throw new ArgumentException("sshDefault must be absent or user@host[:port][,key:name].");
+        if (AgentEndpoint is not null && (!Uri.TryCreate(AgentEndpoint, UriKind.Absolute, out var endpoint)
+                || endpoint.Scheme is not ("http" or "https")))
+            throw new ArgumentException("agentEndpoint must be absent or an http or https address.");
+        if (AgentModel is not null && (AgentModel.Length is 0 or > 120 || AgentModel.Any(char.IsControl)))
+            throw new ArgumentException("agentModel must be absent or a model's name.");
         Workspace?.Validate();
         if (Workspace is not null && System.Text.Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(Workspace, JsonOptions)) > 1024 * 1024)
             throw new ArgumentException("Workspace exceeds 1 MiB UTF-8.");

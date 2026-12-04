@@ -25,6 +25,8 @@ WsVgaBoot:
     RET NZ
     CP VgaUlaMode
     JR Z,WsVgaUla
+    CP VgaPolishedMode
+    JR Z,WsVgaUla
     OR A
     JR NZ,WsVgaKept
 WsVgaFresh:

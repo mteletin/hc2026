@@ -226,7 +226,7 @@ internal sealed class ExpansionX2Surface
         }
     }
 
-    private void SetPixel(int x, int y, byte colour)
+    internal void SetPixel(int x, int y, byte colour)
     {
         if (Mode == 2)
         {
@@ -242,6 +242,8 @@ internal sealed class ExpansionX2Surface
             currentPixels.Span[y * ActiveWidth + x] = colour;
         }
     }
+
+    internal void LoadWebPalette() => X2WebPalette.Palette256[X2WebPalette.BaseIndex..].CopyTo(palette.AsSpan(X2WebPalette.BaseIndex));
 
     public bool ScrollUp(int x, int y, int width, int height, int rows, byte background)
     {
@@ -259,6 +261,7 @@ internal sealed class ExpansionX2Surface
 
     public ExpansionX2SurfaceState Capture() => new(currentPixels.ToArray(), (uint[])palette.Clone(), Mode);
     internal uint[] CapturePalette() => (uint[])palette.Clone();
+    internal void CopyPaletteTo(Span<uint> destination) => palette.AsSpan().CopyTo(destination);
 
     public bool TryRestore(ExpansionX2SurfaceState state)
     {
@@ -285,3 +288,41 @@ internal sealed class ExpansionX2Surface
 }
 
 internal sealed record ExpansionX2SurfaceState(byte[] Pixels, uint[] Palette, int Mode = 0);
+
+/// <summary>Fixed 240-colour web palette for X2 256-colour modes (indices 16-231: 6x6x6 RGB cube;
+/// indices 232-255: 24-level greyscale ramp), leaving console colours 0-15 untouched.</summary>
+public static class X2WebPalette
+{
+    public const int BaseIndex = 16;
+
+    private static readonly uint[] Standard =
+    [
+        0xFF000000u, 0xFF0000D7u, 0xFFD70000u, 0xFFD700D7u,
+        0xFF00D700u, 0xFF00D7D7u, 0xFFD7D700u, 0xFFD7D7D7u,
+        0xFF000000u, 0xFF0000FFu, 0xFFFF0000u, 0xFFFF00FFu,
+        0xFF00FF00u, 0xFF00FFFFu, 0xFFFFFF00u, 0xFFFFFFFFu,
+    ];
+
+    private static readonly uint[] Full = BuildFull();
+
+    public static ReadOnlySpan<uint> Standard16 => Standard;
+    public static ReadOnlySpan<uint> Palette256 => Full;
+
+    private static uint[] BuildFull()
+    {
+        var p = new uint[256];
+        Standard.CopyTo(p, 0);
+        byte[] levels = [0, 51, 102, 153, 204, 255];
+        var idx = BaseIndex;
+        for (var r = 0; r < 6; r++)
+            for (var g = 0; g < 6; g++)
+                for (var b = 0; b < 6; b++)
+                    p[idx++] = 0xFF000000u | ((uint)levels[r] << 16) | ((uint)levels[g] << 8) | levels[b];
+        for (var i = 0; i < 24; i++)
+        {
+            var v = (uint)(8 + i * 10);
+            p[idx++] = 0xFF000000u | (v << 16) | (v << 8) | v;
+        }
+        return p;
+    }
+}

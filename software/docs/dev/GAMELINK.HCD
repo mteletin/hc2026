@@ -1,0 +1,86 @@
+# The game link
+
+Every extended HC2000 with the expansion row has a game link: a lockstep multiplayer device that
+keeps 2 to 4 machines in step over the network without any game-specific server code. Playing alone
+opens a session of one inside the App at once, so another player can join by address with no setup.
+LINKARNA, in C:/prog/games, is a 2 to 4 player arena game built on it.
+
+## In the App
+Open the Game link section in the Machine panel to see this machine's session address, join another
+machine's address, or watch the connected players, their round-trip time and who holds authority.
+The longest-connected player is the authority for late-join snapshots and automatic drift repair.
+
+## Is there a game link?
+The identity record says so: capability bit 25, which is bit 1 of byte 10 (port 6A9Dh). The
+[hardware](hw/HARDWARE) document tells how to read and check the record.
+
+## The ports
+- 559Dh, control and status. Writes issue commands: 1 JOIN, 2 LEAVE, 3 INFO, 4 PUT_INPUT,
+5 GET_FRAME, 6 INT_ON, 7 INT_OFF, 8 SEND_MSG, 9 RECV_MSG, 10 GET_ADDR, 11 JOIN_ADDR and 12 MODE.
+A read returns the status byte.
+- 579Dh, data. After JOIN, INFO, GET_FRAME, RECV_MSG or GET_ADDR, each read pops one reply byte
+(0 past the end). After PUT_INPUT, SEND_MSG or JOIN_ADDR, write the byte count first and then
+the payload bytes. GET_ADDR stages [len, ascii "host:port"] for this machine's local session;
+JOIN_ADDR takes [0] to host locally or [len, ascii "host:port"] to join a remote host. MODE takes
+one byte on 579Dh: 0 for full-machine lockstep (default) or 1 for input-only lockstep (for games
+where each player renders a private camera view from the same deterministic inputs).
+
+| status bit | means |
+|---|---|
+| 0 | a frame bundle is ready for GET_FRAME |
+| 1 | joined to a session |
+| 2 | a lobby message is ready for RECV_MSG |
+| 3 | this machine is the session authority |
+| 4 | PUT_INPUT committed, waiting for bundle |
+| 5 | player roster changed since last INFO |
+| 6 | the link interrupt is on |
+| 7 | 1 (device present) |
+
+INFO stages 8 bytes on 579Dh: status, myPlayer (0 to 3), playerCount (1 to 4), activeMask and the
+32-bit little-endian frame number. PUT_INPUT takes a length (1 to 8) followed by that many bytes
+for the current frame. GET_FRAME stages 40 bytes: the 32-bit frame number, playerCount, activeMask,
+authoritySlot, 0, and four 8-byte input slots in player order 0 to 3.
+
+## An example
+```
+; LINKJOIN.ASM: join the session and print our slot (1..4)
+Control EQU 0x559D
+Data    EQU 0x579D
+Bdos    EQU 5
+    ORG 0x0100
+    LD BC,Control
+    LD A,1
+    OUT (C),A           ; JOIN (stages 8-byte INFO reply)
+    LD BC,Data
+    IN A,(C)            ; status
+    IN A,(C)            ; myPlayer (0..3)
+    ADD A,'1'
+    LD E,A
+    LD C,2
+    CALL Bdos
+    LD BC,Control
+    LD A,2
+    OUT (C),A           ; LEAVE
+    RET
+```
+Assemble it with `HCASM LINKJOIN` and run `LINKJOIN`.
+
+## Lockstep frames and the interrupt
+A multiplayer game keeps every machine identical by updating its world only from the GET_FRAME
+bundle and synced session inputs (such as the session clock at 709Dh):
+- Turn on the expansion row's interrupt with a write of 6 to 79FDh (7 turns it off), and the link's
+with a write of 6 to 559Dh.
+- Each frame, scan local keys or joysticks in registers without writing player-private bytes to RAM,
+send PUT_INPUT, clear working registers and execute HALT.
+- In the IM 2 handler, read 7F9Dh until it gives 0; class E0h (bits 5-7) means the frame bundle is
+ready. Read GET_FRAME and step all active players in slot order 0 to 3.
+
+## Where the source is
+C:/src/LINKARNA.ASM. When the emulator is built, its assembler on the PC assembles it for the
+extended HC2000:
+```
+hc asm LINKARNA.ASM -o LINKARNA.COM --target hc2000-v2
+```
+(its source is software/linkarna/LINKARNA.ASM in the emulator's sources), and LINKARNA.COM goes in
+C:/prog/games. See [the mouse](dev/MOUSE) for another interrupt-driven expansion row program and
+[building on the machine](cpm/BUILD) for on-machine builds.

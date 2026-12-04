@@ -177,6 +177,14 @@ public sealed partial class HcMemory : IDisposable
         if (next != Latches) Update(next);
     }
 
+    /// <summary>Provisional banked selector: 00 and 01 select; FF disables; other values are ignored.</summary>
+    public void SetBankedRam(byte value)
+    {
+        if (Profile.BankedRam is not { } device) return;
+        if (value != BankedRamPolicy.Disabled && value >= device.BankCount) return;
+        if (value != Latches.BankSelector) Update(Latches with { BankSelector = value });
+    }
+
     /// <summary>Reset latches only; never clears physical stores. Bank selector returns to disabled (0xff).</summary>
     public void ResetPaging() => Update(DisabledLatches with
     {

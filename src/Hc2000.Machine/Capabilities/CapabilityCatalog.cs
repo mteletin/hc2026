@@ -103,7 +103,7 @@ public static class CapabilityCatalog
         if (driverCount != 0 && !x5) return null;
         if (x2Vga && profile is not ("hc2000-v2-paged-expansion-x5-v1" or "hc2000-v2-full-workstation-v1")) return null;
         if (x3Sound && profile is not ("hc2000-v2-paged-expansion-x5-v1" or "hc2000-v2-full-workstation-v1")) return null;
-        if (x4Math && profile != "hc2000-v2-paged-expansion-x5-v1") return null;
+        if (x4Math && !x5) return null;
         var set = profile switch
         {
             "hc2000-v2" => CapabilitySet.Empty,
@@ -119,6 +119,10 @@ public static class CapabilityCatalog
             "hc2000-v2-paged-expansion-x5-hdd-guest-v1" => CapabilitySet.Empty.With("memory", "paged").With("m-view", "true")
                 .With("side-z80", "16").With("driver-z80", driverCount.ToString(CultureInfo.InvariantCulture)).With("hdd", "true"),
             "hc2000-v2-hdd-v1" => CapabilitySet.Empty.With("hdd", "true"),
+            // The provisional banked CP/M 3 identity (hc2000-cpm3-banked) boots the C:-boot CP/M 3 ROM map.
+            // Until the ABI is frozen the record has no memory row value for the 64-KiB banks, so the
+            // capability surface reports the same rows as the C:-boot identity.
+            "hc2000-v2-banked-cpm3-v1" => CapabilitySet.Empty.With("hdd", "true").With("cpm-cold-boot", "true"),
             "hc2000-v2-hdd-cboot-v1" => CapabilitySet.Empty.With("hdd", "true").With("cpm-cold-boot", "true"),
             "hc2000-v2-blockport-v1" => CapabilitySet.Empty.With("block-disk", "true"),
             "hc2000-v2-tape-control-v1" => CapabilitySet.Empty.With("tape-control", "true"),
@@ -240,7 +244,7 @@ public static class CapabilityCatalog
         if (set.Has("driver-z80") && sideCount != "16") return null;
         // The full workstation (hc2000-full-workstation-default): the composite below booted from C:, with its
         // driver units and the X2, X3 and X6 cards on its own identity.
-        if (mSizeRequested && sideCount == "16" && memory == "paged" && mView && hdd && tape && cpm && cpmColdBoot && !block && !cpnet && !IsOn(set, "x4-math") && turbo == "1")
+        if (mSizeRequested && sideCount == "16" && memory == "paged" && mView && hdd && tape && cpm && cpmColdBoot && !block && !cpnet && turbo == "1")
             return "hc2000-v2-full-workstation-v1";
         // The one explicitly qualified composite: M v2 + C-F + tape volume + the fixed-16 roster, turbo off.
         // Fresh requests admit the HddGuest successor (decision hc2000-combined-workstation-hdd-guest-v2);
@@ -249,7 +253,7 @@ public static class CapabilityCatalog
             return "hc2000-v2-combined-workstation-v2";
         if (hdd && memory == "paged" && mView && !block && !tape && !cpm && !cpnet && turbo == "1"
             && !mSizeRequested && sideCount == "16" && set.Has("driver-z80")
-            && !IsOn(set, "x2-vga") && !IsOn(set, "x3-sound") && !IsOn(set, "x4-math"))
+            && !IsOn(set, "x2-vga") && !IsOn(set, "x3-sound"))
             return "hc2000-v2-paged-expansion-x5-hdd-guest-v1";
         if (mSizeRequested || sideCount == "16")
         {

@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Text.Json.Serialization;
 using Hc2000.App.Media;
 using Hc2000.App.Settings;
+using Hc2000.Machine;
 using Hc2000.Machine.Capabilities;
 using Hc2000.Machine.Storage;
 
@@ -86,6 +87,30 @@ public sealed record MachineConfiguration
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public X2ScreenSettings? X2Screen { get; init; }
 
+    /// <summary>Per-machine App display polish choice (display stage only; on by default as "smooth").</summary>
+    [JsonIgnore]
+    public string DisplayPolish { get; init; } = DisplayPolishOptions.DefaultDisplay;
+
+    [JsonPropertyName("displayPolish")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DisplayPolishJson
+    {
+        get => DisplayPolishOptions.IsDefaultDisplay(DisplayPolish) ? null : DisplayPolish;
+        init { if (value is { } mode) DisplayPolish = mode; }
+    }
+
+    /// <summary>Per-machine App CRT phosphor fade choice ("off", "low", "heavy"; display stage only).</summary>
+    [JsonIgnore]
+    public string PhosphorFade { get; init; } = DisplayPolishOptions.DefaultPhosphorFade;
+
+    [JsonPropertyName("phosphorFade")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PhosphorFadeJson
+    {
+        get => DisplayPolishOptions.IsDefaultPhosphorFade(PhosphorFade) ? null : PhosphorFade;
+        init { if (value is { } fade) PhosphorFade = fade; }
+    }
+
     public string RomSet { get; init; } = "roms/hc2000/eprom-dump-hc2k-2";
     public int SpeedPercent { get; init; } = 100;
     // 0 = Fit (largest fitting integer); positive values are explicit caps.
@@ -105,7 +130,7 @@ public sealed record MachineConfiguration
     public MachineConfiguration WithNewInstanceHardware() => this with
     {
         Profile = "hc2000-v2-full-workstation-v1", ExpansionDriverCount = 2,
-        X2Vga = true, X3Sound = true, X6Net = true, NetworkGateway = true
+        X2Vga = true, X3Sound = true, X4Math = true, X6Net = true, NetworkGateway = true
     };
 
     public static MachineConfiguration Import(AppSettings settings) => new()
@@ -128,19 +153,22 @@ public sealed record MachineConfiguration
         if (KeyMap is null) throw new ArgumentException("Key map is required.");
         Preferences().Validate();
         if (ExpansionDriverCount is < 0 or > 8 ||
-            (ExpansionDriverCount != 0 && Profile is not ("hc2000-v2-paged-expansion-x5-v1" or "hc2000-v2-paged-expansion-x5-hdd-guest-v1"
-                or "hc2000-v2-full-workstation-v1")))
+            (ExpansionDriverCount != 0 && Profile is not ("hc2000-v2-paged-expansion-x5-v1" or "hc2000-v2-paged-expansion-x5-hdd-guest-v1")
+                && !MachineProfile.IsFullWorkstation(Profile)))
             throw new ArgumentException("X5 driver CPU count must be 0–8 and requires the X5 profile or the full workstation.");
-        if (X2Vga && Profile is not ("hc2000-v2-paged-expansion-x5-v1" or "hc2000-v2-full-workstation-v1"))
+        if (X2Vga && Profile != "hc2000-v2-paged-expansion-x5-v1" && !MachineProfile.IsFullWorkstation(Profile))
             throw new ArgumentException("X2 VGA requires the X5 profile or the full workstation.");
-        if (X3Sound && Profile is not ("hc2000-v2-paged-expansion-x5-v1" or "hc2000-v2-full-workstation-v1"))
+        if (X3Sound && Profile != "hc2000-v2-paged-expansion-x5-v1" && !MachineProfile.IsFullWorkstation(Profile))
             throw new ArgumentException("X3 sound requires the X5 profile or the full workstation.");
-        if (X4Math && Profile != "hc2000-v2-paged-expansion-x5-v1")
-            throw new ArgumentException("X4 math requires the X5 profile.");
-        if (X6Net && (Profile is not ("hc2000-v2-paged-expansion-x5-v1" or "hc2000-v2-paged-expansion-x5-hdd-guest-v1"
-                or "hc2000-v2-full-workstation-v1") || ExpansionDriverCount < 2))
+        if (X4Math && Profile is not ("hc2000-v2-paged-expansion-x5-v1" or "hc2000-v2-paged-expansion-x5-hdd-guest-v1")
+                && !MachineProfile.IsFullWorkstation(Profile))
+            throw new ArgumentException("X4 math requires the X5 profile or the full workstation.");
+        if (X6Net && (Profile is not ("hc2000-v2-paged-expansion-x5-v1" or "hc2000-v2-paged-expansion-x5-hdd-guest-v1")
+                && !MachineProfile.IsFullWorkstation(Profile) || ExpansionDriverCount < 2))
             throw new ArgumentException("The X6 network card needs the X5 profile or the full workstation, with at least two driver Z80s.");
         if (KeyboardMode is not ("Positional" or "Symbolic")) throw new ArgumentException("Unsupported keyboard mode.");
+        DisplayPolishOptions.ValidateDisplay(DisplayPolish);
+        DisplayPolishOptions.ValidatePhosphorFade(PhosphorFade);
         X2Screen?.Validate();
         DiskA?.Validate(); DiskB?.Validate();
         if (Hdd.IsDefault || Hdd.Length > 4 || Hdd.Any(h => h is null) || Hdd.Select(h => h.Slot).Distinct().Count() != Hdd.Length)
@@ -153,12 +181,12 @@ public sealed record MachineConfiguration
     {
         Validate();
         if (Profile is not ("hc2000-v2" or "hc2000-v2-ram-banks-v1" or "hc2000-v2-paged-v1"
-                or "hc2000-v2-paged-m-v1" or "hc2000-v2-hdd-v1" or "hc2000-v2-hdd-cboot-v1" or "hc2000-v2-hdd-cpm3-v1" or "hc2000-v2-blockport-v1"
+                or "hc2000-v2-paged-m-v1" or "hc2000-v2-hdd-v1" or "hc2000-v2-hdd-cboot-v1" or "hc2000-v2-hdd-cpm3-v1" or "hc2000-v2-banked-cpm3-v1" or "hc2000-v2-blockport-v1"
                 or "hc2000-v2-tape-control-v1" or "hc2000-v2-paged-tape-v2"
                 or "hc2000-v2-paged-m-v2" or "hc2000-v2-paged-expansion-v1"
                 or "hc2000-v2-combined-workstation-v1" or "hc2000-v2-combined-workstation-v2"
                 or "hc2000-v2-paged-expansion-x5-v1" or "hc2000-v2-paged-expansion-x5-hdd-guest-v1" or "hc2000-v2-cpnet-v1"
-                or "hc2000-v2-full-workstation-v1")
+                or "hc2000-v2-full-workstation-v1" or "hc2000-v2-cpm3-workstation-v1")
             || RomSet != "roms/hc2000/eprom-dump-hc2k-2")
             throw new ArgumentException("Select an implemented hc2000-v2 hardware profile with the bundled whole M27C512/IF1; ROM picking is unavailable.");
         if (CpuTurboMultiplier is not (1 or 2 or 4 or 8))
@@ -166,8 +194,9 @@ public sealed record MachineConfiguration
         if (CpuTurboMultiplier != 1 && Profile is not ("hc2000-v2" or "hc2000-v2-ram-banks-v1"))
             throw new ArgumentException(CapabilityCatalog.TurboNotAdmitted);
         if (Scale > 8) throw new ArgumentException("Implemented scale is 0 (Fit) or 1–8.");
-        if (!Hdd.IsEmpty && Profile is not ("hc2000-v2-hdd-v1" or "hc2000-v2-paged-expansion-x5-hdd-guest-v1" or "hc2000-v2-hdd-cboot-v1" or "hc2000-v2-hdd-cpm3-v1"
-                or "hc2000-v2-combined-workstation-v1" or "hc2000-v2-combined-workstation-v2" or "hc2000-v2-full-workstation-v1"))
+        if (!Hdd.IsEmpty && Profile is not ("hc2000-v2-hdd-v1" or "hc2000-v2-paged-expansion-x5-hdd-guest-v1" or "hc2000-v2-hdd-cboot-v1" or "hc2000-v2-hdd-cpm3-v1" or "hc2000-v2-banked-cpm3-v1"
+                or "hc2000-v2-combined-workstation-v1" or "hc2000-v2-combined-workstation-v2")
+                && !MachineProfile.IsFullWorkstation(Profile))
             throw new ArgumentException("HDD slots require a hard-disk profile (raw HDD, X5 with hard disk, C: boot), the combined CP/M workstation or the full workstation. Remove the draft HDD slots explicitly or select one before a new cold Start.");
         if (Profile is "hc2000-v2-combined-workstation-v1" or "hc2000-v2-combined-workstation-v2" && Hdd.Length != 4)
             throw new ArgumentException("The combined CP/M workstation admits exactly four HDD volumes, one per drive C: to F:.");

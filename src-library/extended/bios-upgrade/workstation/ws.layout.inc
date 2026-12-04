@@ -107,6 +107,9 @@ WsTapeBlocks    EQU WsTapeFirst+2     ; 2: its size in 4 KiB blocks
 WsTapeRo        EQU WsTapeBlocks+2    ; 1 = write-protected
 WsTapeEpoch     EQU WsTapeRo+1        ; 4: the low half of the mount epoch
 WsCode          EQU WsTapeEpoch+4     ; the switch's code starts here
+; Where the switch's CONOUT is (ws.switch.asm asserts it): CP/M 2.9's boot step
+; points the BIOS's CONOUT at the stub's hook and the hook on to here.
+WsConOutAt      EQU 0xDED3
 
 ; Common entries at the top of the area, for the boot set-up and the paged
 ; code: run a routine in the paging section, map a page, a drive's home slot,
@@ -133,3 +136,11 @@ WsStateTape     EQU WsStateCode+3     ; WsTapePaged
 ; The workstation's boot payload in region R1, below the hook: the set-up
 ; and the paged code's images.
 WsBootPayload   EQU 0x0100
+
+; The boot screen (hc2000-boot-screen): on a cold boot the hook loads
+; BOOTSCR.SYS from C:/sbin here, above the payload, the hook and the folder
+; stashes (FolderStash, 2FFCh-2FFFh) and below the paged drives' window, and
+; calls it (ws.screen.inc).
+WsScreenAt      EQU 0x3000
+WsScreenLimit   EQU WsWindow
+WsScreenUser    EQU 5                 ; C:/sbin in the default folder map

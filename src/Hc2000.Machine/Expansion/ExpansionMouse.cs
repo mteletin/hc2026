@@ -34,7 +34,7 @@ public enum MouseButtons : byte
 /// the buttons, active low (bit 0 right, bit 1 left, bit 2 middle, bit 3 one) with the wheel's 4-bit counter in
 /// bits 4-7. Reading it clears nothing; it shares the motion with the native latch.</para>
 /// </summary>
-public sealed class ExpansionMouse : IPortDevice
+public sealed class ExpansionMouse : IPortDevice, ISteadyReadDevice
 {
     public const ushort ControlPort = 0x519d;
     public const ushort DataPort = 0x539d;
@@ -108,6 +108,10 @@ public sealed class ExpansionMouse : IPortDevice
         if (changed) Arm();
         Reported?.Invoke(deltaX, deltaY, deltaWheel, held);
     }
+
+    /// <summary>All mouse port reads depend only on internal latch/accumulator state (no scheduler, interrupt, or
+    /// cross-CPU side effects), so the main CPU can read the mouse inside a fast quantum or parallel slice.</summary>
+    public bool ReadIsSteady(ushort port) => port is ControlPort or DataPort or KempstonButtonsPort or KempstonXPort or KempstonYPort;
 
     public byte Read(ushort port, long masterTick) => port switch
     {

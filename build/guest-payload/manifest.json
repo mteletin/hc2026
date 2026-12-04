@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "guestSourceCommit": "6c734fff79145a265e4bb2298b89ee92c14f9189",
-  "privateSourceSha256": "86b8f7bec34d791a8049a644363395e4d0e371bf78293d286c5142e40c967924",
+  "guestSourceCommit": "2780b2e23af54b58b053e00cef889720e279694e",
+  "privateSourceSha256": "bcb12a5121a9b083e88da6ee4b68e96f31175f9063c8530b48b938372663e678",
   "groups": {
     "utilities": [
       {
@@ -12,12 +12,12 @@
       {
         "path": "HC2000-UTIL-8M.DSK",
         "bytes": 8388608,
-        "sha256": "c28979add1db18aa8f3748523f7500b075574e8649a006d0904d3966e1e45eec"
+        "sha256": "e33a477db6ec8d981e213a8b4ccb93edd423b3263afc47b2d0b1dd83e979595f"
       },
       {
         "path": "HC2000-UTIL.DSK",
         "bytes": 778496,
-        "sha256": "59525430dc99503d241e5e43b88dbeb15e067d64ce9b183a42afcce7114fa16a"
+        "sha256": "33c210ef303c734b0ae01624e0e9267c66c4131ba8e68efa2d03aabe26676879"
       },
       {
         "path": "m-v1-source-fit.txt",
@@ -31,8 +31,8 @@
       },
       {
         "path": "utilities-content/CURL.COM",
-        "bytes": 9550,
-        "sha256": "4a4c330ee0f3320ecacc84f85492d76b88fb84f0191430f0716a74bd28d74531"
+        "bytes": 10023,
+        "sha256": "b985e8553715be8088e38c9bc6c35dde276e1e0db5388ecb42350024fdc77298"
       },
       {
         "path": "utilities-content/D.COM",
@@ -81,13 +81,13 @@
       },
       {
         "path": "utilities-content/NETECHO.COM",
-        "bytes": 3073,
-        "sha256": "5b034648db919a110ba2df49bb0f758b8becd3de93844700fd95141736863a95"
+        "bytes": 3511,
+        "sha256": "60a836c30384836a390c0ad043c16d08edc25ef5427d167c09a81d2eb6b9f310"
       },
       {
         "path": "utilities-content/NETX6.COM",
-        "bytes": 3093,
-        "sha256": "4f81ad5bf74950fdeb6e55ddbbcc65c311236d3f72a04abcd628a8a573d482e4"
+        "bytes": 3531,
+        "sha256": "9d83afdecb3f0f1c53a299506612dae09b67500e64bc1fa365da9bd3c4aedf22"
       },
       {
         "path": "utilities-content/PIP.COM",
@@ -111,8 +111,8 @@
       },
       {
         "path": "utilities-content/SSH.COM",
-        "bytes": 17634,
-        "sha256": "fd4f58914070b7062c55c2793531e09ecd6aa0282aae874d85b7718988e4a72e"
+        "bytes": 18063,
+        "sha256": "d650547f4069f31010be15d74829401c0024f07f5fdc95106c5ba59258d851c1"
       },
       {
         "path": "utilities-content/SSH.HLP",
@@ -136,8 +136,8 @@
       },
       {
         "path": "utilities-content/SYSINFO.COM",
-        "bytes": 2435,
-        "sha256": "32ca8989cd837776c78c69ddbd5c6326e8952d09f15b4926b31f6f2416c5c8f2"
+        "bytes": 2732,
+        "sha256": "0b616cfb1dabf571506694c0d574830dbf4e48a186f4536444255a3943b1438a"
       },
       {
         "path": "utilities-content/TAPEINIT.COM",
@@ -150,9 +150,14 @@
         "sha256": "c8f9301d20425a4ebd102e793ec744acd96b9ddf4b3fab8d1e76172f83fde894"
       },
       {
+        "path": "utilities-content/UPDATE.COM",
+        "bytes": 14298,
+        "sha256": "06db5ecef68bd10b8c0425c36f7e65a5d96e035ff030e16075257e4b1d1c073c"
+      },
+      {
         "path": "utilities-content/X2INST.COM",
-        "bytes": 1132,
-        "sha256": "12e4d3482948c341730d4c7a98c9d24fd8500f423d26384236e1bb0cbe10bb86"
+        "bytes": 1551,
+        "sha256": "3d65242eeb67f33d3fde2827f0fd4008775c672d5312539e651c230c08365694"
       },
       {
         "path": "utilities-content/XSUB.COM",
@@ -161,27 +166,39 @@
       },
       {
         "path": "utilities-manifest.json",
-        "bytes": 20989,
-        "sha256": "114d8db1fa05c1fefa630a60cbd3e62947093f3583217ecd9f78c3729fbe06cd"
+        "bytes": 21496,
+        "sha256": "10df967f3187b79adb38503190324c432deb7cf4ee1f8f50d3e09d22bdcfaf97"
       }
     ],
     "cpnet": [
       {
         "path": "HC2000-CPNET.DSK",
         "bytes": 778496,
-        "sha256": "85cea5afd088179521aa5449f90a4b742903cccab312cd94595e24b92b8cf7bc"
+        "sha256": "5f31803951e3552d76f0ab35fb17b720b41dfa1f3b0fc7b6ac24891e73157d36"
       }
     ],
     "workstation": [
       {
         "path": "CPM22-HC-ram-paged-v2-workstation.DSK",
         "bytes": 778496,
-        "sha256": "f50e04773a76148f3809eabcdd2a63a37e3cfe1cd73afb7f6804328c86325801"
+        "sha256": "efc95fe7b7537d4f1269714203237ba610d166e1970c0c430a06754ee7b1abc8"
       },
       {
         "path": "workstation-manifest.json",
-        "bytes": 926,
-        "sha256": "b2e45383abd401aeb3c293969709f2362aa5f5202a831aa7db8ab9d506659329"
+        "bytes": 927,
+        "sha256": "58a9bc7c14acd63b11669f86fdffb573db6fde918e31e1ab74f6f1f3131d42f1"
+      }
+    ],
+    "cpm3": [
+      {
+        "path": "HC2000-CPM3-BANKED-C.DSK",
+        "bytes": 8388608,
+        "sha256": "f2c4f38275eb82032a83f4043956302dbcca1efa8a64c134eaeb8db6d44343b3"
+      },
+      {
+        "path": "HC2000-CPM3-C.DSK",
+        "bytes": 8388608,
+        "sha256": "de1d9bbc3c4e967e477558308265cb9df41f41666794f94ca42d96187e8b0184"
       }
     ]
   }

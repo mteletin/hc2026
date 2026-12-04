@@ -272,24 +272,20 @@ CurlNetCall:
     LD A,(x6_reply+2)
     OR A
     RET
+; CurlNetResetPoll: a wait starts: CurlNetWaitMs by the clock (clock.inc,
+; the same at every speed). CurlNetCount: one more look; between two looks
+; the next interrupt passes, so the host's socket and TLS work runs. Out: NZ
+; while the time lasts.
+CurlNetWaitMs EQU 20000
 CurlNetResetPoll:
-    LD HL,1024
-    LD (CurlNetPolls),HL
-    RET
+    LD DE,CurlNetDeadline
+    LD HL,CurlNetWaitMs
+    JP clock_set
 CurlNetCount:
-    ; Give the host's asynchronous socket and TLS work time to run between
-    ; polls, just as NETECHO does. The bound is in guest time, not host CPU.
-    LD BC,1500
-CurlNetPause:
-    DEC BC
-    LD A,B
-    OR C
-    JR NZ,CurlNetPause
-    LD HL,(CurlNetPolls)
-    DEC HL
-    LD (CurlNetPolls),HL
-    LD A,H
-    OR L
+    LD DE,CurlNetDeadline
+    CALL clock_pause
+    SBC A,A
+    INC A
     RET
 ; A failed SEND can have a useful STATUS reason. Do not mistake a failed
 ; STATUS for a valid reply, nor overwrite the reason with the CLOSE reply.
@@ -359,7 +355,7 @@ CurlNetRequest: DS 64
 CurlNetBuffer: DS 60
 CurlNetLeft: DB 0
 CurlNetPtr: DW 0
-CurlNetPolls: DW 0
+CurlNetDeadline: DS 4,0
 CurlNetSendPtr: DW 0
 CurlNetSendCount: DW 0
 CurlNetFrameSize: DB 0

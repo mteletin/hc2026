@@ -62,9 +62,65 @@ NAME.PGS: each top-level procedure, with the ones inside it, goes into 16 KiB pa
 while the main block, the variables, the stack and the heap stay in ordinary memory. Calls,
 parameters, recursion and forward work as ever. Run NAME as always; keep the two files together.
 
-- A procedure with everything inside it must fit one page: 16 KiB of code.
+- A procedure with everything inside it must fit one page: 16 KiB (16384 bytes) of code. If it
+  does not, TPC stops with an error naming the procedure, its size and the 16384-byte limit, and
+  advises splitting it or enabling cross-page jumps.
 - The main block, the variables, the stack and the heap share about 24 KiB.
 - On a machine without paged RAM such a program says so and ends.
+
+### Procedures longer than one page (`{$J+}`)
+To compile a procedure that is longer than 16 KiB without splitting it by hand, turn on the
+cross-page meta-jump convention alongside paging: put `{$P+,J+}` (or `{$P+}{$J+}`) before the
+program's first line, or `{$J+}` before the long procedure and `{$J-}` after it.
+
+- Between statements, when a page nears its 16 KiB end, TPC emits a jump to a small resident
+  routine that maps the next page into the window (`8000-BFFF`) and continues at `8000`.
+- Branches across pages (`IF`, `ELSE`, `WHILE`, `REPEAT`, `FOR`, `CASE`, `GOTO` and nested
+  procedures) go through the same convention, keeping every register and flag intact.
+- Calls and returns from code after a crossing restore the caller's exact page, and run-time
+  errors inside paged code report `PC=PP:XXXX` with the page number in hex.
+- Each fall-through page crossing costs 114 T-states (a cross-page branch takes 198-208 T-states),
+  so splitting large procedures is still faster when speed matters.
+
+## Reals and the X4 maths card
+On a machine with the [X4 maths card](dev/X4) (the full workstation has one), a program TPC
+compiled sends its real arithmetic (+, -, * and /) and Sqrt, Sin, Cos, ArcTan, Ln and Exp to the
+card. Nothing is compiled differently: the shell puts the glue in when it starts the program. The
+card works each one out as Turbo Pascal's own runtime does, to the last bit, so a program prints
+exactly what it prints without the card, only sooner: a program that sums sines, cosines,
+logarithms, exponentials, square roots and arc tangents 200 times runs 3.7 times faster. When the
+card is not there, or an operation would end in a run-time error, the runtime does it as ever.
+
+## A program in the background
+A Turbo Pascal program can run on one of the side Z80s, in the background, as a side process
+(see [side processes](cpm/PROC)). Compile it as usual, then make it a side process:
+```
+TPC SQUARES
+PROC SZ SQUARES
+SQUARES &
+```
+PROC SZ makes SQUARES.SZ of SQUARES.COM: the program as TPC compiled it, with CP/M around it on
+the side Z80. Writeln goes to the process's output (PS, OUT and FG show it), Readln and Read take
+its messages (PROC SEND 1 7 gives it the line 7), and the program's end is the process's end.
+KeyPressed is always false there, and the disk is not there: a side process works on what it
+is given and says what it found.
+```
+program Squares;
+var n: integer;
+begin
+  writeln('READY');
+  repeat
+    readln(n);
+    writeln(n, ' squared is ', n * n)
+  until n = 0
+end.
+```
+In TPE, Compile > Target goes from classic to paged to side Z80 .SZ: that one puts {side} as the
+text's first line, and a compile then makes NAME.SZ (TPC, then PROC SZ) and comes back to the
+editor.
+
+A main program can start one and get its output too, through proclib.inc from assembly (see
+[side processes](cpm/PROC)).
 
 ## Building them on the machine
 The editor and the compiler are built from their sources with [HCASM](asm/HCASM), in D:/lib/turbo.

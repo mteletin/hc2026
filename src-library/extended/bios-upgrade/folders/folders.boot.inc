@@ -35,15 +35,18 @@ IF FolderBootInit
     LD C,13
     CALL 5
 ; System v2: the console on the X2 VGA when the card answers (ws.vga.inc),
-; so what follows shows there.
-    CALL WsVgaBoot
+; so what follows shows there; on a cold boot with the boot screen, once it
+; has shown on the HC screen (ws.screen.inc).
+    CALL WsScreenWanted
+    CALL Z,WsVgaBoot
 ; System v2: the BDOS from its page (ws.bdos.inc). Without it, the supplied
 ; BDOS stays, and so does the classic CCP: the v2 shell's resident part lies
 ; where the supplied BDOS is.
     CALL WsBdosInstall
-    JP NZ,FolderBootStock
+    JP NZ,WsScreenStock
     LD C,13
     CALL 5
+    CALL WsScreenRun
 ENDIF
     LD E,0
     LD C,32
@@ -125,6 +128,9 @@ FolderBootCheck:
     CP H
     LD A,L
     JR Z,FolderBootHere
+IF FolderV2
+    CALL FolderBootCold
+ENDIF
     LD A,(4)
 FolderBootHere:
     LD HL,0
@@ -143,6 +149,25 @@ FolderBootStock:
     LDIR
     LD BC,(FolderBootBc)
     JP FolderCcpEntry
+
+IF FolderV2
+; FolderBootCold: a cold boot of CP/M 2.9 (hc2000-cpm-29) says its name, and
+; drops what a line or a capture left before a reset: the BDOS's page and the
+; pipe's runs outlive it.
+FolderBootCold:
+    LD DE,FolderBootName
+    LD C,9
+    CALL 5
+    LD E,0
+    LD C,PipeFunction
+    CALL 5
+    LD A,0xFE
+    LD (0x0081),A
+    LD DE,0x0080
+    LD C,JobFunction
+    JP 5
+FolderBootName: DB "CP/M 2.9 (2.2 COMPATIBLE)",13,10,'$'
+ENDIF
 
 ; FolderBootClose: close SHELL.SYS (the HDD resident counts open files).
 FolderBootClose:

@@ -11,14 +11,16 @@
 ;              It changes nothing: no port is written, no BIOS routine is
 ;              called, no disk is selected or read. It reads memory, reads the
 ;              identity bank through the shared library, and asks the BDOS
-;              (functions 12, 24, 25 and 31, which only return what the BDOS
-;              holds).
+;              (functions 12, 24, 25 and 31, and under CP/M 3 function 49's
+;              get, which only return what the BDOS holds).
 ; Builds:      SYSINFO.COM, assembled with Hc2000.Asm; the machine guest tests
 ;              (tests/Hc2000.App.Tests/SysinfoGuestTests.cs) put it on the boot
-;              disk, and the COBRA repository runs the same bytes.
+;              disk, and the COBRA repository runs the same bytes; the CP/M 3
+;              tests (tests/Hc2000.App.Tests/Cpm3SysinfoTests.cs) run it under
+;              the nonbanked and banked CP/M 3 systems.
 ; Runs on:     any CP/M 2.2 machine: the original HC2000, every extended HC2000
-;              profile, the COBRA; loads at ORG 0x0100 (CP/M TPA) and returns
-;              to the CCP.
+;              profile, the COBRA; and CP/M 3 on the extended HC2000, banked
+;              or not; loads at ORG 0x0100 (CP/M TPA) and returns to the CCP.
 ; Interface:   CP/M transient, no arguments. BDOS at 0x0005: 2 = console
 ;              output, 9 = print string, 12 = version, 24 = login vector,
 ;              25 = current disk, 31 = disk parameter block. Reads page zero
@@ -52,6 +54,17 @@
 ;    identifier; its two floppies and 64K are what the stock BIOS serves.
 ; 4. Anything else is reported as an unknown CP/M machine, with the facts
 ;    every CP/M 2.2 BDOS gives.
+;
+; Under CP/M 3 (BDOS 12 answers 3.x) two more facts are read. The SCB's
+; common base (offset 5Dh, BDOS 49 get) is not 0 on a banked system, and the
+; CP/M line says BANKED. The BIOS's DRVTBL (jump 22) is the routine
+; LD HL,table / RET in DRI's sample BIOS and in ours: SYSINFO reads that
+; instruction, not calls it, and the drive table it names, a DPH address per
+; drive with 0 for a drive the BIOS does not serve. DRIVES then lists only
+; the drives the table has: the HC2000's CP/M 3 serves C:-F: and, where the
+; machine has it, M:, and no floppies. A table it cannot read (another
+; DRVTBL, or one below the common base, in another bank) leaves every drive
+; the machine has, as under CP/M 2.2.
 ; The shared libraries (src-library/shared), found on the search path of a
 ; build for a target: hc build --target hc2000-v2, or hc asm --target.
     INCLUDE "targets.inc"
@@ -72,6 +85,12 @@ KExt     EQU 2
 KCobra80 EQU 3
 KCobra40 EQU 4
 
+; BDOS 49, get or set a System Control Block field (CP/M 3): DE = the address
+; of {offset, 0 = get, value word}; a get returns the word in HL.
+S_SCB     EQU 49
+ScbCommon EQU 0x5D           ; the common base: 0 on a nonbanked system
+Drvtbl    EQU 22*3           ; the BIOS's DRVTBL jump, from the BIOS base
+
 ; Entry from the CCP. SYSINFO keeps the CCP's stack pointer and runs on its
 ; own stack; at the end it puts the CCP's SP back and returns, so the CCP
 ; prompts again without a warm boot.
@@ -80,6 +99,7 @@ KCobra40 EQU 4
     LD DE,Title
     CALL Print
     CALL Identify
+    CALL Cpm3Facts
     CALL MachineLine
     CALL CpmLine
     CALL RamLine
@@ -156,6 +176,98 @@ NoId:
     RET
 
 ; ---------------------------------------------------------------------------
+; Cpm3Facts: under CP/M 3, the common base (CommonBase) and the drives the
+; BIOS's drive table has (DrvMask, bit n = drive n). DrvMask stays 0xFFFF,
+; every drive, under CP/M 2.2 or when the table cannot be read.
+Cpm3Facts:
+    LD C,S_BDOSVER
+    CALL BDOS
+    LD A,L
+    CP 0x30
+    RET C
+    LD DE,ScbPb
+    LD C,S_SCB
+    CALL BDOS
+    LD (CommonBase),HL
+; DRVTBL: JP routine at BiosBase + 66, the routine LD HL,table / RET.
+    LD HL,(BiosBase)
+    LD DE,Drvtbl
+    ADD HL,DE
+    LD A,(HL)
+    CP 0xC3
+    RET NZ
+    INC HL
+    LD E,(HL)
+    INC HL
+    LD D,(HL)
+    LD A,(DE)
+    CP 0x21
+    RET NZ
+    INC DE
+    INC DE
+    INC DE
+    LD A,(DE)
+    CP 0xC9
+    RET NZ
+    DEC DE
+    LD A,(DE)
+    LD H,A
+    DEC DE
+    LD A,(DE)
+    LD L,A
+; On a banked system a table below the common base is in another bank.
+    LD DE,(CommonBase)
+    LD A,D
+    OR E
+    JR Z,CfTable
+    PUSH HL
+    OR A
+    SBC HL,DE
+    POP HL
+    RET C
+CfTable:
+; Bit n of DrvMask from entry n, read from the top down (P:'s high byte at
+; table + 31), so P: is shifted in first and ends in bit 15.
+    LD DE,31
+    ADD HL,DE
+    LD DE,0
+    LD B,16
+CfEntry:
+    LD A,(HL)
+    DEC HL
+    OR (HL)
+    DEC HL
+    ADD A,0xFF
+    RL E
+    RL D
+    DJNZ CfEntry
+    LD (DrvMask),DE
+    RET
+
+; HasDrive: NZ when DrvMask has drive A (0 = A:). Clobbers A, HL.
+HasDrive:
+    LD HL,(DrvMask)
+    INC A
+HdShift:
+    DEC A
+    JR Z,HdBit
+    SRL H
+    RR L
+    JR HdShift
+HdBit:
+    LD A,L
+    AND 1
+    RET
+
+; Sep: ", " before a drive group when one was printed already (Items).
+Sep:
+    LD A,(Items)
+    OR A
+    RET Z
+    LD DE,MComma
+    JP Print
+
+; ---------------------------------------------------------------------------
 ; MachineLine: "MACHINE" and, for a COBRA, "SYSTEM".
 MachineLine:
     LD DE,LMachine
@@ -218,6 +330,26 @@ CpmLine:
     LD C,S_BDOSVER
     CALL BDOS
     PUSH HL
+; CP/M 2.9 (hc2000-cpm-29) still answers 2.2 to BDOS 12, which programs test,
+; and says its own name to call 116; a CP/M 2.2 BDOS answers 0 to a call it
+; does not have.
+    LD A,L
+    CP 0x22
+    JR NZ,CpmNumber
+    LD A,H
+    OR A
+    JR NZ,CpmNumber
+    LD C,116
+    CALL BDOS
+    CP 0x29
+    JR NZ,CpmNumber
+    LD DE,MCpm29
+    CALL Print
+    POP HL
+    JR CpmFlags
+CpmNumber:
+    POP HL
+    PUSH HL
     LD A,L
     RRCA
     RRCA
@@ -231,6 +363,13 @@ CpmLine:
     LD A,L
     CALL Nibble
     POP HL
+CpmFlags:
+    LD A,(CommonBase)
+    LD E,A
+    LD A,(CommonBase+1)
+    OR E
+    LD DE,MBanked
+    CALL NZ,Print
     BIT 0,H
     LD DE,MMpm
     CALL NZ,Print
@@ -333,43 +472,75 @@ TpaLine:
 DriveLines:
     LD A,(Kind)
     OR A
-    JR Z,DlCurrent
+    JP Z,DlCurrent
     LD DE,LDrives
     CALL Print
     LD A,(Kind)
     LD DE,MCobraDrv
     CP KCobra80
-    JR Z,DlKnown
+    JP Z,DlKnown
     CP KCobra40
-    JR Z,DlKnown
+    JP Z,DlKnown
     LD DE,MFloppyAB
     CP KOrig
     JR Z,DlKnown
 ; Extended HC2000: the floppies, then the HDD drives the record counts
-; (byte 11, from C:) and the M: drive when capability bit 2 is set.
+; (byte 11, from C:) and the M: drive when capability bit 2 is set, each one
+; that DrvMask has (under CP/M 3, the BIOS's drive table).
+    XOR A
+    LD (Items),A
+    CALL HasDrive
+    JR Z,DlNoFloppy
+    LD A,1
+    CALL HasDrive
+    JR Z,DlNoFloppy
+    LD DE,MFloppyAB
     CALL Print
+    LD A,1
+    LD (Items),A
+DlNoFloppy:
     LD A,(IdBuf+11)
     OR A
     JR Z,DlNoHdd
     LD B,A
     LD C,'C'
-    LD DE,MComma
-    CALL Print
+    XOR A
+    LD (Seen),A
 DlHdd:
+    LD A,C
+    SUB 'A'
+    CALL HasDrive
+    JR Z,DlHddNext
+    LD A,(Seen)
+    OR A
+    JR NZ,DlHddLetter
+    CALL Sep
+    LD A,1
+    LD (Seen),A
+    LD (Items),A
+DlHddLetter:
     LD A,C
     CALL PutC
     LD A,':'
     CALL PutC
     LD A,' '
     CALL PutC
+DlHddNext:
     INC C
     DJNZ DlHdd
+    LD A,(Seen)
+    OR A
+    JR Z,DlNoHdd
     LD DE,MHdd
     CALL Print
 DlNoHdd:
     LD A,(IdBuf+7)
     BIT 2,A
     JR Z,DlEnd
+    LD A,'M'-'A'
+    CALL HasDrive
+    JR Z,DlEnd
+    CALL Sep
     LD DE,MMDrv
     CALL Print
     CALL MSize
@@ -847,7 +1018,7 @@ CardNames:
     DB "$","$","$","$"
     DB "X6 NETWORK$"
 ; FeatureNames: capability bits 16-31, bit 16 first (hc2000-3d-engine 16-19
-; and 21-23, hc2000-mouse 20, hc2000-mouse-cursor-driver 24).
+; and 21-23, hc2000-mouse 20, hc2000-mouse-cursor-driver 24, hc2000-game-link 25).
 FeatureNames:
     DB "X2 FRAME-SHOWN$"
     DB "MAIL SEND SET$"
@@ -858,7 +1029,9 @@ FeatureNames:
     DB "STORE GATHER$"
     DB "CYCLE COUNTER$"
     DB "X2 POINTER$"
-    DB "$","$","$","$","$","$","$"
+    DB "GAME LINK$"
+    DB "X2 POLISHED ULA$"
+    DB "$","$","$","$","$"
 
 ; The identity bank's routines (machineid.inc).
     MACHINEID_CODE
@@ -889,8 +1062,10 @@ MCobra80:  DB "53K BIOS, 80 COLUMNS, 80K BOARD, $"
 MFromRom:  DB "FROM THE SYSTEM ROM",CHAR_CR,CHAR_LF,'$'
 MFromDisk: DB "FROM DISK",CHAR_CR,CHAR_LF,'$'
 MCobra40:  DB "40/64 COLUMNS (SYSGEN OR CHRIS)",CHAR_CR,CHAR_LF,'$'
+MCpm29:    DB "2.9, COMPATIBLE WITH 2.2$"
 MMpm:      DB ", MP/M$"
 MCpNet:    DB ", CP/NET LOADED$"
+MBanked:   DB ", BANKED$"
 M64K:      DB "64K$"
 MVideo:    DB " + 16K VIDEO$"
 MPlus:     DB " + $"
@@ -904,7 +1079,7 @@ MBios:     DB ", BIOS $"
 MCobraDrv: DB "A: B: C: D: FLOPPY$"
 MFloppyAB: DB "A: B: FLOPPY$"
 MHdd:      DB "HDD$"
-MMDrv:     DB ", M: RAM $"
+MMDrv:     DB "M: RAM $"
 MKDir:     DB "K, $"
 MDirEnt:   DB " DIRECTORY ENTRIES",CHAR_CR,CHAR_LF,'$'
 MComma:    DB ", $"
@@ -927,6 +1102,12 @@ Dig:      DB 0
 Num:      DS 4
 Tmp:      DS 4
 IdBuf:    DS 16
+Seen:     DB 0
+CommonBase: DW 0
+DrvMask:  DW 0xFFFF
+; BDOS 49's parameter block: get the common base.
+ScbPb:    DB ScbCommon,0
+          DW 0
 ; The stack: 64 bytes below Stack.
     DS 64
 Stack:

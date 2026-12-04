@@ -3,7 +3,9 @@ using Hc2000.Z80.Frontier;
 
 namespace Hc2000.Machine.Expansion;
 
-public enum ExpansionLifecycle : byte { ResetStopped, Running, Paused, Halted, Faulted, ServiceIdle, WaitingMailbox }
+public enum ExpansionLifecycle : byte { ResetStopped, Running, Paused, Halted, Faulted, ServiceIdle, WaitingMailbox,
+    /// <summary>A side process's unit whose output waits for room in its page (hc2000-side-processes).</summary>
+    WaitingOutput }
 
 /// <summary>A compute owns only its CPU, checked memory lease, value clocks and local mailbox.
 /// In particular it has no owner/controller/scheduler, peer, card or Machine reference.</summary>
@@ -48,8 +50,9 @@ public sealed partial class ExpansionComputeUnit
         }
     }
     internal bool Retired => core.AtInstructionBoundary;
+    internal bool AtBoundary => core.AtInstructionBoundary || core.FrontierUnstarted;
     internal bool Stable => Lifecycle is ExpansionLifecycle.ResetStopped or ExpansionLifecycle.Paused or
-        ExpansionLifecycle.ServiceIdle or ExpansionLifecycle.WaitingMailbox;
+        ExpansionLifecycle.ServiceIdle or ExpansionLifecycle.WaitingMailbox or ExpansionLifecycle.WaitingOutput;
     internal bool MutableImage => Retired && Lifecycle is ExpansionLifecycle.ResetStopped or ExpansionLifecycle.ServiceIdle;
 
     internal ExpansionComputeUnit(ushort id, ExpansionMemoryLease memory, string kind = "compute")
@@ -61,7 +64,11 @@ public sealed partial class ExpansionComputeUnit
         return core.PeekNextFrontier();
     }
     public byte ReadMemory(ushort address) => memory.Read(address);
-    public void WriteMemory(ushort address, byte value) => memory.Write(address, value);
+    public void WriteMemory(ushort address, byte value)
+    {
+        memory.Write(address, value);
+        core.InvalidateTurboPage(address);
+    }
     public FrontierCommit CommitFrontier(byte value, long masterTick)
     {
         if (masterTick != NextMasterTick) throw new InvalidOperationException("Compute clock/frontier mismatch.");
@@ -76,6 +83,8 @@ public sealed partial class ExpansionComputeUnit
             if (requestedMailboxEffect == ExpansionMailboxEffect.Idle) Lifecycle = ExpansionLifecycle.ServiceIdle;
             else if (requestedMailboxEffect == ExpansionMailboxEffect.Wait && !Mailbox.HasInbox)
                 Lifecycle = ExpansionLifecycle.WaitingMailbox;
+            // OUTPUT: parked until the controller delivers the span (at once when its page has room).
+            else if (requestedMailboxEffect == ExpansionMailboxEffect.Output) Lifecycle = ExpansionLifecycle.WaitingOutput;
             requestedMailboxEffect = ExpansionMailboxEffect.None;
         }
         return result;
@@ -113,6 +122,12 @@ public sealed partial class ExpansionComputeUnit
         Rebase(tick);
         Lifecycle = Lifecycle == ExpansionLifecycle.ServiceIdle ? ExpansionLifecycle.Running : savedLifecycle;
         if (Lifecycle == ExpansionLifecycle.WaitingMailbox && Mailbox.HasInbox) Lifecycle = ExpansionLifecycle.Running;
+    }
+    /// <summary>The controller delivered a waiting unit's output: it runs on from <paramref name="tick"/>.</summary>
+    internal void OutputDelivered(long tick)
+    {
+        if (Lifecycle != ExpansionLifecycle.WaitingOutput) return;
+        Rebase(tick); Lifecycle = ExpansionLifecycle.Running;
     }
     internal void Wake(long tick)
     {
@@ -177,8 +192,12 @@ public sealed partial class ExpansionComputeUnit
     internal byte[] Copy(ushort offset, int count)
     {
         var copy = new byte[count];
-        for (var i = 0; i < count; i++) copy[i] = memory.Read(checked((ushort)(offset + i)));
+        CopyInto(offset, copy);
         return copy;
+    }
+    internal void CopyInto(ushort offset, Span<byte> destination)
+    {
+        for (var i = 0; i < destination.Length; i++) destination[i] = memory.Read(checked((ushort)(offset + i)));
     }
     internal bool HasWork => Mailbox.HasWork || requestedMailboxEffect != ExpansionMailboxEffect.None;
 

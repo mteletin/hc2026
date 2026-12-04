@@ -20,6 +20,8 @@ internal sealed class ExpansionX4Engine
     private byte operation, source, destination;
     private byte[] requestBytes = [];
     internal X4EngineState State { get; private set; }
+    /// <summary>The tag of the operation the card holds; 0 when idle.</summary>
+    internal uint Tag => tag;
     internal bool IsQuiescent => State == X4EngineState.Idle;
 
     internal ExpansionX4Engine(DeviceScheduler scheduler, int deviceId)
@@ -42,7 +44,8 @@ internal sealed class ExpansionX4Engine
             return Response(requestOp, requestTag, X4Admission.Invalid);
         if (requestOp == 0)
         {
-            byte[] info = [1, 1, 1, 0, 0x1f, 0, 0, 0, 0xfe, 0, 0, 0, 32, 64, 0, 0];
+            // Bytes 8-11: the operations offered, bit n for operation n (1-12 since hc2000-x4-workstation).
+            byte[] info = [1, 1, 1, 0, 0x1f, 0, 0, 0, 0xfe, 0x1f, 0, 0, 32, 64, 0, 0];
             return Response(requestOp, requestTag, X4Admission.Ok, info);
         }
         if (requestOp == 1) return Start(request, requestTag);
@@ -100,23 +103,26 @@ internal sealed class ExpansionX4Engine
         var requestedSource = data[1];
         var requestedDestination = data[2];
         var options = data[3];
-        if (requestedOperation is < 1 or > 7 || requestedSource is < 1 or > 7 || requestedDestination is < 1 or > 7)
+        if (requestedOperation is < 1 or > 12 || requestedSource is < 1 or > 7 || requestedDestination is < 1 or > 7)
             return X4Admission.Unsupported;
         var integer = requestedSource is 1 or 2;
-        var binaryFloat = requestedSource is 3 or 4;
+        // Every floating format, the binary ones and MBASIC's and Turbo Pascal's own (hc2000-x4-workstation): arithmetic,
+        // the square root and the functions in the program's own number format, one request each.
+        var anyFloat = requestedSource >= 3;
         var supported = requestedOperation switch
         {
-            1 or 2 or 3 => (integer || binaryFloat) && requestedSource == requestedDestination,
-            4 or 6 => binaryFloat && requestedSource == requestedDestination,
+            1 or 2 or 3 => (integer || anyFloat) && requestedSource == requestedDestination,
+            4 or 6 => anyFloat && requestedSource == requestedDestination,
             5 => integer && requestedSource == requestedDestination,
             7 => requestedSource >= 3 && requestedDestination >= 3,
+            >= 8 and <= 12 => anyFloat && requestedSource == requestedDestination,
             _ => false
         };
         if (!supported) return X4Admission.Unsupported;
         var width = requestedSource switch { 1 or 3 or 5 => 4, 2 or 4 or 6 => 8, 7 => 6, _ => 0 };
         if ((requestedOperation == 7 ? (options & ~1) != 0 : options != 0) ||
             data[20..24].IndexOfAnyExcept((byte)0) >= 0 || data.Slice(4 + width, 8 - width).IndexOfAnyExcept((byte)0) >= 0 ||
-            (requestedOperation is 6 or 7 ? data[12..20].IndexOfAnyExcept((byte)0) >= 0 :
+            (requestedOperation is 6 or >= 7 ? data[12..20].IndexOfAnyExcept((byte)0) >= 0 :
                 data.Slice(12 + width, 8 - width).IndexOfAnyExcept((byte)0) >= 0))
             return X4Admission.Invalid;
         return X4Admission.Ok;
@@ -130,6 +136,8 @@ internal sealed class ExpansionX4Engine
         5 => format == 1 ? 512 : 1024,
         6 => format == 3 ? 1024 : 2048,
         7 => 256,
+        // The functions (sine, cosine, arctangent, logarithm, exponent): single-width formats half the double ones.
+        >= 8 and <= 12 => format is 3 or 5 ? 2048 : 4096,
         _ => throw new ArgumentOutOfRangeException(nameof(requestedOperation))
     };
 
@@ -201,7 +209,7 @@ internal sealed class ExpansionX4Engine
         if (result.Bytes.Length != (operation == 5 ? width * 2 : width)) return false;
         if (source <= 2 && result.Flags != X4NumericFlags.None) return false;
         if ((result.Flags & X4NumericFlags.Underflow) != 0 && (result.Flags & X4NumericFlags.Inexact) == 0) return false;
-        if ((result.Flags & X4NumericFlags.NegativeZeroLost) != 0 && (operation != 7 || destination < 5)) return false;
+        if ((result.Flags & X4NumericFlags.NegativeZeroLost) != 0 && destination < 5) return false;
         return true;
     }
 

@@ -34,7 +34,7 @@ TAIL       EQU 0x0080
 STACK      EQU E3D_RAM_END+512
 
 ; --- The match's numbers ---
-NPL        EQU 4              ; players (you and three bots)
+NPL        EQU 8              ; players (you and up to seven bots)
 NPR        EQU 16             ; projectiles in flight
 NEF        EQU 8              ; effects (explosions, sparks)
 NPK        EQU 32             ; pickups
@@ -168,7 +168,8 @@ PIC_VIEW   EQU 47             ; each weapon in view, then firing: 47 + 2 w (+1)
 ; --- The state: the top 4 KB under the engine's RAM (the level's main part
 ; and the bots' graph live where the units' job image was, once e3d_init has
 ; sent it) ---
-STATE      EQU E3D_RAM-0x1000
+STATE      EQU E3D_RAM-0x11D0
+SND_TABLE  EQU E3D_RAM-256    ; 256-byte sound table (above G_END, below E3D_RAM)
 PLAYERS    EQU STATE
 PROJ       EQU PLAYERS+NPL*PL_SIZE
 EFFECTS    EQU PROJ+NPR*PR_SIZE
@@ -220,6 +221,8 @@ G_KNOCK    EQU GV+99          ; s16 its knockback (1/256 units a tick)
 G_WHO      EQU GV+101         ; the player dealing it
 G_LOSN     EQU GV+102         ; u16 a line's samples left
 G_LOSTOT   EQU GV+104         ; u16 its samples in all
+G_MXF      EQU GV+106         ; mouse turn remainder in sixteenths (0..15)
+G_MYF      EQU GV+107         ; mouse look remainder in sixteenths (0..15)
 G_RLO      EQU GV+120         ; a rise's search
 G_RHI      EQU GV+121
 G_HUDY     EQU GV+122         ; HUD scratch
@@ -253,7 +256,7 @@ G_END      EQU NAVQ+2*NAVMAX
     ORG 0x0100
     JP fh_start
 ; Configuration (a test may patch these): the map (0 from the command tail),
-; the bots (0-3), the frag limit, the match's seed, and the ticks each frame
+; the bots (0-7), the frag limit, the match's seed, and the ticks each frame
 ; steps (0 by the X3's clock).
 CFG_MAP:    DB 0
 CFG_BOTS:   DB 3
@@ -262,18 +265,31 @@ CFG_SEED:   DW 0x2961
 CFG_TICKS:  DB 0
 CFG_TIME:   DB 10                 ; the time limit, minutes (0 none)
 CFG_ROTATE: DB 1                  ; 1: the next arena after each match
+CFG_MOUSE:  DB 8                  ; mouse speed: sixteenths of a quarter step a count (1-16; 8 = 2048/turn)
+CFG_DIFF:   DB 1                  ; bot difficulty: 0 EASY, 1 NORMAL, 2 HARD, 3 NIGHTMARE
+CFG_INVERT: DB 0                  ; invert mouse look: 0 normal, 1 inverted
+CFG_VOL:    DB 4                  ; sound volume: 0 off, 1-4 (25%-100%)
+CFG_NET:    DB 0                  ; 0 single player, 1 multiplayer over game link
+CFG_ME:     DB 0                  ; local player slot (0..3; 0 in single player)
+CFG_HUMANS: DB 1                  ; human players in match (1..4; 1 in single player)
+
+GL_CTRL     EQU 0x559D            ; game link control/status port
+GL_DATA     EQU 0x579D            ; game link data port
 
 fh_start:
     LD SP,STACK
     CALL e3d_probe
     JP C,fh_not_here
-    CALL fh_options       ; the command tail's bots, frags, minutes
+    CALL fh_cfg_load      ; load saved choices from FRAGHOLD.CFG if present
+    CALL fh_options       ; command tail overrides saved config
     LD A,(CFG_MAP)
     OR A
     JR NZ,fh_have_map
     LD A,(fh_tail_arena)
     OR A
-    CALL Z,fh_menu        ; no arena named: ask
+    JR NZ,fh_have_map
+    CALL fh_menu          ; no arena named: graphical X2 start menu
+    JP C,0                ; Quit
 fh_have_map:
     LD (fh_map),A
     PUSH AF
@@ -284,9 +300,9 @@ fh_have_map:
     JP C,fh_no_level
     LD DE,FCB
     LD HL,world_area
-    LD BC,E3D_RAM-world_area
+    LD BC,SND_TABLE-world_area
     CALL e3d_level        ; HL = its main part, DE = its length
-    JP C,fh_no_level
+    JP C,fh_failed
     LD B,16
     LD C,5                ; 140 MHz
     XOR A
@@ -300,6 +316,19 @@ fh_have_map:
     LD HL,THINGTAB
     LD (E3D_THINGP),HL
     CALL fh_clock_start
+    ; In multiplayer, enable game-link input-only mode (0x0C, 1) and row interrupt (0x06)
+    LD A,(CFG_NET)
+    OR A
+    JR Z,fh_loop
+    LD BC,GL_CTRL
+    LD A,12               ; CmdMode
+    OUT (C),A
+    LD BC,GL_DATA
+    LD A,1                ; input-only lockstep (each player renders own camera)
+    OUT (C),A
+    LD BC,GL_CTRL
+    LD A,6                ; CmdIntOn
+    OUT (C),A
     ; Each frame: the world as the last tick left it goes to the units; while
     ; they draw it, the keys and the mouse are read and the ticks due run;
     ; then the frame is shown with the HUD over it.
@@ -311,6 +340,9 @@ fh_loop:
     LD A,0
     RLA
     LD (fh_leaving),A     ; EDIT: once this frame is shown
+    LD A,(CFG_NET)
+    OR A
+    JR NZ,fh_net_step
     CALL fh_clock         ; A = the ticks due
     OR A
     JR Z,fh_show
@@ -321,6 +353,9 @@ fh_ticks:
     CALL fh_tick
     POP BC
     DJNZ fh_ticks
+    JR fh_show
+fh_net_step:
+    CALL fh_net_tick
 fh_show:
     CALL e3d_frame_end
     JR C,fh_failed
@@ -337,13 +372,103 @@ fh_show:
     JP fh_loop
 
 fh_quit:
+    CALL fh_net_leave
     CALL e3d_leave
     LD DE,fh_said_bye
-    JR fh_say
+    JP fh_say
 fh_failed:
+    CALL fh_net_leave
     CALL e3d_leave
     LD DE,fh_said_failed
-    JR fh_say
+    JP fh_say
+
+; fh_net_leave: leave the game-link session if CFG_NET is active.
+fh_net_leave:
+    LD A,(CFG_NET)
+    OR A
+    RET Z
+    LD BC,GL_CTRL
+    LD A,7                ; CmdIntOff
+    OUT (C),A
+    LD A,2                ; CmdLeave
+    OUT (C),A
+    RET
+
+; fh_net_tick: exchange one 8-byte lockstep input record over the game link
+; and advance the world by one deterministic tick for all players.
+fh_net_tick:
+    CALL fh_human_input   ; populates PLAYERS[CFG_ME].PL_IN (8 bytes)
+    LD A,(CFG_ME)
+    CALL pl_at            ; IX = local player
+    LD BC,GL_CTRL
+    LD A,4                ; CmdPutInput
+    OUT (C),A
+    LD BC,GL_DATA
+    LD A,8
+    OUT (C),A             ; length = 8 bytes
+    PUSH IX
+    POP HL
+    LD DE,PL_IN
+    ADD HL,DE
+    LD D,8
+fnt_put:
+    LD A,(HL)
+    OUT (C),A
+    INC HL
+    DEC D
+    JR NZ,fnt_put
+fnt_wait:
+    LD BC,GL_CTRL
+    IN A,(C)
+    BIT 0,A               ; FRAME_READY?
+    JR NZ,fnt_ready
+    BIT 1,A               ; still JOINED?
+    JR Z,fnt_disc
+    HALT                  ; sleep until LinkReady (0xE0) or 50 Hz frame
+    JR fnt_wait
+fnt_disc:
+    LD A,1
+    LD (fh_leaving),A
+    RET
+fnt_ready:
+    LD BC,GL_CTRL
+    LD A,5                ; CmdGetFrame (40 bytes)
+    OUT (C),A
+    LD BC,GL_DATA
+    LD D,8
+fnt_hdr:
+    IN A,(C)              ; frame(4), count(1), mask(1), auth(1), 0
+    DEC D
+    JR NZ,fnt_hdr
+    XOR A                 ; slot 0..3
+fnt_slot:
+    PUSH AF
+    LD B,A
+    LD A,(CFG_HUMANS)
+    CP B
+    LD HL,G_T             ; discard buffer for unused slots
+    JR Z,fnt_rd
+    JR C,fnt_rd
+    LD A,B
+    CALL pl_at            ; IX = PLAYERS[B]
+    PUSH IX
+    POP HL
+    LD DE,PL_IN
+    ADD HL,DE
+fnt_rd:
+    LD BC,GL_DATA
+    LD D,8
+fnt_copy:
+    IN A,(C)
+    LD (HL),A
+    INC HL
+    DEC D
+    JR NZ,fnt_copy
+    POP AF
+    INC A
+    CP 4
+    JR C,fnt_slot
+    JP fh_tick
 fh_no_level:
     LD DE,fh_said_nolevel
     JR fh_say
@@ -354,116 +479,6 @@ fh_say:
     CALL 5
     JP 0
 
-; fh_options: the command tail: a digit 1-5 the arena (fh_tail_arena), Bn
-; the bots (0-3), Fnn the frag limit, Tnn the minutes (0 no time limit).
-; FRAGHOLD 3 B2 F20 T5: the gorge, two bots, 20 frags, 5 minutes.
-fh_options:
-    XOR A
-    LD (fh_tail_arena),A
-    LD HL,TAIL
-    LD B,(HL)
-    INC HL
-fo_next:
-    LD A,B
-    OR A
-    RET Z
-    LD A,(HL)
-    INC HL
-    DEC B
-    CP 'B'
-    JR Z,fo_bots
-    CP 'F'
-    JR Z,fo_frags
-    CP 'T'
-    JR Z,fo_time
-    SUB '1'
-    CP 5
-    JR NC,fo_next
-    INC A
-    LD (fh_tail_arena),A
-    JR fo_next
-fo_bots:
-    CALL fo_number
-    CP NPL
-    JR NC,fo_next
-    LD (CFG_BOTS),A
-    JR fo_next
-fo_frags:
-    CALL fo_number
-    OR A
-    JR Z,fo_next
-    LD (CFG_FRAGS),A
-    JR fo_next
-fo_time:
-    CALL fo_number
-    LD (CFG_TIME),A
-    JR fo_next
-; fo_number: A = the digits at HL (B left), up to 255.
-fo_number:
-    LD C,0
-fon_digit:
-    LD A,B
-    OR A
-    JR Z,fon_done
-    LD A,(HL)
-    SUB '0'
-    CP 10
-    JR NC,fon_done
-    LD D,A
-    LD A,C
-    ADD A,A
-    ADD A,A
-    ADD A,C
-    ADD A,A               ; x 10
-    ADD A,D
-    LD C,A
-    INC HL
-    DEC B
-    JR fon_digit
-fon_done:
-    LD A,C
-    RET
-
-; fh_menu: A = the arena the player picks at the console (1-5; Enter: 1;
-; EDIT or ESC: back to CP/M).
-fh_menu:
-    LD DE,fh_menu_text
-    LD C,9
-    CALL 5
-fm_key:
-    LD C,6                ; direct console input
-    LD E,0xFF
-    CALL 5
-    OR A
-    JR Z,fm_key
-    CP 13
-    LD B,1
-    JR Z,fm_got
-    CP 27
-    JP Z,0
-    SUB '1'
-    CP 5
-    JR NC,fm_key
-    INC A
-    LD B,A
-fm_got:
-    PUSH BC
-    LD DE,fh_menu_go
-    LD C,9
-    CALL 5
-    POP BC
-    LD A,B
-    RET
-fh_menu_text:
-    DB 13,10,"FRAGHOLD: an arena deathmatch against bots.",13,10
-    DB "  1 Greywatch Keep   2 Dockside Store   3 The Gorge",13,10
-    DB "  4 Four Towers      5 Crossways",13,10
-    DB "WASD move, the mouse looks, Space jumps, C crouches, the left",13,10
-    DB "button fires, the right button or 1-6 changes weapon, EDIT leaves.",13,10
-    DB "(FRAGHOLD 3 B2 F20 T5: the Gorge, 2 bots, 20 frags, 5 minutes.)",13,10
-    DB "Arena (1-5, Enter 1)? $"
-fh_menu_go:
-    DB 13,10,"Loading...",13,10,'$'
 fh_tail_arena: DB 0
 
 fh_map:     DB 1
@@ -560,7 +575,7 @@ fna_map:
     CALL fh_back_job
     LD DE,FCB
     LD HL,world_area
-    LD BC,E3D_RAM-world_area
+    LD BC,SND_TABLE-world_area
     CALL e3d_level
     RET C
     CALL e3d_world
@@ -759,8 +774,6 @@ fh_names:   DB "GREYKEEPDOCKSIDEGORGE   TOWERS  CROSSWAY"
 fh_w3d:     DB "W3D"
 fh_said_bye:     DB "FRAGHOLD: thanks for playing.",13,10,'$'
 fh_said_failed:  DB "FRAGHOLD: the 3D engine stopped.",13,10,'$'
-fh_said_nolevel: DB "FRAGHOLD: no arena here (GREYKEEP.W3D ... CROSSWAY.W3D).",13,10,'$'
-fh_said_machine: DB "FRAGHOLD needs the full workstation.",13,10,'$'
 
 ; --- The match ---
 
@@ -846,9 +859,15 @@ fh_su_vols:
     OR L
     CALL NZ,nav_setup
 fh_su_players:
-    ; you (red), then the bots: blue, green, yellow
+    ; humans (0..CFG_HUMANS-1), then bots (CFG_HUMANS..CFG_HUMANS+CFG_BOTS-1), up to NPL
+    LD A,(CFG_HUMANS)
+    OR A
+    JR NZ,fh_su_h1
+    LD A,1
+fh_su_h1:
+    LD D,A
     LD A,(CFG_BOTS)
-    INC A
+    ADD A,D
     CP NPL+1
     JR C,fh_su_n
     LD A,NPL
@@ -858,13 +877,18 @@ fh_su_n:
     LD IY,PLAYERS
 fh_su_pl:
     PUSH BC
+    PUSH DE
     LD (IY+PL_NUM),C
     LD A,C
-    OR A
-    JR Z,fh_su_you
+    CP D
+    JR C,fh_su_hum
     LD (IY+PL_BOT),1
-    INC A                 ; ramps 2, 3, 4
-fh_su_you:
+fh_su_hum:
+    LD A,C
+    OR A
+    JR Z,fh_su_col
+    INC A                 ; ramps 2..8
+fh_su_col:
     LD (IY+PL_COLOUR),A
     LD (IY+PL_LAST),0xFF
     LD (IY+PL_BTGT),0xFF
@@ -872,6 +896,7 @@ fh_su_you:
     CALL pl_spawn
     LD DE,PL_SIZE
     ADD IY,DE
+    POP DE
     POP BC
     INC C
     DJNZ fh_su_pl
@@ -966,7 +991,11 @@ fh_tk_min:
     JR Z,fh_tk_won
     JR C,fh_tk_won
 fh_tk_frags:
-    ; the frag limit: the match is over
+    ; the frag limit: the match is over (0: no limit)
+    LD A,(CFG_FRAGS)
+    OR A
+    RET Z
+    LD C,A
     LD IY,PLAYERS
     LD B,NPL
 fh_tk_lim:
@@ -976,8 +1005,6 @@ fh_tk_lim:
     LD A,(IY+PL_FRAG+1)
     OR A
     JR NZ,fh_tk_ln        ; below zero (or past 255)
-    LD A,(CFG_FRAGS)
-    LD C,A
     LD A,(IY+PL_FRAG)
     CP C
     JR NC,fh_tk_won
@@ -1029,6 +1056,8 @@ fh_tk_same:
 
     E3D_CODE
 world_area:
-    ASSERT G_END <= E3D_RAM
-    ASSERT world_area+0x3B00 <= E3D_RAM   ; the largest arena's main part and 256 bytes
-    ASSERT e3d_job2_image+0x3A00+0x1A00 <= STATE   ; moved down, with the largest bots' graph after it
+    INCLUDE "FHMENU.ASM"
+    ASSERT G_END <= SND_TABLE
+    ASSERT world_area+0x3B00 <= SND_TABLE  ; the largest arena's main part and 256 bytes
+    ASSERT e3d_job2_image+0x3A00+0x1600 <= STATE   ; moved down, with the largest bots' graph (5.3 KB) after it
+    ASSERT fh_menu_end <= STATE           ; startup menu overlay fits below STATE

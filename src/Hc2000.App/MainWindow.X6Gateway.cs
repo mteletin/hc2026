@@ -144,6 +144,10 @@ public partial class MainWindow
 
     private void WireX6Gateway()
     {
+        // hc2000-machine-agent: the model the machine agent uses, from these settings when they name one.
+        var agentStore = new AgentSettingsStore(configurationStore);
+        Network.Agent.AgentModels.Configured = agentStore.Choice;
+        X6GatewayPanel.AttachAgent(agentStore);
         X6GatewayPanel.Switched += (_, on) => X6GatewaySwitched(on);
         X6GatewayStatusButton.IsCheckedChanged += (_, _) =>
         {
@@ -196,6 +200,7 @@ public partial class MainWindow
     /// App was started with --start (it has no tab; its switch is not saved, like its other settings).</summary>
     private void BindX6Gateway(MachineSession? session, MachineTabContext? tab)
     {
+        SyncGameLinkPanel(session);
         var panel = X6GatewayPanel;
         x6GatewayTab = tab;
         var machineId = tab?.Configuration.Id ?? session?.StartingConfiguration?.Id;
@@ -208,6 +213,7 @@ public partial class MainWindow
             if (session is not null) session.DriveShareChanged += OnDriveShareChanged;
         }
         panel.ShowShare(session?.DriveShare);
+        panel.BindToolMedia(session?.MediaBridge);
         var gateway = session?.OutboundGateway;
         if (!ReferenceEquals(x6StatusGateway, gateway))
         {
@@ -245,5 +251,56 @@ public partial class MainWindow
         {
             this.FindControl<TextBlock>("StatusLine")!.Text = "Network gateway switched, not saved: " + ex.Message;
         }
+    }
+}
+
+/// <summary>The machine agent's model in the App's settings (hc2000-machine-agent): the endpoint and the model's name in
+/// settings.json, the key beside it in agent/key, readable by the user alone, written whole.</summary>
+internal sealed class AgentSettingsStore(Hc2000.App.Settings.SettingsStore store) : Network.OutboundGatewayPanel.IAgentStore
+{
+    private string KeyPath => Path.Combine(Path.GetDirectoryName(store.FilePath)!, "agent", "key");
+
+    public (string? Endpoint, string? Model, bool HasKey) Read()
+    {
+        var loaded = store.Load();
+        if (loaded.Warning is not null) return (null, null, false);
+        return (loaded.Settings.AgentEndpoint, loaded.Settings.AgentModel, File.Exists(KeyPath));
+    }
+
+    public Network.Agent.AgentModels.AgentChoice? Choice()
+    {
+        var (endpoint, model, hasKey) = Read();
+        if (endpoint is null || model is null) return null;
+        string? key = null;
+        try { if (hasKey) key = File.ReadAllText(KeyPath).Trim(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        return new(endpoint, model, string.IsNullOrEmpty(key) ? null : key);
+    }
+
+    public string? Save(string? endpoint, string? model, string? key)
+    {
+        endpoint = string.IsNullOrWhiteSpace(endpoint) ? null : endpoint;
+        model = string.IsNullOrWhiteSpace(model) ? null : model;
+        if ((endpoint is null) != (model is null)) return "give both the endpoint and the model, or neither.";
+        try
+        {
+            var loaded = store.Load();
+            if (loaded.Warning is not null) return loaded.Warning;
+            store.Save(loaded.Settings with { AgentEndpoint = endpoint, AgentModel = model });
+            if (endpoint is null) { if (File.Exists(KeyPath)) File.Delete(KeyPath); }
+            else if (!string.IsNullOrEmpty(key))
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(KeyPath)!);
+                var temporary = KeyPath + ".new";
+                var options = new FileStreamOptions { Mode = FileMode.Create, Access = FileAccess.Write };
+                if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+                using (var file = new FileStream(temporary, options))
+                using (var writer = new StreamWriter(file)) writer.Write(key.Trim());
+                File.Move(temporary, KeyPath, overwrite: true);
+            }
+            return null;
+        }
+        catch (ArgumentException ex) { return ex.Message; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return "could not save: " + ex.Message; }
     }
 }

@@ -74,6 +74,12 @@ internal sealed class ExpansionX4Port : IOriginPortDevice
                     overflow = false;
                     break;
                 }
+                // A START after this Z80's own operation has finished frees it first, as an ACK would
+                // (hc2000-x4-workstation): one request less for a program that does one operation after another.
+                if (frame[1] == 1 && Finished && OwnedBy(origin) &&
+                    services.Submit(cardId, CommandService, Frame(4, engine.Tag), masterTick) is { State: X0ServiceState.Done } freed &&
+                    freed.Result is { Length: >= 8 } ack && ack[2] == (byte)X4Admission.Ok)
+                    engineOwner = null;
                 var receipt = services.Submit(cardId, CommandService, frame, masterTick);
                 sharedReceipt = receipt.State == X0ServiceState.Done && receipt.Result is { Length: >= 8 and <= 64 };
                 Latch(sharedReceipt
@@ -91,10 +97,36 @@ internal sealed class ExpansionX4Port : IOriginPortDevice
             case 4:
                 if (reply is not null) cursor = 0;
                 break;
+            // 5: the reply's cursor to the result (its byte 48: the header, then the view's 40 bytes before the result).
+            case 5:
+                if (reply is { Length: 64 }) cursor = 48;
+                else error = true;
+                break;
+            // 6: how this Z80's operation stands: the reply becomes the QUERY's, with no request written.
+            case 6:
+                if (collecting || engine.State == X4EngineState.Idle || !OwnedBy(origin)) { error = true; break; }
+                principal = origin; cursor = 0; error = sharedReceipt = false;
+                var query = services.Submit(cardId, CommandService, Frame(2, engine.Tag), masterTick);
+                sharedReceipt = query.State == X0ServiceState.Done && query.Result is { Length: >= 8 and <= 64 };
+                Latch(sharedReceipt ? query.Result! : Refusal(Frame(2, engine.Tag), X4Admission.ResourceLimit));
+                break;
             default:
                 error = true;
                 break;
         }
+    }
+
+    private bool Finished => engine.State is X4EngineState.Done or X4EngineState.NumericalError or X4EngineState.Cancelled;
+
+    private bool OwnedBy(in CpuPortOrigin origin) => engineOwner is { } owner &&
+        owner.UnitId == origin.UnitId && owner.Epoch == origin.Epoch && owner.Role == origin.Role;
+
+    private static byte[] Frame(byte operation, uint tag)
+    {
+        var frame = new byte[8];
+        frame[0] = 1; frame[1] = operation;
+        BinaryPrimitives.WriteUInt32LittleEndian(frame.AsSpan(4), tag);
+        return frame;
     }
 
     private bool Allowed(in CpuPortOrigin origin, ushort port, PortAccess access, long tick) =>
@@ -151,7 +183,7 @@ internal sealed class ExpansionX4Port : IOriginPortDevice
             response[3] != response.Length - 8) return false;
         if (response[2] != (byte)X4Admission.Ok) return response.Length == 8;
         if (response[1] == 0) return response.Length == 24 && response.AsSpan(8).SequenceEqual(
-            new byte[] { 1, 1, 1, 0, 0x1f, 0, 0, 0, 0xfe, 0, 0, 0, 32, 64, 0, 0 });
+            new byte[] { 1, 1, 1, 0, 0x1f, 0, 0, 0, 0xfe, 0x1f, 0, 0, 32, 64, 0, 0 });
         if (response[1] is < 1 or > 4 || response.Length != 64) return false;
         var view = response.AsSpan(8);
         return view[0] <= (byte)X4EngineState.Cancelled && view[4] <= (byte)X4NumericStatus.InvalidNumericEncoding &&

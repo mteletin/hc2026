@@ -13,7 +13,7 @@ internal static class PublicGuestPayload
         using var manifest = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(root, "manifest.json")));
         if (manifest.RootElement.GetProperty("schema").GetInt32() != 1)
             throw new InvalidDataException("Unsupported compiled guest payload schema.");
-        if (group is not ("utilities" or "cpnet" or "workstation"))
+        if (group is not ("utilities" or "cpnet" or "workstation" or "cpm3"))
             throw new InvalidDataException("Unknown compiled guest payload group.");
         var repository = Path.GetFullPath(Path.Combine(root, "../.."));
         // The house tree, which holds the third parties' sources too (src-library/system); a public tree carries only the

@@ -20,12 +20,15 @@ internal readonly record struct X2Command(X2CommandKind Kind, int X = 0, int Y =
 // ModeBack and ModeFront (the metadata, hc2000-x2-snapshot-modes): MODE 1 and 2's back and front planes, which are not in
 // the arena (only MODE 0's are, in the RAM asset); null in MODE 0.
 // Cursor (hc2000-mouse-cursor-driver): the pointer, written only when not at power-on.
+// PolishedUla / PolishSettings (hc2000-display-polish): X2 Mode 5 polished ULA state, written only when set / non-default.
 internal sealed record X2EngineState(int Version, X2CommandState State, X2Command Active, uint Tag,
     long DueTick, long Token, bool PresentPending, ExpansionX2SurfaceState Back, byte[] Front, ExpansionX2SurfaceState Display,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool ShowsUla = false,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int ConsoleFont = 0,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] X2ConsoleState? Console = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] X2CursorState? Cursor = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] X2CursorState? Cursor = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool PolishedUla = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] X2PolishSettings? PolishSettings = null);
 internal sealed record X2EngineMetadata(int Version, X2CommandState State, X2Command Active, uint Tag,
     long DueTick, long Token, bool PresentPending, uint[] BackPalette, ExpansionX2SurfaceState Display,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool ShowsUla = false,
@@ -33,7 +36,9 @@ internal sealed record X2EngineMetadata(int Version, X2CommandState State, X2Com
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] X2ConsoleState? Console = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] byte[]? ModeBack = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] byte[]? ModeFront = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] X2CursorState? Cursor = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] X2CursorState? Cursor = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool PolishedUla = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] X2PolishSettings? PolishSettings = null);
 
 /// <summary>
 /// Internal bounded X2 command engine. V1 timing is a deterministic software policy, not a
@@ -55,12 +60,16 @@ internal sealed class ExpansionX2Engine
     private X2Command active;
     private long token;
     private bool presentPending;
-    // The ULA mode (hc2000-x2-ula-mode, the owner 2026-11-28: "direct ULA through X2 (full legacy mode, main Z80 can
-    // draw in the framebuffer always)"): the card's output is the ULA's own picture, the main RAM screen as the ULA reads
-    // it, so there is one screen. The card powers on in it; MODE 0-2 leave it, and so does anything a program sends the
-    // card to draw (a command, an upload, console text), so a program written before the mode existed sees the card it
-    // knew. The surface and the console keep their state underneath.
+    private ExpansionX2Presenter? presenter;
+    internal bool OffloadPresentation { get; set; } = true;
+    // The ULA modes (hc2000-x2-ula-mode mode 4 direct; hc2000-display-polish mode 5 polished ULA):
+    // The card powers on in Mode 4, the direct scanline-exact ULA picture: the HC screen itself, which the App shows
+    // with the person's own display polish and zoom (the owner, 2026-12-03: "the boot screen needs to be... ULA ?! how
+    // come it's 1280x960 ?!"). MODE 5 (MODE POLISH, BDOS 115 E=5) gives the polished ULA (once-per-frame ULA DMA copy
+    // drawn polished at 1280x960); MODE 0-2 or any card drawing leaves ULA mode back to the card's own VGA surface.
+    // The surface and console keep their state underneath.
     private bool showsUla = true;
+    private bool polishedUla;
 
     public ExpansionX2Engine(DeviceScheduler scheduler, int deviceId, Memory<byte> back, Memory<byte> front,
         Func<X2CommandKind, bool>? canSubmit = null, Action<X2CommandKind>? onCommandCompleted = null)
@@ -86,20 +95,32 @@ internal sealed class ExpansionX2Engine
 
     /// <summary>The pointer the card lays over its output (hc2000-mouse-cursor-driver).</summary>
     public ExpansionX2Cursor Cursor { get; }
+
+    /// <summary>Card-side polished ULA pipeline (Mode 5, hc2000-display-polish).</summary>
+    internal ExpansionX2Polish Polish { get; } = new();
     public int Mode => surface.Mode;
 
-    /// <summary>The mode number of the ULA picture (BDOS 115 and the 0xB2 receipt): 4, so 3 stays the invalid value programs
+    /// <summary>The mode number of the direct ULA picture (BDOS 115 and the 0xB2 receipt): 4, so 3 stays the invalid value programs
     /// probe call 115 with.</summary>
     public const int UlaMode = 4;
 
-    /// <summary>The card's output is the ULA's picture, not its surface.</summary>
+    /// <summary>The mode number of the polished ULA picture (BDOS 115 and the 0xB2 receipt): 5.</summary>
+    public const int PolishedUlaMode = 5;
+
+    /// <summary>The card's output is the ULA's picture (either Mode 4 direct or Mode 5 polished), not its VGA surface.</summary>
     public bool ShowsUla => showsUla;
 
-    /// <summary>The mode a program reads: <see cref="UlaMode"/> while the card shows the ULA, else the surface's.</summary>
-    public int ReportedMode => showsUla ? UlaMode : Mode;
+    /// <summary>The card's output is the direct scanline-exact ULA frame (Mode 4).</summary>
+    public bool ShowsDirectUla => showsUla && !polishedUla;
+
+    /// <summary>The card's output is the polished ULA frame rendered at 1280x960 (Mode 5).</summary>
+    public bool ShowsPolishedUla => showsUla && polishedUla;
+
+    /// <summary>The mode a program reads: <see cref="PolishedUlaMode"/> in Mode 5, <see cref="UlaMode"/> in Mode 4, else the surface's.</summary>
+    public int ReportedMode => showsUla ? (polishedUla ? PolishedUlaMode : UlaMode) : Mode;
 
     /// <summary>A program drew on the card (a command, an upload, console text): its surface is the output again.</summary>
-    internal void ShowSurface() => showsUla = false;
+    internal void ShowSurface() { showsUla = false; polishedUla = false; }
     public int Width => surface.ActiveWidth;
     public int Height => surface.ActiveHeight;
     public int Bpp => surface.Bpp;
@@ -115,11 +136,20 @@ internal sealed class ExpansionX2Engine
         if (mode == UlaMode)
         {
             showsUla = true;
+            polishedUla = false;
+            return true;
+        }
+        if (mode == PolishedUlaMode)
+        {
+            showsUla = true;
+            polishedUla = true;
+            Polish.ResetHistory();
             return true;
         }
         if (mode is < 0 or > 2) return false;
         if (!surface.SetMode(mode)) return false;
         showsUla = false;
+        polishedUla = false;
         if (mode == 0)
         {
             activeFront = front;
@@ -155,6 +185,7 @@ internal sealed class ExpansionX2Engine
         token = scheduled;
         State = X2CommandState.Pending;
         showsUla = false;
+        polishedUla = false;
         return X2CommandResult.Accepted;
     }
 
@@ -183,17 +214,34 @@ internal sealed class ExpansionX2Engine
     /// frame-shown source; hc2000-3d-engine, doc spec-hardware).</summary>
     internal Action? FrameShown { get; set; }
 
+    /// <summary>Called when the card's busy state ends and it can take the next command: after any non-Present
+    /// command completes, or after a Present reaches the screen at the video boundary (the row's X2 card-free
+    /// source; hc2000-interrupt-driven-waits).</summary>
+    internal Action? CardFree { get; set; }
+
     public void VideoBoundary()
     {
         if (!presentPending) return;
-        var frame = surface.Capture();
-        frame.Pixels.CopyTo(activeFront.Span);
-        displayed = frame;
+        var src = surface.CurrentPixels.Span;
+        src.CopyTo(activeFront.Span);
+        if (displayed.Mode == surface.Mode && displayed.Pixels.Length == src.Length)
+        {
+            src.CopyTo(displayed.Pixels);
+            surface.CopyPaletteTo(displayed.Palette);
+        }
+        else
+        {
+            displayed = surface.Capture();
+        }
         presentPending = false;
         FrameShown?.Invoke();
+        CardFree?.Invoke();
     }
 
     public ExpansionX2SurfaceState CaptureBack() => surface.Capture();
+    /// <summary>The card's palette as it is now (ARGB), 256 entries; a copy.</summary>
+    internal uint[] CapturePalette() => surface.CapturePalette();
+
     public ExpansionX2SurfaceState CaptureDisplay() => new((byte[])displayed.Pixels.Clone(), (uint[])displayed.Palette.Clone(), Mode);
 
     // A DrawGlyph's scale from its drawn size (0: the plain glyph).
@@ -202,30 +250,48 @@ internal sealed class ExpansionX2Engine
     internal VideoFrame PublishFrame(long masterTick)
     {
         VideoBoundary();
-        var width = Width;
-        var height = Height;
-        var count = checked(width * height);
-        var pixels = Buffers.Rent(count);
-        if (Mode == 2)
-        {
-            var raw = displayed.Pixels;
-            var dest = 0;
-            for (var i = 0; i < raw.Length && dest < count - 1; i++)
-            {
-                byte b = raw[i];
-                pixels[dest++] = displayed.Palette[(b >> 4) & 0x0F];
-                pixels[dest++] = displayed.Palette[b & 0x0F];
-            }
-        }
-        else
-        {
-            var raw = displayed.Pixels;
-            for (var index = 0; index < raw.Length && index < count; index++)
-                pixels[index] = displayed.Palette[raw[index]];
-        }
-        var published = new VideoFrame(masterTick, width, height, pixels);
-        Console.DrawCursorOver(published, masterTick, displayed.Palette);
-        Cursor.DrawOver(published);
+        return PublishFrameCore(masterTick);
+    }
+
+    internal X2PendingFrame SubmitPublishFrame(long masterTick)
+    {
+        VideoBoundary();
+        if (!OffloadPresentation)
+            return X2PendingFrame.Completed(PublishFrameCore(masterTick));
+        var activePresenter = presenter ??= new ExpansionX2Presenter(Buffers);
+        var consoleOverlay = Console.CaptureCursorOverlay(masterTick, displayed.Palette);
+        var pointerOverlay = Cursor.IsShown ? Cursor.CaptureOverlay(0, 0, activePresenter.RentShape()) : default;
+        return activePresenter.Submit(masterTick, Mode, Width, Height, displayed.Pixels, displayed.Palette,
+            consoleOverlay, pointerOverlay);
+    }
+
+    internal void DisposePresenter()
+    {
+        presenter?.Dispose();
+        presenter = null;
+    }
+
+    private VideoFrame PublishFrameCore(long masterTick)
+    {
+        var consoleOverlay = Console.CaptureCursorOverlay(masterTick, displayed.Palette);
+        var pointerOverlay = Cursor.CaptureOverlay(0, 0);
+        return ExpansionX2Presenter.RenderCore(Buffers, masterTick, Mode, Width, Height, displayed.Pixels,
+            displayed.Palette, consoleOverlay, pointerOverlay);
+    }
+
+    /// <summary>Mode 5 (polished ULA): DMAs the ULA's 6,144-byte bitmap + 768 attributes + border from main RAM,
+    /// renders the polished 1280x960 VGA frame and lays the card's pointer over it.</summary>
+    internal VideoFrame PublishPolishedUlaFrame(long masterTick, ReadOnlySpan<byte> ulaRam, byte borderColour, bool flashInverted)
+    {
+        VideoBoundary();
+        Polish.CopyFromUla(ulaRam, borderColour, flashInverted, masterTick);
+        var pixels = Buffers.Rent(ExpansionX2Polish.OutputWidth * ExpansionX2Polish.OutputHeight);
+        Polish.Render(pixels);
+        var published = new VideoFrame(masterTick, ExpansionX2Polish.OutputWidth, ExpansionX2Polish.OutputHeight, pixels);
+        Cursor.DrawOverScaled(published,
+            ExpansionX2Polish.BorderLeft * ExpansionX2Polish.Scale,
+            ExpansionX2Polish.BorderTop * ExpansionX2Polish.Scale,
+            ExpansionX2Polish.Scale);
         return Buffers.Lend(published);
     }
 
@@ -239,6 +305,49 @@ internal sealed class ExpansionX2Engine
     {
         surface.FillRectangle(x, y, width, height, bg);
         FillFront(x, y, width, height, bg);
+    }
+
+    /// <summary>Writes one palette-indexed pixel directly to back and front planes (X2 opcodes 35/36) so inline
+    /// images share the live console surface in Mode 0, 1, and 2 without requiring a full Present.</summary>
+    internal void BlitPixelImmediate(int x, int y, byte colour)
+    {
+        if (x < 0 || y < 0 || x >= Width || y >= Height) return;
+        surface.SetPixel(x, y, colour);
+        var dispPixels = displayed.Pixels;
+        if (Mode == 2)
+        {
+            var idx = y * (Width / 2) + (x >> 1);
+            if (idx < dispPixels.Length)
+            {
+                var val = (byte)(colour & 0x0F);
+                var cur = dispPixels[idx];
+                cur = (x & 1) == 0 ? (byte)((cur & 0x0F) | (val << 4)) : (byte)((cur & 0xF0) | val);
+                activeFront.Span[idx] = cur;
+                dispPixels[idx] = cur;
+            }
+        }
+        else
+        {
+            var idx = y * Width + x;
+            if (idx < dispPixels.Length)
+            {
+                activeFront.Span[idx] = colour;
+                dispPixels[idx] = colour;
+            }
+        }
+    }
+
+    internal void LoadWebPaletteImmediate()
+    {
+        surface.LoadWebPalette();
+        X2WebPalette.Palette256[X2WebPalette.BaseIndex..].CopyTo(displayed.Palette.AsSpan(X2WebPalette.BaseIndex));
+    }
+
+    internal bool SetPaletteImmediate(int index, byte red, byte green, byte blue)
+    {
+        if (!surface.SetPalette(index, red, green, blue)) return false;
+        displayed.Palette[index] = 0xFF000000u | ((uint)red << 16) | ((uint)green << 8) | blue;
+        return true;
     }
 
     internal void ConsoleScrollUp(int col, int row, int widthCols, int heightRows, int fontW, int fontH, byte bg)
@@ -377,14 +486,16 @@ internal sealed class ExpansionX2Engine
     internal FrameBuffers Buffers { get; } = new();
 
     internal X2EngineState CaptureState() => new(1, State, active, Tag, DueTick, token, presentPending,
-        surface.Capture(), activeFront.ToArray(), CaptureDisplay(), showsUla, Console.FontChoice + 1, Console.CaptureState(), Cursor.CaptureState());
+        surface.Capture(), activeFront.ToArray(), CaptureDisplay(), showsUla, Console.FontChoice + 1, Console.CaptureState(), Cursor.CaptureState(),
+        polishedUla, Polish.Settings.IsDefault ? null : Polish.Settings);
 
     // MODE 0's two live planes belong to the RAM asset. Only palette and the detached displayed frame need their own
     // metadata there; restoring these must not create a second authority for RAM bytes. MODE 1 and 2's planes are the
     // card's own memory, not the arena's, so the metadata carries them (hc2000-x2-snapshot-modes).
     internal X2EngineMetadata CaptureMetadata() => new(1, State, active, Tag, DueTick, token, presentPending,
         surface.CapturePalette(), CaptureDisplay(), showsUla, Console.FontChoice + 1, Console.CaptureState(),
-        Mode == 0 ? null : surface.CurrentPixels.ToArray(), Mode == 0 ? null : activeFront.ToArray(), Cursor.CaptureState());
+        Mode == 0 ? null : surface.CurrentPixels.ToArray(), Mode == 0 ? null : activeFront.ToArray(), Cursor.CaptureState(),
+        polishedUla, Polish.Settings.IsDefault ? null : Polish.Settings);
 
     // The full state the metadata stands for: MODE 0's planes from the arena (restored with the RAM), MODE 1 and 2's from
     // the metadata (or blank, for a snapshot that has none). The placeholders are sized by the metadata's mode.
@@ -400,7 +511,8 @@ internal sealed class ExpansionX2Engine
         var back = mode == 0 ? arena ? surface.Mode0Plane.ToArray() : new byte[bytes] : state.ModeBack ?? new byte[bytes];
         var shown = mode == 0 ? arena ? front.ToArray() : new byte[bytes] : state.ModeFront ?? new byte[bytes];
         return new(state.Version, state.State, state.Active, state.Tag, state.DueTick, state.Token, state.PresentPending,
-            new(back, state.BackPalette, mode), shown, state.Display, state.ShowsUla, state.ConsoleFont, state.Console, state.Cursor);
+            new(back, state.BackPalette, mode), shown, state.Display, state.ShowsUla, state.ConsoleFont, state.Console, state.Cursor,
+            state.PolishedUla, state.PolishSettings);
     }
 
     internal void ValidateMetadata(X2EngineMetadata state, long now, IReadOnlyList<DeviceEvent> events) =>
@@ -428,6 +540,8 @@ internal sealed class ExpansionX2Engine
         ArgumentNullException.ThrowIfNull(state);
         ArgumentNullException.ThrowIfNull(events);
         if (state.Version != 1 || now < 0 || !Enum.IsDefined(state.State) || state.ConsoleFont is < 0 or > 3 ||
+            state.PolishedUla && !state.ShowsUla ||
+            state.PolishSettings is not null && !X2PolishSettings.IsValid(state.PolishSettings) ||
             !ExpansionX2Cursor.Valid(state.Cursor) ||
             !ExpansionX2Surface.ValidState(state.Back) || !ExpansionX2Surface.ValidState(state.Display) ||
             state.Back.Mode != state.Display.Mode ||
@@ -487,6 +601,9 @@ internal sealed class ExpansionX2Engine
         token = state.Token;
         presentPending = state.PresentPending;
         showsUla = state.ShowsUla;
+        polishedUla = state.PolishedUla;
+        Polish.Configure(state.PolishSettings ?? X2PolishSettings.Default);
+        Polish.ResetHistory();
         Cursor.AdoptState(state.Cursor);
     }
 
@@ -523,8 +640,9 @@ internal sealed class ExpansionX2Engine
             default: throw new InvalidOperationException("Unexpected X2 command.");
         }
         token = 0;
-        onCommandCompleted?.Invoke(active.Kind);
         State = X2CommandState.Done;
+        onCommandCompleted?.Invoke(active.Kind);
+        if (active.Kind != X2CommandKind.Present) CardFree?.Invoke();
     }
 
     private bool TryWorkUnits(X2Command command, out int work)

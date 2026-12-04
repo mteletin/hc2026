@@ -315,10 +315,32 @@ WsMoveCopy:
     LDIR
     RET
 
-; WsMap: page HL in the window. Each latch is read back (a locked latch or a
-; live side-Z80 exchange ignores the write); carry when refused.
+; WsMap: page HL in the window; carry when refused.
 WsMap:
-    LD BC,0x7EFD
+    CALL WsLatch
+    RET C
+    LD B,0x7C
+    LD A,1
+    OUT (C),A
+    IN A,(C)
+    CP WsGateOpen
+    RET Z
+    SCF
+    RET
+
+; WsLatch: the window closed, then the page latches to HL, the high byte
+; through 0 first. A byte at a time the latches name a page in between, and the
+; machine refuses some pages (the side and driver Z80s' own, a card's); every
+; page 00xxh is M:'s, so the way there and back is always open. Each byte is
+; read back (a locked latch or a live side-Z80 exchange ignores the write);
+; carry when refused.
+WsLatch:
+    LD BC,0x7CFD
+    XOR A
+    OUT (C),A
+    INC B                    ; 7DFD
+    OUT (C),A
+    INC B                    ; 7EFD
     OUT (C),L
     IN A,(C)
     CP L
@@ -328,25 +350,23 @@ WsMap:
     OUT (C),H
     IN A,(C)
     CP H
+    RET Z
     SCF
-    RET NZ
-    LD B,0x7C
-    LD A,1
-    OUT (C),A
-    IN A,(C)
-    CP WsGateOpen
-    SCF
-    RET NZ
-    OR A
     RET
 
 ; WsRun: the paging section. Routine HL runs with interrupts off (the ROM
 ; interrupt handler closes the window), on the switch's own stack, with
 ; WsStatus = 1 until it sets 0; then the window closes, the caller's page
 ; latches and interrupt state come back. A = WsStatus.
+; The caller's interrupt state is IFF2, read by LD A,I. An NMOS Z80 reads it as
+; 0 when an interrupt is taken right after LD A,I; that interrupt has run by
+; the second look, which reads it true, so interrupts left on are not left off.
 WsRun:
     LD (WsRoutine),HL
     LD A,I
+    JP PE,WsRunOn
+    LD A,I
+WsRunOn:
     DI
     LD A,0
     JP PO,WsRunIff
@@ -356,24 +376,16 @@ WsRunIff:
     LD (WsSp),SP
     LD SP,WsStackTop
     LD BC,0x7EFD
-    IN A,(C)
-    LD (WsBank),A
+    IN L,(C)
     LD B,0x7D
-    IN A,(C)
-    LD (WsBank+1),A
+    IN H,(C)
+    LD (WsBank),HL
     LD A,1
     LD (WsStatus),A
     LD HL,(WsRoutine)
     CALL WsJumpHL
-    LD BC,0x7CFD
-    XOR A
-    OUT (C),A
-    LD B,0x7E
-    LD A,(WsBank)
-    OUT (C),A
-    LD B,0x7D
-    LD A,(WsBank+1)
-    OUT (C),A
+    LD HL,(WsBank)
+    CALL WsLatch
     LD SP,(WsSp)
     LD A,(WsIff)
     OR A
@@ -384,11 +396,16 @@ WsRunIff:
 WsJumpHL:
     JP (HL)
 
+; WsConOut stays where the boot hook and the BDOS expect it.
+ASSERT $ <= WsConOutAt
+    DEFS WsConOutAt-$,0
+
 ; WsConOut: CONOUT, C = the character. CON: = UC1: (IOBYTE bits 0-1 = 3,
 ; which the boot hook sets when the X2 VGA answers, ws.vga.inc) is the card's
 ; console: one OUT to its data port (hc2000-v2-system). Every other CON: is
 ; the BIOS's own HC screen. Keeps BC, DE and HL.
 WsConOut:
+ASSERT WsConOut == WsConOutAt
     LD A,(0x0003)
     CPL
     AND 3

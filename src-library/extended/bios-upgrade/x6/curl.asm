@@ -4,6 +4,7 @@
 ORG 0x0100
     INCLUDE "../../../shared/targets/hc2000-v2/targets.inc"
     INCLUDE "../../../shared/machineid/1/machineid.inc"
+    INCLUDE "../../../shared/clock/1/clock.inc"
 
     LD (CurlCcpSp),SP
     LD SP,CurlStack
@@ -125,6 +126,16 @@ CurlBodyLoop:
 CurlBodyEnd:
     OR A
     JP NZ,CurlBodyError
+    LD A,(CurlArgStage)
+    OR A
+    JR Z,CurlFinishBody
+    ; Framed HTTP can end before the socket does. Stage only after clean EOF;
+    ; any byte past the HTTP boundary makes the staged response invalid.
+    CALL CurlNetReadByte
+    JP NC,CurlBodyError
+    OR A
+    JP NZ,CurlBodyError
+CurlFinishBody:
     CALL CurlDiskFinish
     JP NZ,CurlDiskAbortError
     CALL CurlNetClose
@@ -382,7 +393,7 @@ CurlNewline:
     LD DE,CurlCrLf
     JP CurlPrint
 
-CurlUsage: DB "CURL URL [D:NAME.EXT] [/O] [/T]",13,10
+CurlUsage: DB "CURL URL [D:NAME.EXT] [/O] [/T] [/S]",13,10
     DB "CURL /I [D:NAME.EXT] [/O] [/T]",13,10
     DB "STOCK CCP UPPERCASES THE COMMAND TAIL; USE /I FOR MIXED CASE.",13,10,'$'
 CurlPrompt: DB "URL: $"
@@ -422,6 +433,7 @@ CurlInput: DB 127,0
     INCLUDE "curl.redirect.inc"
     INCLUDE "curl.disk.inc"
     MACHINEID_CODE
+    CLOCK_CODE
     INCLUDE "x6.client.inc"
     INCLUDE "x6.start.inc"
     INCLUDE "curl.net.inc"

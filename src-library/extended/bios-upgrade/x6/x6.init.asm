@@ -47,6 +47,7 @@ Cr   EQU 13
 Lf   EQU 10
     INCLUDE "../../../shared/targets/hc2000-v2/targets.inc"
     INCLUDE "../../../shared/machineid/1/machineid.inc"
+    INCLUDE "../../../shared/clock/1/clock.inc"
 
 ; The X6 card's id, the unit the HANDOFF moves it from (the first driver
 ; unit: the root's initial owner table is empty, so any driver unit may give
@@ -469,6 +470,7 @@ CopyPayload: DW 0,0,X6_RDATA_MAX,0
 ; The identity bank's routines (machineid.inc) and the X6 client
 ; (x6.client.inc), which fills its own copy of the record.
     MACHINEID_CODE
+    CLOCK_CODE
     INCLUDE "x6.client.inc"
 
 CcpSp:

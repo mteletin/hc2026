@@ -87,7 +87,7 @@ internal static class ExpansionX5Schema
             ExpansionMailbox.ValidateState(unit.Mailbox);
             if (unit.RequestedMailboxEffect != ExpansionMailboxEffect.None &&
                 (unit.Cpu.Pending is null || unit.Lifecycle is not (ExpansionLifecycle.Running or ExpansionLifecycle.Paused))) throw Invalid();
-            if (unit.Lifecycle is ExpansionLifecycle.ResetStopped or ExpansionLifecycle.WaitingMailbox or ExpansionLifecycle.ServiceIdle && unit.Cpu.Pending is not null) throw Invalid();
+            if (unit.Lifecycle is ExpansionLifecycle.ResetStopped or ExpansionLifecycle.WaitingMailbox or ExpansionLifecycle.ServiceIdle or ExpansionLifecycle.WaitingOutput && unit.Cpu.Pending is not null) throw Invalid();
             if (unit.Lifecycle == ExpansionLifecycle.ResetStopped && (unit.Cpu.TStates != 0 || unit.Cpu.Halted) ||
                 unit.Lifecycle == ExpansionLifecycle.WaitingMailbox && unit.Mailbox.HasInbox ||
                 unit.Lifecycle is ExpansionLifecycle.Running or ExpansionLifecycle.Halted && unit.Cpu.Pending is null) throw Invalid();

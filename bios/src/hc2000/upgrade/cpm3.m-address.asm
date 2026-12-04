@@ -1,6 +1,6 @@
 ; Standalone, unlinked CP/M 3 M: address calculation (lead ruling 653640,
-; doc note-20261117-144142 on hc2000-cpm3-bios). Not a disk driver yet; the
-; boot path must not load it until the 7800-7FFF resident block is placed.
+; doc note-20261117-144142 on hc2000-cpm3-bios). Not a disk driver yet and
+; not linked: the system does not load it (its 7A00 test origin is TPA now).
 ; M: is drive 12, backed by paged-store pages 0..511 (16 KiB each, 8 MiB):
 ; SPT 128 / BSH 6 / BLM 63 / DSM 1023. One 16 KiB track is one page, and
 ; within it the 128-byte sectors fill the 8000-BFFF window in order.

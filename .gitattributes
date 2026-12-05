@@ -21,6 +21,13 @@ disks/host/** -text
 # Compiled guest assets are checksum-pinned, including their receipts.
 build/guest-payload/** -text
 
+# Acquired originals that MANIFEST.sha256 pins by their raw bytes (CRLF as received):
+# byte-exact, never normalized
+bios/disasm/** -text
+docs/original/** -text
+references/** -text
+software/tools/hcromsave/** -text
+
 # DRI CP/M 3 system originals: byte-exact, never normalized
 disks/cpm3/** -text
 *.hlp -text

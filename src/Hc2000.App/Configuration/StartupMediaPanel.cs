@@ -279,14 +279,15 @@ public sealed class StartupMediaPanel : UserControl
         Render();
     }
 
-    // The default disks of each HDD machine: the C:-boot machines their bootable C: alone (CP/M 2.2, and the two
-    // CP/M 3 systems their own prepared C:), the full workstation (hc2000-full-workstation-default) C:-F: of its own
+    // The default disks of each HDD machine: the C:-boot machines their bootable C: alone (CP/M 2.2, and the CP/M 3
+    // tiles their own prepared C:, CP/M 3.9 on the CP/M 3 workstation), the full workstation (hc2000-full-workstation-default) C:-F: of its own
     // container, every other one C:-F: of the factory container.
     private static string? DefaultFor(string? profile) => profile switch
     {
         "hc2000-v2-hdd-cpm3-v1" => HddFactoryImages.Cpm3VolumeName,
         "hc2000-v2-banked-cpm3-v1" => HddFactoryImages.Cpm3BankedVolumeName,
-        "hc2000-v2-cpm3-workstation-v1" => HddFactoryImages.Cpm3VolumeName,
+        "hc2000-v2-cpm3-workstation-v1" => HddFactoryImages.Cpm39VolumeName,
+        "hc2000-v2-cpm3-cpnet-v1" => HddFactoryImages.Cpm3VolumeName,
         "hc2000-v2-hdd-cboot-v1" => HddFactoryImages.CBootVolumeName,
         "hc2000-v2-full-workstation-v1" => HddFactoryImages.WorkstationContainerName,
         _ => HddFactoryImages.ContainerName
@@ -296,7 +297,8 @@ public sealed class StartupMediaPanel : UserControl
     {
         bool MayUseSlot(string slot) => !clearedHddSlots.Contains(slot) && (previouslyOccupied?.ContainsKey(slot) ?? true);
         var name = DefaultFor(profile);
-        if (name is HddFactoryImages.CBootVolumeName or HddFactoryImages.Cpm3VolumeName or HddFactoryImages.Cpm3BankedVolumeName)
+        if (name is HddFactoryImages.CBootVolumeName or HddFactoryImages.Cpm3VolumeName or HddFactoryImages.Cpm3BankedVolumeName
+            or HddFactoryImages.Cpm39VolumeName)
             ApplyCBootDefault(name, MayUseSlot("C"));
         else if (name is not null) ApplyContainerDefaults(name, MayUseSlot);
     }

@@ -39,7 +39,7 @@ CpNetSearchFirstDispatch:
     PUSH BC
     PUSH DE
     PUSH IY
-    CALL 0xBD06
+    CALL SniosBase+0x06
 ; Resolve the FCB drive byte (0 = default) against the requester's current
 ; drive, as for the file functions.
     LD DE,(CpNetFileFcb)
@@ -133,7 +133,7 @@ CpNetSearchExchange:
     LD IY,CpNetSearchReplyDesc
     CALL CpNetApplySearchReply
     CP 0xFF
-    JP Z,0xBD0F
+    JP Z,SniosBase+0x0F
     OR A
     JR NZ,CpNetSearchExtended
 ; A match keeps the remote search active (state 1); no match ends it.

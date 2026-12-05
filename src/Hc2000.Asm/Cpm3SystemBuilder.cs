@@ -34,14 +34,18 @@ public static class Cpm3SystemBuilder
     public const int ColdBase = 0x7800;
     public const int ColdEnd = 0x8000;
 
-    public static byte[] Build(string repositoryRoot, ReadOnlySpan<byte> bdos3Spr)
+    public static byte[] Build(string repositoryRoot, ReadOnlySpan<byte> bdos3Spr) =>
+        Build(repositoryRoot, bdos3Spr, Cpm3Layout.Cpm31);
+
+    /// <summary>The system image in <paramref name="layout"/>: the same sources, assembled with the layout's define, the
+    /// BDOS at its load base, and the system block below it.</summary>
+    public static byte[] Build(string repositoryRoot, ReadOnlySpan<byte> bdos3Spr, Cpm3Layout layout)
     {
         var upgrade = Path.Combine(repositoryRoot, "bios", "src", "hc2000", "upgrade");
-        var target = LibraryTargets.Find("cpm3")!;
         AssemblyResult Assemble(string name)
         {
             var path = Path.Combine(upgrade, name);
-            var result = Assembler.Assemble(path, LibraryTargets.Options(path, target));
+            var result = Assembler.Assemble(path, layout.Options(path));
             if (!result.Success)
                 throw new FormatException($"{name}: {string.Join("; ", result.Diagnostics)}");
             return result;
@@ -59,7 +63,7 @@ public static class Cpm3SystemBuilder
         var marks = names.Select(name => Symbol(bios, "ScbWord_" + name) - Cpm3SystemImage.BiosBase + 2).ToArray();
 
         byte[] image;
-        try { image = Cpm3SystemImage.Link(bdos3Spr, biosBytes, marks); }
+        try { image = Cpm3SystemImage.Link(bdos3Spr, biosBytes, marks, layout); }
         catch (ArgumentException ex) { throw new FormatException($"CP/M 3 link: {ex.Message}", ex); }
 
         var resident = Assemble("cpm3.boot.asm");
@@ -69,34 +73,86 @@ public static class Cpm3SystemBuilder
         if (mark < 0 || mark > residentBytes.Length - 3 ||
             !residentBytes.Slice(mark, 3).SequenceEqual(new byte[] { 0x2a, 0x62, 0xfe }))
             throw new FormatException("The named resident @MXTPA operand must be LD HL,(FE62h).");
-        residentBytes[mark + 1] = unchecked((byte)ScbMxtpa);
-        residentBytes[mark + 2] = (byte)(ScbMxtpa >> 8);
+        residentBytes[mark + 1] = unchecked((byte)layout.ScbMxtpa);
+        residentBytes[mark + 2] = (byte)(layout.ScbMxtpa >> 8);
 
         var cold = Assemble("cpm3.cold.asm");
         if (Symbol(bios, "ColdStart") != ColdBase || Symbol(cold, "ColdStart") != ColdBase)
             throw new FormatException($"The BIOS's BOOT jump and the cold start must meet at {ColdBase:X4}.");
-        if (Symbol(cold, "BootBlock") != ResidentBase || Symbol(cold, "ScbBase") != Cpm3SystemImage.ScbBase
-            || Symbol(cold, "BdosEntry") != Cpm3BdosRelocator.BdosEntry
+        if (Symbol(cold, "BootBlock") != ResidentBase || Symbol(cold, "ScbBase") != layout.ScbBase
+            || Symbol(cold, "BdosEntry") != layout.BdosEntry
             || new[] { "MResidentReady", "TapeSelectHook", "TapeXferHook", "CurrentDrive", "BcbDirM", "BcbDataM" }
                 .Any(name => Symbol(cold, name) != Symbol(bios, name))
             || Symbol(cold, "BiosPaged") != Symbol(bios, "MResidentReady") + 6
-            || Symbol(cold, "TapeArea") + 0x200 != BufferBase)
+            || Symbol(cold, "TapeArea") != layout.TapeArea)
             throw new FormatException("The cold start must name the BOOT block, the SCB, the BDOS and the BIOS's interface where they are.");
         Place(cold, image.AsSpan(ColdBase, ColdEnd - ColdBase), ColdBase, "cold start");
 
         var buffers = Assemble("cpm3.buf.asm");
-        Place(buffers, image.AsSpan(BufferBase, Cpm3BdosRelocator.LoadBase - BufferBase), BufferBase, "system block");
-        if (Symbol(buffers, "TpaTop") != BufferBase ||
-            !image.AsSpan(TpaEntry, 3).SequenceEqual(new byte[] { 0xc3, unchecked((byte)Cpm3BdosRelocator.BdosEntry), Cpm3BdosRelocator.BdosEntry >> 8 }))
-            throw new FormatException($"The system block must start with the page-zero entry JP {Cpm3BdosRelocator.BdosEntry:X4} at {TpaEntry:X4}.");
-        foreach (var word in new[] { ScbMxtpa, ScbRealBdos })
+        Place(buffers, image.AsSpan(layout.BufferBase, layout.BdosLoad - layout.BufferBase), layout.BufferBase, "system block");
+        if (Symbol(buffers, "TpaTop") != layout.BufferBase ||
+            !image.AsSpan(layout.TpaEntry, 3).SequenceEqual(new byte[] { 0xc3, unchecked((byte)layout.SystemEntry), (byte)(layout.SystemEntry >> 8) }))
+            throw new FormatException($"The system block must start with the page-zero entry JP {layout.SystemEntry:X4} at {layout.TpaEntry:X4}.");
+        if (Symbol(buffers, "DirBufCDEF") != Symbol(bios, "BufDirCDEF")
+            || new[] { "BcbDirCDEF", "BcbDataCDEF", "AlvC", "AlvD", "AlvE", "AlvF", "AlvM" }
+                .Any(name => Symbol(buffers, name) != Symbol(bios, name)))
+            throw new FormatException("The BIOS's disk parameter headers must name the system block's buffers where they are.");
+        if (layout.Cpm39) PlaceCpm39(Assemble("cpm39.sys.asm"), bios, cold, image, layout);
+        foreach (var word in new[] { layout.ScbMxtpa, layout.ScbRealBdos })
         {
-            if ((image[word] | (image[word + 1] << 8)) != Cpm3BdosRelocator.BdosEntry)
+            if ((image[word] | (image[word + 1] << 8)) != layout.BdosEntry)
                 throw new FormatException($"SCB word {word:X4} is not the BDOS entry the relocation wrote.");
-            image[word] = unchecked((byte)TpaEntry);
-            image[word + 1] = (byte)(TpaEntry >> 8);
+            image[word] = unchecked((byte)layout.TpaEntry);
+            image[word + 1] = (byte)(layout.TpaEntry >> 8);
         }
         return image;
+    }
+
+    /// <summary>CP/M 3.9's shell (cpm39.ccp.asm): CP/M 2.9's folder shell as CP/M 3's transient CCP, after DRI's
+    /// program LOADER from <paramref name="driCcp"/> (DRI's CCP.COM, whose first 31Ah bytes are the loader), as CCP.COM
+    /// for the 3.9 C:, whole records.</summary>
+    public static byte[] BuildCpm39Shell(string repositoryRoot, ReadOnlySpan<byte> driCcp)
+    {
+        const int LoaderLength = 0x31A;
+        var path = Path.Combine(repositoryRoot, "bios", "src", "hc2000", "upgrade", "cpm39.ccp.asm");
+        var result = Assembler.Assemble(path, Cpm3Layout.Cpm39Layout.Options(path));
+        if (!result.Success)
+            throw new FormatException($"cpm39.ccp.asm: {string.Join("; ", result.Diagnostics)}");
+        var shell = result.ToBinary(0x100);
+        if (driCcp.Length < LoaderLength || !shell.AsSpan(0, LoaderLength).SequenceEqual(driCcp[..LoaderLength]))
+            throw new FormatException("CP/M 3.9's shell must start with DRI's loader, as DRI's CCP.COM does.");
+        var records = new byte[(shell.Length + 127) / 128 * 128];
+        Array.Fill(records, (byte)0x1A);
+        shell.CopyTo(records, 0);
+        return records;
+    }
+
+    /// <summary>CP/M 3.9's stub and page (cpm39.sys.asm): the stub between the BDOS image's end and the BIOS and above
+    /// the BIOS's end up to the BOOT block; the page's image at its window address in the TPA part of the payload,
+    /// above the cold start and below the tape volume drive's area, which the cold start copies into the page.</summary>
+    private static void PlaceCpm39(AssemblyResult system, AssemblyResult bios, AssemblyResult cold, byte[] image, Cpm3Layout layout)
+    {
+        int low = Symbol(system, "StubLowBase"), high = Symbol(bios, "Cpm39StubBase"), page = Symbol(system, "BdosPageBase");
+        int pageEnd = page + Symbol(system, "PageRecords") * 128;
+        if (low != layout.SystemEntry || Symbol(system, "StubWarmAt") != low + 3
+            || low < layout.BdosLoad + Cpm3BdosRelocator.ImageLength || Symbol(bios, "BiosEnd") > high
+            || page < ColdEnd || pageEnd > layout.TapeArea
+            || new[] { "BdosPage", "BdosPageBase", "PageRecords", "StubConHookAt", "StubConVectorAt" }
+                .Any(name => Symbol(cold, name) != Symbol(system, name)))
+            throw new FormatException("CP/M 3.9's stub and page must sit where the layout, the BIOS and the cold start name them.");
+        // The stub runs on DRI's BDOS's own 31-level stack (C7C7 words before lstack), which its CONOUT hook tells apart.
+        int stack = Symbol(system, "StubStack"), stackTop = Symbol(system, "BdosStackTop");
+        if (stack != layout.BdosLoad + 0xAE || stackTop != stack + 62 || image.AsSpan(stack, 62).ContainsAnyExcept((byte)0xC7))
+            throw new FormatException("CP/M 3.9's stub stack must be DRI's BDOS stack.");
+        foreach (var segment in system.Segments)
+        {
+            var (start, end, name) = segment.Address >= high ? (high, ResidentBase, "stub above the BIOS")
+                : segment.Address >= low ? (low, Cpm3SystemImage.BiosBase, "stub below the BIOS")
+                : (page, pageEnd, "page");
+            if (segment.Address < start || segment.Address + segment.Bytes.Length > end)
+                throw new FormatException($"CP/M 3.9's {name} segment at {segment.Address:X4} leaves its region.");
+            segment.Bytes.CopyTo(image.AsSpan(segment.Address));
+        }
     }
 
     private static int Symbol(AssemblyResult result, string name) => result.Symbols.TryGetValue(name, out var address)

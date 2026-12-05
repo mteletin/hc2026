@@ -6,6 +6,7 @@
 ; its E000h entry. It uses RAM at DB00h/DF00h and changes interrupt state.
 INCLUDE "time/time.inc"
 INCLUDE "cpm3.time-override.inc"
+INCLUDE "cpm3.layout.inc"
 ; The resident BOOT block (cpm3.boot.asm): cold boot at +0, warm boot at +3.
 BootBlock EQU 0xD9C0
 ; The X2 card's data port: a console byte is one OUT while no frame is open.
@@ -555,7 +556,6 @@ CurrentDma:    DW 0x0080
 ; hashing is off (HASH=FFFF, to keep the TPA; the banked BIOS hashes in bank
 ; 0). A: and B: are not part of this system.
 ; Absolute addresses mirrored from cpm3.buf.asm; tests compare both images.
-BufBase     EQU 0xA900
 BufDirCDEF  EQU BufBase+9
 BufDataCDEF EQU BufDirCDEF+512
 BcbDirCDEF  EQU BufDataCDEF+512
@@ -565,10 +565,16 @@ AlvD        EQU AlvC+129
 AlvE        EQU AlvD+129
 AlvF        EQU AlvE+129
 AlvM        EQU AlvF+129
+IF SharedMBuffers
+; CP/M 3.9: M: shares C-F's buffers and BCBs (cpm3.layout.inc).
+BcbDirM     EQU BcbDirCDEF
+BcbDataM    EQU BcbDataCDEF
+ELSE
 DirBufM     EQU AlvM+257
 DataBufM    EQU DirBufM+128
 BcbDirM     EQU DataBufM+128
 BcbDataM    EQU BcbDirM+12
+ENDIF
 ; DEVTBL: six-character name, mode (1 input, 2 output), baud (0: none).
 DeviceTable:
     DB "CRT   ",3,0
@@ -624,14 +630,22 @@ HddDpb:
 HddDpbEnd:
 
 ; Device-owned IDENTIFY DMA and descriptor reside in the BIOS reservation.
+; The port writes a 16-byte IDENTIFY reply (sector count, generation, flags;
+; BlockDiskPort), but takes a DMA only where 512 bytes are RAM: the bytes after
+; the reply's 16 are the BIOS's own and are never written.
 Generations: DEFS 20,0
 Descriptor: DB 2,0,0,0
     DEFS 12,0
-IdentifyBuffer: DEFS 512,0
+IdentifyBuffer: DEFS 16,0
 TimeBuffer: DEFS 8,0
 ; M: bounce record: one 128-byte record staged between the DMA and the mapped
 ; page (cpm3.m-transfer.inc), above C000 so the page window never hides it.
 MBuffer: DEFS 128,0
+BiosEnd:
+ASSERT IdentifyBuffer+512 <= BootBlock
+; CP/M 3.9's common stub (cpm39.sys.asm) owns Cpm39StubBase (cpm3.layout.inc)
+; up to the BOOT block in the 3.9 system; the 3.1 system leaves it zero.
+ASSERT BiosEnd <= Cpm39StubBase
 ; The original console ROM uses DB00 state and a downward stack at DB99.
 ; The volatile guest-clock override record (cpm3.time-override.inc) sits above
 ; the data so both the TIME entry and the resident BOOT block can name it by

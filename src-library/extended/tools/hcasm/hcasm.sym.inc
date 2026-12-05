@@ -338,6 +338,9 @@ PageEnter:
     INC A
     LD (PageIn),A
     LD A,I                        ; P/V = interrupts were on
+    JP PE,PageEnterIff
+    LD A,I                ; an interrupt right after LD A,I clears P/V
+PageEnterIff:
     DI
     PUSH AF
     POP BC

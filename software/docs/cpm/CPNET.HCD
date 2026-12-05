@@ -1,0 +1,49 @@
+# CP/NET: drives on another machine
+
+CP/NET lets CP/M use a disk on a server as if it were a local drive. The machine needs the CP/NET
+network card: the CP/NET card tile (CP/M 2.2) or the CP/NET on CP/M 3 tile. The PC side, in the App's
+Network panel, connects the card to a CP/NET server; its gateway is off until you set one. A
+server's disk is read-only here: programs read and run files from it, and copy them to a local drive.
+
+## The commands
+| command            | what it does                                |
+|--------------------|---------------------------------------------|
+| NETINST            | installs the requester; once per cold start |
+| NETLOGIN n         | logs in to server n (0-255), asks password  |
+| NETMAP d n s       | maps local drive d to drive s of server n   |
+```
+NETINST
+NETLOGIN 1
+NETMAP B 1 A
+DIR B:
+TYPE B:NOTE
+B:SHOW
+```
+NETLOGIN reads the password, eight characters, without showing them. PIP copies from a server's
+drive to a local one as between local drives.
+
+When the connection to the server breaks, the machine stops with CP/NET FAULT COLD RESTART on the
+top line of the screen: the requester never guesses what a server would have answered. A cold
+restart and NETINST again bring it back.
+
+## CP/M 2.2
+Boot the CP/NET disk as A: and run NETINST. It puts the requester and the network driver at the top
+of memory with a CCP of its own, which every warm boot loads again from A:. If A: itself is mapped to
+a server, that server must hold CCP.SPR.
+
+## CP/M 3
+On the CP/NET on CP/M 3 tile, C: holds NETINST, NETLOGIN and NETMAP. NETINST carries the requester as
+a Resident System Extension (RSX), the way CP/M 3 extends its BDOS: CP/M 3's loader puts it at the top
+of the TPA, under the loader itself, and it stays there through every warm start. NETINST says where
+the TPA now ends:
+```
+CP/NET REQUESTER NDOS3 INSTALLED, TPA 0100-90FF
+```
+The requester and its network driver take 19 pages (4.75 KiB) and the loader 3, so programs have
+0100-90FF (36 KiB) on the workstation. Running NETINST again only says CP/NET IS ALREADY INSTALLED.
+
+- A server's drive can be the current drive: B: then DIR, and programs run from there.
+- CP/M 3's multi-sector reads work on it, so the CCP loads programs from it as from a local drive.
+- The functions CP/M 3 adds for a local disk (free space, labels, date stamps, truncate) answer
+  invalid drive for a server's drive.
+- The warm start reloads C:CCP.COM, so if C: is mapped to a server, that server must hold CCP.COM.

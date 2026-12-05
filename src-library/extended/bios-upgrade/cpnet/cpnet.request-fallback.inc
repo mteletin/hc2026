@@ -160,7 +160,7 @@ CpNetBdosEntry:
     CP 68
     JR Z,CpNetGetNetworkStatus
     CP 69
-    JP Z,0xBD06
+    JP Z,SniosBase+0x06
 ; CpNetLocalBdos -- every other function: jump to the captured local BDOS
 ; with all registers as the caller left them (HL comes back off the stack),
 ; so the local BDOS returns straight to the original caller.
@@ -231,7 +231,7 @@ CpNetSyncPackedDriveUser:
 ; SNIOS +3 (which clears its send/receive error bits once read).
 ; Returns A = L = status, H = 0.
 CpNetGetNetworkStatus:
-    CALL 0xBD03
+    CALL SniosBase+0x03
     LD L,A
     LD H,0
     RET

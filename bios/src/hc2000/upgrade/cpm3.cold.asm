@@ -35,7 +35,8 @@
 ORG 0x7800
 BootBlock EQU 0xD9C0         ; cpm3.bios.asm's BOOT block
 BootVector EQU 0xD301        ; the operand of the BIOS's BOOT jump
-ScbBase   EQU 0xD09C         ; the nonbanked SCB (Cpm3SystemImage.ScbBase)
+INCLUDE "cpm3.layout.inc"
+ScbBase   EQU ScbAt          ; the nonbanked SCB (Cpm3SystemImage.ScbBase)
 ScbCivec  EQU ScbBase+0x22
 ScbCovec  EQU ScbBase+0x24
 ScbAivec  EQU ScbBase+0x26
@@ -43,7 +44,6 @@ ScbAovec  EQU ScbBase+0x28
 ScbLovec  EQU ScbBase+0x2A
 ScbMxtpa  EQU ScbBase+0x62
 ScbRealBdos EQU ScbBase-4
-BdosEntry EQU 0xB206         ; the BDOS's entry (Cpm3BdosRelocator.BdosEntry)
 ; cpm3.bios.asm's interface block, after its signature.
 MResidentReady EQU 0xD371    ; the M: gate
 TapeSelectHook EQU 0xD372
@@ -53,7 +53,12 @@ BiosPaged EQU 0xD377         ; JP MPagedTransfer: HL = the first page
 BiosMove  EQU 0xD37A         ; JP MTransfer
 BiosMBuffer EQU 0xD37D       ; DW MBuffer
 ; cpm3.bios.asm's M: BCB, shared by the tape volume drive (both 128-byte).
-BcbDirM   EQU 0xA900+9+512+512+12+12+4*129+257+128+128
+BcbDirCDEF EQU BufBase+9+512+512
+IF SharedMBuffers
+BcbDirM   EQU BcbDirCDEF       ; CP/M 3.9: C-F's own
+ELSE
+BcbDirM   EQU BcbDirCDEF+12+12+4*129+257+128+128
+ENDIF
 BcbDataM  EQU BcbDirM+12
 PagingGate EQU 0x7CFD        ; 0x40 the base view, 0x41 the window on
 PageLow   EQU 0x7EFD
@@ -86,6 +91,9 @@ ColdVectors:
     LD A,(MResidentReady)
     CP 0xA5
     CALL Z,ColdTape
+IF CPM39
+    CALL ColdCpm39
+ENDIF
     JP BootBlock
 
 ; ColdM: M:'s directory emptied through the 8000-BFFF window, with the page
@@ -96,6 +104,9 @@ ColdM:
     CP 0x40
     RET NZ
     LD A,I                   ; P/V = IFF2: whether interrupts were on
+    JP PE,ColdIff
+    LD A,I                ; an interrupt right after LD A,I clears P/V
+ColdIff:
     PUSH AF
     DI
     LD BC,PageLow
@@ -154,13 +165,28 @@ ColdTape:
     RET
 
 ; The tape volume drive, assembled for TapeArea and copied there.
-TapeArea EQU 0xA700
 TapeDescPage EQU 880         ; TapeVolumeSession.WorkstationDescriptorAddress:
 TapeDescRecord EQU 0x8C00    ; page 880 at +0C40, in the record at +0C00
 TapeImage:
 PHASE TapeArea
     DB 0,0,0,0,0,0
-    JP BdosEntry             ; TapeArea+6: page zero's and @MXTPA's BDOS entry
+IF CPM39
+; CP/M 3.9: the folder shell's FOLD header (../../../../src-library/extended/
+; bios-upgrade/folders/folders.layout.inc) at (0006), where the folder tools
+; look: the BDOS entry, the CCP and the warm boot (both a warm boot: the BOOT
+; block loads the shell), "FOLD" and the ABI, where the BDOS jump's target
+; is, and the map and path in the stub.
+    JP SystemEntry
+    JP 0x0000
+    JP 0xD303
+    DB "FOLD",1
+    DW TapeArea+7
+    DW 0
+    DW FolderMapAt
+    DW FolderPathAt
+ELSE
+    JP SystemEntry           ; TapeArea+6: page zero's and @MXTPA's BDOS entry
+ENDIF
 ; TapeSelect: SELDSK of drive C. HL = the tape DPH when the descriptor names
 ; drive C, its DPB sized from the volume (DSM = 4 KiB blocks - 1; EXM 3 below
 ; 256 blocks, else 1); else 0.
@@ -259,6 +285,86 @@ ASSERT TapeImageEnd-TapeImage <= 0x200
 INCLUDE "../../../../src-library/extended/bios-upgrade/v2/vga.inc"
 INCLUDE "../../../../src-library/extended/bios-upgrade/v2/vga.set.inc"
 INCLUDE "../../../../src-library/extended/bios-upgrade/workstation/ws.vga.inc"
+IF CPM39
+; ColdCpm39: CP/M 3.9's page (cpm39.sys.asm), which the image carries at
+; BdosPageBase, into BdosPage a record at a time through ColdBounce (the window
+; hides BdosPageBase while the page is in), and the BIOS's CONOUT through the
+; stub's hook, where paged RAM answers (M:'s gate is open). Without it the stub
+; is left out: page zero's entry jumps straight to the BDOS.
+ColdCpm39:
+    LD A,(MResidentReady)
+    CP 0xA5
+    JR Z,ColdPage
+    LD HL,BdosEntry
+    LD (SystemEntry+1),HL
+    RET
+ColdPage:
+    LD A,I
+    JP PE,ColdPageIff
+    LD A,I                ; an interrupt right after LD A,I clears P/V
+ColdPageIff:
+    PUSH AF
+    DI
+    LD BC,PageLow
+    IN A,(C)
+    LD (ColdPages),A
+    LD B,PageHigh >> 8
+    IN A,(C)
+    LD (ColdPages+1),A
+    LD HL,BdosPageBase
+ColdPageRecord:
+    PUSH HL
+    LD DE,ColdBounce
+    LD BC,128
+    LDIR
+    LD BC,PageHigh
+    XOR A
+    OUT (C),A
+    LD B,PageLow >> 8
+    LD A,BdosPage & 0xFF
+    OUT (C),A
+    LD B,PageHigh >> 8
+    LD A,BdosPage >> 8
+    OUT (C),A
+    LD B,PagingGate >> 8
+    LD A,1
+    OUT (C),A
+    POP DE
+    PUSH DE
+    LD HL,ColdBounce
+    LD BC,128
+    LDIR
+    LD BC,PagingGate
+    XOR A
+    OUT (C),A
+    POP HL
+    LD DE,128
+    ADD HL,DE
+    LD DE,BdosPageBase+PageRecords*128
+    OR A
+    SBC HL,DE
+    ADD HL,DE
+    JR C,ColdPageRecord
+    LD BC,PageHigh
+    XOR A
+    OUT (C),A
+    LD B,PageLow >> 8
+    LD A,(ColdPages)
+    OUT (C),A
+    LD B,PageHigh >> 8
+    LD A,(ColdPages+1)
+    OUT (C),A
+    LD HL,(0xD30D)
+    LD (StubConVectorAt),HL
+    LD HL,StubConHookAt
+    LD (0xD30D),HL
+    POP AF
+    RET PO
+    EI
+    RET
+ColdBounce: DEFS 128,0
+INCLUDE "cpm39.layout.inc"
+ENDIF
     DEFS 64,0
 ColdStack:
 ASSERT $ <= 0x8000

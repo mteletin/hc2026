@@ -66,6 +66,9 @@ clock_find_look:
     LD A,CLOCK_KIND_X3
     JR NC,clock_find_done
     LD A,I
+    JP PE,clock_find_iff
+    LD A,I                ; an interrupt right after LD A,I clears P/V
+clock_find_iff:
     LD A,CLOCK_KIND_FRAMES
     JP PE,clock_find_done
     XOR A
@@ -244,6 +247,9 @@ clock_passed_x3:
 ; interrupt as the clock, that is a frame's 20 ms off the deadline.
 clock_pause:
     LD A,I
+    JP PE,clock_pause_iff
+    LD A,I                ; an interrupt right after LD A,I clears P/V
+clock_pause_iff:
     JP PE,clock_pause_halt
 ; Interrupts off: the X3 still keeps time; the frame interrupt does not, so
 ; such a deadline has passed (a wait tries once rather than hang).

@@ -740,12 +740,20 @@ ProcDispatchDone:
     OUT (C),A                     ; 7F9D reads the row again
     POP AF
     POP DE
-    LD BC,0x7EFD
+    ; The interrupted program's latches back through high byte 0, as WsLatch and
+    ; MTransfer do: low first from this page's high (03h) would ask for 03xxh,
+    ; and 0340h-035Fh are driver units' pages the main may not select, so a low
+    ; byte of 40h-5Fh would be refused and the window left on another page.
+    LD BC,0x7DFD
+    LD L,A
+    XOR A
+    OUT (C),A
+    LD B,0x7E
     OUT (C),E
     LD B,0x7D
     OUT (C),D
     LD B,0x7C
-    OUT (C),A
+    OUT (C),L
     POP DE
     POP BC
     LD SP,(ProcDispSp)

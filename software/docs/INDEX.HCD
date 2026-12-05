@@ -39,6 +39,8 @@ PS, KILL, FG and OUT.
 - [Building on the machine](cpm/BUILD): the sources on D:/lib, SUBMIT BUILD and INSTALL, FCOPY,
 and swapping the network driver while the machine runs.
 - [SSH](cpm/SSH): a terminal to other computers, saved connections, keys and sharing drives.
+- [CP/NET](cpm/CPNET): drives on a CP/NET server, under CP/M 2.2 and CP/M 3 (NETINST, NETLOGIN,
+NETMAP).
 - [WEB](cpm/WEB): a simple HTML browser with images over HTTP, HTTPS and local files.
 - [TRACKER](cpm/TRACKER): the ProTracker and FastTracker music tracker for the X3 sound card and Side Z80.
 

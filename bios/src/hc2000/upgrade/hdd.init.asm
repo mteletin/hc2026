@@ -59,6 +59,9 @@ HddOpcodeGuard:
     JP NZ,HddInstallRefused
     DJNZ HddOpcodeGuard
     LD A,I
+    JP PE,HddInitIff
+    LD A,I                ; an interrupt right after LD A,I clears P/V
+HddInitIff:
     PUSH AF
     DI
     LD HL,HddPayload

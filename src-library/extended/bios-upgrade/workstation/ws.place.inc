@@ -16,3 +16,4 @@ FolderTop       EQU 0xCA00
 FolderLimit     EQU 0xCD00
 FolderBootInit  EQU 1
 FolderV2        EQU 1           ; shell v2 (hc2000-v2-system): DIR as ls
+FolderCpm3      EQU 0           ; 1: CP/M 3.9's shell, CP/M 3's transient CCP (hc2000-cpm39)

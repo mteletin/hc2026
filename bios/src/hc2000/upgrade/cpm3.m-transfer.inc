@@ -14,6 +14,9 @@ MTransfer:
     LD (MPage),DE
     LD (MAddr),HL
     LD A,I
+    JP PE,MTransferIff
+    LD A,I                ; an interrupt right after LD A,I clears P/V
+MTransferIff:
     DI
     PUSH AF
     LD A,(MOp)

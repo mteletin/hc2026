@@ -159,6 +159,9 @@ CurlDiskFloppyPreflight:
     PUSH DE
     PUSH HL
     LD A,I
+    JP PE,CurlDiskIff
+    LD A,I                ; an interrupt right after LD A,I clears P/V
+CurlDiskIff:
     PUSH AF
     DI
     XOR A

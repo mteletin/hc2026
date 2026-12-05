@@ -135,7 +135,7 @@ CpNetResetDriveLoop:
     JP NC,CpNetResetDriveNext
 ; Resolve logical drive index+1 (an explicit drive) through the SNIOS
 ; configuration table (BD06H returns its address in HL).
-    CALL 0xBD06
+    CALL SniosBase+0x06
     LD A,(CpNetResetDriveIndex)
     INC A
     CALL CpNetResolveDisk
@@ -243,7 +243,7 @@ CpNetFreeDriveLoop:
     RR L
     LD (CpNetFreeDriveRemaining),HL
     JP NC,CpNetFreeDriveNext
-    CALL 0xBD06
+    CALL SniosBase+0x06
     LD A,(CpNetFreeDriveIndex)
     INC A
     CALL CpNetResolveDisk
@@ -309,7 +309,7 @@ CpNetFreeDriveMasks:
 ; configuration table (via BD06H); also saved in CpNetSessionRequester.
 ; Clobbers HL.
 CpNetRequesterId:
-    CALL 0xBD06
+    CALL SniosBase+0x06
     INC HL
     LD A,(HL)
     LD (CpNetSessionRequester),A
@@ -346,18 +346,18 @@ CpNetSessionLookup:
 ; request, including the login password, before accepting the response.
 CpNetSessionExchange:
     LD BC,CpNetSessionFrame
-    CALL 0xBD09
+    CALL SniosBase+0x09
     OR A
-    JP NZ,0xBD0F
+    JP NZ,SniosBase+0x0F
     LD HL,CpNetSessionFrame
     LD DE,CpNetSessionFrame+1
     LD BC,260
     LD (HL),0
     LDIR
     LD BC,CpNetSessionFrame
-    CALL 0xBD0C
+    CALL SniosBase+0x0C
     OR A
-    JP NZ,0xBD0F
+    JP NZ,SniosBase+0x0F
     RET
 
 ; CpNetSessionReply -- check the reply in CpNetSessionFrame against
@@ -374,7 +374,7 @@ CpNetSessionReply:
     LD C,A
     CALL CpNetCheckSessionReply
     CP 0xFF
-    JP Z,0xBD0F
+    JP Z,SniosBase+0x0F
     OR A
     JR NZ,CpNetSessionExtended
     LD A,(HL)

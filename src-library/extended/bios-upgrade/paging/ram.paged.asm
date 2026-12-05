@@ -181,6 +181,9 @@ MRequest:
     ; IFF2 captured before DI; preflight runs on ORIGINAL caller stack.
     ; PUSH AF is balanced on every refusal/admission, preserving parity.
     LD A,I
+    JP PE,MTransferIff
+    LD A,I                ; an interrupt right after LD A,I clears P/V
+MTransferIff:
     DI
     PUSH AF
     LD A,(Pending)

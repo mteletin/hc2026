@@ -38,6 +38,9 @@
 ; Independent requester image, ABI HCNR/01. This is a static-only candidate;
 ; installed networking, failure recovery and CCP compatibility need proof.
 ORG 0x0000
+; The SNIOS's jump table (cpnet.snios.asm), where NETINST puts it, just above
+; this image; the requester parts call its entries as SniosBase+n.
+SniosBase EQU 0xBD00
 ; The 16-byte image header. Only the three JP targets are relocated; the
 ; installer (cpnet.pairvalidate.inc) checks the JPs, the tag and the bitmap.
 ; CpNetResidentBase is also the lowest resident byte: buffers that a server
@@ -91,7 +94,7 @@ CpNetValidateColdRecords:
 ; SNIOS record, destination word (+4): must be BD00H.
     LD L,(IX+4)
     LD H,(IX+5)
-    LD DE,0xBD00
+    LD DE,SniosBase
     OR A
     SBC HL,DE
     JP NZ,CpNetColdInvalid
@@ -130,7 +133,7 @@ CpNetValidateColdRecords:
     LD HL,CpNetResidentBase
     ADD HL,BC
     JP C,CpNetColdInvalid
-    LD DE,0xBD00
+    LD DE,SniosBase
     OR A
     SBC HL,DE
     JP NZ,CpNetColdInvalid
@@ -188,7 +191,7 @@ CpNetWarmBoot:
     DI
     LD SP,CpNetRuntimeStackTop
 ; SNIOS +12H: stops the machine if the network transport has failed.
-    CALL 0xBD12
+    CALL SniosBase+0x12
 ; No directory search survives a warm boot (2 = no search active). It is set
 ; again after the reload, so the CCP always starts with none.
     LD A,2

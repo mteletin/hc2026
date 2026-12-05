@@ -20,15 +20,16 @@ public static class StartupHardwarePreparation
         verifiedRoms.Profile.Validate();
         const string cpm3 = "hc2000-v2-hdd-cpm3-v1";
         const string banked = "hc2000-v2-banked-cpm3-v1";
-        const string cpm3Workstation = MachineProfile.Cpm3WorkstationName;
-        var anyCpm3 = configuration.Profile is cpm3 or banked or cpm3Workstation;
+        var cpm3Workstation = MachineProfile.IsCpm3Workstation(configuration.Profile);
+        var anyCpm3 = configuration.Profile is cpm3 or banked || cpm3Workstation;
         if ((configuration.Profile == cpm3) != (verifiedRoms.Profile.Name == cpm3)
             || (configuration.Profile == banked) != (verifiedRoms.Profile.Name == banked)
-            || (configuration.Profile == cpm3Workstation) != (verifiedRoms.Profile.Name == cpm3Workstation))
+            || (cpm3Workstation || MachineProfile.IsCpm3Workstation(verifiedRoms.Profile.Name))
+                && configuration.Profile != verifiedRoms.Profile.Name)
             throw new ArgumentException("The CP/M 3 profile requires its matching ROM map.", nameof(verifiedRoms));
         if (verifiedRoms.Profile.Name != MachineProfile.Hc2000V2.Name
             && verifiedRoms.Profile.Name != MachineProfile.Hc2000V2HddCbootV1.Name
-            && verifiedRoms.Profile.Name != cpm3 && verifiedRoms.Profile.Name != banked && verifiedRoms.Profile.Name != cpm3Workstation
+            && verifiedRoms.Profile.Name != cpm3 && verifiedRoms.Profile.Name != banked && !MachineProfile.IsCpm3Workstation(verifiedRoms.Profile.Name)
             || verifiedRoms.Basic.Length != 0x4000 || verifiedRoms.Cpm.Length != 0x4000 || verifiedRoms.If1.Length != 0x4000)
             throw new ArgumentException("Cold Start requires the verified whole-chip v2 ROM map.", nameof(verifiedRoms));
         if (anyCpm3 && (!configuration.Hdd.Any(h => h.Slot == "C")

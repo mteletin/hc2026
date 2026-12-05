@@ -23,6 +23,9 @@
 ; ===========================================================================
 ;
 ; Foreground login utility for the independently authored requester.
+; 0: CP/M 2.2. tools/CpNetSprBuilder sets it to 1 for the CP/M 3 build, whose
+; requester check asks the RSX NDOS3 (cpnet.utility.inc).
+CpNetRsx EQU 0
 ORG 0x0100
 ; Entry from the CCP. Check the requester first, then the tail: one number
 ; 0-255 and nothing after it; the number is the first byte of the login

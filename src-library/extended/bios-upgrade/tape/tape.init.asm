@@ -253,6 +253,9 @@ TapeGuardOpcode:
     JP NZ,TapeInstallRefused
     ; Save IFF2 (P/V) and keep interrupts off while copying and patching.
     LD A,I
+    JP PE,TapeInitIff
+    LD A,I                ; an interrupt right after LD A,I clears P/V
+TapeInitIff:
     PUSH AF
     DI
     ; Combined resident chain: record the previous handler at each dispatch

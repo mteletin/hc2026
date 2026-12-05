@@ -43,7 +43,7 @@ CpNetInstallHooks:
     CALL CpNetInitSession
     OR A
     RET NZ
-    CALL 0xBD00
+    CALL SniosBase+0x00
     OR A
     RET NZ
 ; Check the vectors again after init, and that WBOOT still points where it

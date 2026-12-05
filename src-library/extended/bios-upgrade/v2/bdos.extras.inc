@@ -184,7 +184,7 @@ BdosThemeIs:
     LD BC,48
     LDIR
     LD HL,StubText
-    LD DE,(BdosBase+0x0DAB)
+    LD DE,(BdosDmaAt)
     LD BC,48
     CALL StubMove
     XOR A
@@ -326,14 +326,14 @@ BdosPointerRead:
     DEC D
     JR NZ,BdosPointerRead
     LD HL,StubText
-    LD DE,(BdosBase+0x0DAB)
+    LD DE,(BdosDmaAt)
     LD BC,18
     CALL StubMove
     LD A,(StubText+8)
     RET
 ; BdosPointerIn: BC bytes from the program's DMA to StubText.
 BdosPointerIn:
-    LD HL,(BdosBase+0x0DAB)
+    LD HL,(BdosDmaAt)
     LD DE,StubText
     JP StubMove
 ; The pointer's frames (X2.HCD): version 1, opcode, payload length, 0, a tag.

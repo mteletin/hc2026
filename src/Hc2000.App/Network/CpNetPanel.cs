@@ -30,7 +30,7 @@ public sealed class CpNetPanel : StackPanel
         Spacing = 6;
         Children.Add(new TextBlock { Text = "Network · CP/NET host", FontSize = 18 });
         Children.Add(new TextBlock { Text = "The host gateway is off until you Connect here. Connect never happens on its own: not on card selection, restart, snapshot load or tab reopen.", TextWrapping = TextWrapping.Wrap, Classes = { "caption" } });
-        Children.Add(new TextBlock { Text = "Enable the CP/NET hardware profile and boot disks/HC2000-CPNET.DSK as A:. In CP/M run NETINST, Connect here, then run NETLOGIN 1 and enter the server password. NETMAP B 1 A maps local B: to server 1's A:; exported files are read-only. If A: is mapped, the server must contain CCP.SPR for warm boots.", TextWrapping = TextWrapping.Wrap, Classes = { "caption" } });
+        Children.Add(new TextBlock { Text = "Enable the CP/NET hardware profile and boot disks/HC2000-CPNET.DSK as A:. In CP/M run NETINST, Connect here, then run NETLOGIN 1 and enter the server password. NETMAP B 1 A maps local B: to server 1's A:; exported files are read-only. If A: is mapped, the server must contain CCP.SPR for warm boots. On the CP/NET on CP/M 3 tile, NETINST, NETLOGIN and NETMAP are on C: and the requester stays across warm starts; if C: is mapped, the server must contain CCP.COM.", TextWrapping = TextWrapping.Wrap, Classes = { "caption" } });
         Children.Add(new TextBlock { Text = "Server" });
         server = new TextBox { Name = "CpNetServer", Text = "" };
         Children.Add(server);

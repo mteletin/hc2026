@@ -14,3 +14,4 @@ FolderTop       EQU 0x8D00
 FolderLimit     EQU 0x9000
 FolderBootInit  EQU 0
 FolderV2        EQU 0           ; the C:-boot machine keeps the v1 shell
+FolderCpm3      EQU 0           ; 1: CP/M 3.9's shell, CP/M 3's transient CCP (hc2000-cpm39)

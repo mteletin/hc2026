@@ -40,7 +40,7 @@ CpNetFileDispatch:
     PUSH IY
 ; HL = configuration table; resolve with A = the FCB drive byte (0 = default)
 ; and E = the requester's current drive, which the local BDOS may not know.
-    CALL 0xBD06
+    CALL SniosBase+0x06
     LD DE,(CpNetFileFcb)
     LD A,(DE)
     LD E,A
@@ -139,7 +139,7 @@ CpNetFileBuild:
     LD IY,CpNetFileReplyDesc
     CALL CpNetApplyFcbReply
     CP 0xFF
-    JP Z,0xBD0F
+    JP Z,SniosBase+0x0F
     OR A
     JR NZ,CpNetFileExtended
     LD A,B

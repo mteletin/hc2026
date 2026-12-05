@@ -95,11 +95,17 @@ public sealed record MachineProfile
 
     public const string FullWorkstationName = "hc2000-v2-full-workstation-v1";
     public const string Cpm3WorkstationName = "hc2000-v2-cpm3-workstation-v1";
+    public const string Cpm3CpNetName = "hc2000-v2-cpm3-cpnet-v1";
 
     /// <summary>The full-workstation hardware identities: the full workstation (CP/M 2.2 from C:, its folder shell)
-    /// and the CP/M 3 workstation, the same hardware with the CP/M 3 C:-boot ROM (hc2000-cpm3-devices). Everything that
-    /// composes, snapshots or admits the workstation's devices asks this, not a profile name.</summary>
-    public static bool IsFullWorkstation(string? profileName) => profileName is FullWorkstationName or Cpm3WorkstationName;
+    /// and the CP/M 3 workstations, the same hardware with the CP/M 3 C:-boot ROM (hc2000-cpm3-devices), one of them
+    /// with the CP/NET card too (hc2000-cpm3-cpnet). Everything that composes, snapshots or admits the workstation's
+    /// devices asks this, not a profile name.</summary>
+    public static bool IsFullWorkstation(string? profileName) => profileName is FullWorkstationName || IsCpm3Workstation(profileName);
+
+    /// <summary>The CP/M 3 workstations: the workstation's hardware on the CP/M 3 C:-boot ROM map, with or without the
+    /// CP/NET card.</summary>
+    public static bool IsCpm3Workstation(string? profileName) => profileName is Cpm3WorkstationName or Cpm3CpNetName;
 
     /// <summary>The extended profiles that start CP/M from their own drives: the workstations, CP/NET and the HDD guest
     /// preset. The main CPU's auto setting runs these at 140 MHz; the two BASIC expansion machines start in the ROM's
@@ -298,6 +304,14 @@ public sealed record MachineProfile
         RomRegions = Hc2000V2HddCpm3V1.RomRegions
     };
 
+    /// <summary>CP/NET under CP/M 3 (hc2000-cpm3-cpnet): the CP/M 3 workstation with the X0-bound CP/NET card, the
+    /// requester running as a CP/M 3 RSX. Opt-in, off by default.</summary>
+    public static MachineProfile Hc2000V2Cpm3CpNetV1 => Hc2000V2Cpm3WorkstationV1 with
+    {
+        Name = Cpm3CpNetName,
+        CpNet = true
+    };
+
     public void Validate()
     {
         if (!Enum.IsDefined(typeof(MainCpuSpeed), MainCpuTarget))
@@ -322,8 +336,10 @@ public sealed record MachineProfile
             if (!TapeControl || BlockDisk != BlockDiskPolicy.HddGuestV1
                 || Memory.RamPaged is not { PolicyId: PagedRamPolicy.WorkstationPolicyId, BoundCpmWindow: false })
                 throw new ArgumentException("The full workstation requires tape control, the guest-ACK C-F disks and the workstation paged policy.", nameof(Name));
+            if (CpNet != (Name == Cpm3CpNetName))
+                throw new ArgumentException("Of the workstations only the CP/M 3 CP/NET identity composes the CP/NET card.", nameof(CpNet));
             // Strip to the C:-boot identity it extends (CP/M 2.2's or CP/M 3's); no admitted parent identity is widened.
-            (this with { Name = Name == Cpm3WorkstationName ? "hc2000-v2-hdd-cpm3-v1" : "hc2000-v2-hdd-cboot-v1", Memory = Memory with { RamBytes = 0x10000, RamPaged = null }, TapeControl = false, ExpansionDriverCount = 0 }).Validate();
+            (this with { Name = IsCpm3Workstation(Name) ? "hc2000-v2-hdd-cpm3-v1" : "hc2000-v2-hdd-cboot-v1", Memory = Memory with { RamBytes = 0x10000, RamPaged = null }, TapeControl = false, ExpansionDriverCount = 0, CpNet = false }).Validate();
             Memory.Validate();
             return;
         }

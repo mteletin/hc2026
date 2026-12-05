@@ -99,8 +99,9 @@
     <Cpm3DiskOutput>$(MSBuildProjectDirectory)/$(BaseIntermediateOutputPath)$(Configuration)/$(TargetFramework)/$(RuntimeIdentifier)/cpm3-disks/</Cpm3DiskOutput>
   </PropertyGroup>
   <ItemGroup>
-    <!-- The prepared C: images of the two CP/M 3 tiles (nonbanked and banked), so picking a tile boots it. -->
-    <Content Include="$(Cpm3DiskOutput)HC2000-CPM3-C.DSK;$(Cpm3DiskOutput)HC2000-CPM3-BANKED-C.DSK"
+    <!-- The prepared C: images of the CP/M 3 tiles (nonbanked, banked, and the workstation's CP/M 3.9), so picking a
+         tile boots it. -->
+    <Content Include="$(Cpm3DiskOutput)HC2000-CPM3-C.DSK;$(Cpm3DiskOutput)HC2000-CPM3-BANKED-C.DSK;$(Cpm3DiskOutput)HC2000-CPM39-C.DSK"
              Link="disks/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <Target Name="GenerateCpm3Disks" BeforeTargets="AssignTargetPaths" DependsOnTargets="ResolveProjectReferences" Condition="'$(DesignTimeBuild)' != 'true'">

@@ -119,8 +119,24 @@ In TPE, Compile > Target goes from classic to paged to side Z80 .SZ: that one pu
 text's first line, and a compile then makes NAME.SZ (TPC, then PROC SZ) and comes back to the
 editor.
 
-A main program can start one and get its output too, through proclib.inc from assembly (see
-[side processes](cpm/PROC)).
+A Pascal main program can start them too, send them messages, read their output, wait for them
+and stop them: include PROC.INC from D:/lib first (see [side processes](cpm/PROC)).
+```
+program Boss;
+{$I PROC.INC}
+var p: integer;
+begin
+  if ProcInit then
+  begin
+    p := ProcSpawn('SQUARES');
+    if p > 0 then
+    begin
+      repeat until ProcWaiting(p);   { READY, reading }
+      if ProcSend(p, '0') then writeln('EXIT ', ProcWait(p))
+    end
+  end
+end.
+```
 
 ## Building them on the machine
 The editor and the compiler are built from their sources with [HCASM](asm/HCASM), in D:/lib/turbo.

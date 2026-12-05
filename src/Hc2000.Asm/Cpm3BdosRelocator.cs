@@ -31,8 +31,14 @@ public static class Cpm3BdosRelocator
     /// <c>0xFF</c> high bytes become <see cref="BiosVectorPage"/>, every other marked byte gains the load page, and
     /// the <c>@MXTPA</c> word is the BDOS entry. Unmarked bytes are copied. Refuses an image that is not the pinned
     /// nonbanked BDOS, including one that marks an <c>0xFE</c> byte: those are SCB references and belong to the BIOS.</summary>
-    public static byte[] Relocate(ReadOnlySpan<byte> spr)
+    public static byte[] Relocate(ReadOnlySpan<byte> spr) => Relocate(spr, LoadBase);
+
+    /// <summary>The same relocation onto <paramref name="loadBase"/>, a page boundary below the BIOS (the CP/M 3.9 layout
+    /// loads the BDOS at <c>AE00</c>, <see cref="Cpm3Layout"/>).</summary>
+    public static byte[] Relocate(ReadOnlySpan<byte> spr, int loadBase)
     {
+        if ((loadBase & 0xFF) != 0 || loadBase + ImageLength > Cpm3SystemImage.BiosBase)
+            throw new ArgumentException($"The BDOS load base 0x{loadBase:X4} is not a page below the BIOS.");
         if (spr.Length < 258)
             throw new ArgumentException("BDOS3.SPR is shorter than its header.");
         var length = spr[1] | (spr[2] << 8);
@@ -67,7 +73,7 @@ public static class Cpm3BdosRelocator
                 vectors++;
                 continue;
             }
-            image[index] = unchecked((byte)(image[index] + (LoadBase >> 8)));
+            image[index] = unchecked((byte)(image[index] + (loadBase >> 8)));
         }
         if (marks != ExpectedMarks || vectors != ExpectedVectorWords)
             throw new ArgumentException(
@@ -75,8 +81,9 @@ public static class Cpm3BdosRelocator
 
         // Page addition turned the placeholder 0006 into B206: the entry the BIOS stores at page zero 6. The word is
         // rewritten to make it explicit that the build wrote it, not the page addition.
-        image[MxtpaOffset] = unchecked((byte)BdosEntry);
-        image[MxtpaOffset + 1] = unchecked((byte)(BdosEntry >> 8));
+        var entry = loadBase + 6;
+        image[MxtpaOffset] = unchecked((byte)entry);
+        image[MxtpaOffset + 1] = unchecked((byte)(entry >> 8));
         return image;
     }
 }

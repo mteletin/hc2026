@@ -86,6 +86,7 @@
 {"from": "software/docs/asm/HCASM.HCD", "name": "HCASM.HCD", "at": "D:/docs/asm"},
 {"from": "software/docs/pas/TURBO.HCD", "name": "TURBO.HCD", "at": "D:/docs/pas"},
 {"from": "software/docs/cpm/SSH.HCD", "name": "SSH.HCD", "at": "D:/docs/cpm"},
+{"from": "software/docs/cpm/CPNET.HCD", "name": "CPNET.HCD", "at": "D:/docs/cpm"},
 {"from": "software/docs/cpm/SHELL.HCD", "name": "SHELL.HCD", "at": "D:/docs/cpm"},
 {"from": "software/docs/cpm/BOOT.HCD", "name": "BOOT.HCD", "at": "D:/docs/cpm"},
 {"from": "software/docs/cpm/FM.HCD", "name": "FM.HCD", "at": "D:/docs/cpm"},
@@ -385,6 +386,6 @@
 {"sha256": "6598b711546e3864e5407166daec74f59ec012eb0191289c5fe40a0cb274a4f4", "name": "CODZ80.ASM", "at": ["C:/src"]},
 {"sha256": "c19e41853e98293f343b61ba95e10ae1895ce3391f1ac667f1d2a45c00fca683", "name": "HELLO.PAS", "at": ["C:/src"]},
 {"sha256": "c3613ec7e8b6b35e84ecbd8c27643273bef7179cc7f0bcc2c90ccb7fdbbc84d5", "name": "SQR.BAS", "at": ["C:/src"]},
-{"sha256": "3d48a96b56d50e046c9650268d3f03f4828874425f88448eae7fd1f603289cd0", "name": "HDINST.COM", "at": ["D:/hdd"]},
+{"sha256": "5f7288624f9b403b0fe033cd34e4afe18aae0bac39a974be050ab20ffa7ce746", "name": "HDINST.COM", "at": ["D:/hdd"]},
 {"sha256": "341fd4be62453c087e30ce1eb1805df0969414a9accc59c018cb7d91a0d79a7e", "name": "HDSWAP.COM", "at": ["D:/hdd"]}
 ]}

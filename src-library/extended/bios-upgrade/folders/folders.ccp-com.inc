@@ -107,6 +107,18 @@ CcpLaunchPath:
     CP 0xFF
     JP Z,CcpNotFound
 CcpLaunchFound:
+IF FolderCpm3
+; CP/M 3.9 (hc2000-cpm39): DRI's loader loads it, as CP/M 3's CCP has it do
+; (BDOS 59, Cpm3Launch in cpm39.ccp.inc), with the arguments published and
+; the person's folder back first.
+    LD DE,0x0080
+    LD C,26
+    CALL 5
+    CALL CcpPrepareArguments
+    CALL FolderRestore
+    LD DE,CcpCommandFcb
+    JP Cpm3Launch
+ELSE
 ; Load from 0x0100. CcpLoadRecords notes that at least one record arrived.
     LD HL,0x0100
     LD (CcpLoadPointer),HL
@@ -194,6 +206,7 @@ CcpLoadResetError:
     LD C,26
     CALL 5
     JP CcpError
+ENDIF
 
 ; CcpNotFound: no folder searched has the command. Print its name and "?",
 ; as the stock CCP does ("NAME?"). On the full workstation a NAME.SZ in this
@@ -257,7 +270,7 @@ CcpNotFoundName:
 ; loader's overflow probe, which is allowed to use the default DMA buffer.
 ; Tail: the text after the command word (with its leading blank), upper
 ; cased, at 0x0081; its length at 0x0080; then a CR after the last
-; character (not counted).
+; character (not counted; on CP/M 3.9 a 0, as CP/M 3's CCP ends it).
 CcpPrepareArguments:
     LD HL,(CcpCommandTail)
     LD DE,0x0081
@@ -273,7 +286,13 @@ CcpTailCopy:
     INC B
     JR CcpTailCopy
 CcpTailEnd:
+IF FolderCpm3
+; CP/M 3's CCP ends the tail with a 0, which CP/M 3's own programs (DEVICE,
+; DIR, SUBMIT, ...) parse up to.
+    XOR A
+ELSE
     LD A,13
+ENDIF
     LD (DE),A
     LD A,B
     LD (0x0080),A

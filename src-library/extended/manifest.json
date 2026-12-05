@@ -80,7 +80,7 @@
       "provenance": "house",
       "publish": "house",
       "originalBytes": 2048,
-      "originalSha256": "87d3f9edad083b79dce354b9026ea8be58e54e7c56151d230aa7cb93e4d12c1c",
+      "originalSha256": "b7c9eeaae1c3e4f2d9fc0bb587c02b342246b06060ffcd3c7f6034551d37291b",
       "description": "SNIOS.SPR, the CP/NET network I/O driver for the X0 card",
       "targets": [
         "extended-cpm22"
@@ -127,8 +127,8 @@
       "path": "src-library/extended/bios-upgrade/hdd/hdd.init.asm",
       "provenance": "house",
       "publish": "house",
-      "originalBytes": 12323,
-      "originalSha256": "0dcda9b401fa22c80986a48e7737a7af233c096ec3efdd1724802de62d20f204",
+      "originalBytes": 12341,
+      "originalSha256": "2ba5c6c40648e4b2ea28ee047a33256c0c94cb714be1642eab3ddcda66087906",
       "description": "HDDINIT.COM, installs the HDD resident under CP/M 2.2",
       "targets": [
         "extended-cpm22"
@@ -187,8 +187,8 @@
       "path": "src-library/extended/bios-upgrade/paging/ram.paged.asm",
       "provenance": "house",
       "publish": "house",
-      "originalBytes": 2930,
-      "originalSha256": "4f85504156a85cdb6e0320b1de7b3a537c870673c31de7357ea79f5f6af99bed",
+      "originalBytes": 2935,
+      "originalSha256": "e4c105d758f475c31fd15d3643a0eb05808e39174e0298dd8c1169452c0cbd3e",
       "description": "M: RAM disk firmware v1 in paged RAM (4 MiB)",
       "targets": [
         "extended-cpm22"
@@ -199,8 +199,8 @@
       "path": "src-library/extended/bios-upgrade/paging/ram.paged.v2.asm",
       "provenance": "house",
       "publish": "house",
-      "originalBytes": 2938,
-      "originalSha256": "7078699ab51656f18bc3b80c2ee75c42b0b4a44bb3ac3e4a4d1a49611d2e3cb4",
+      "originalBytes": 2943,
+      "originalSha256": "f3aa23e59fba2b4e99683b58f6ad4ce970bb58356adaa02bb30cf37b1352309c",
       "description": "M: RAM disk firmware v2 in paged RAM (8 MiB)",
       "targets": [
         "extended-cpm22"
@@ -307,8 +307,8 @@
       "path": "src-library/extended/tools/bootscr/bootscr.asm",
       "provenance": "house",
       "publish": "house",
-      "originalBytes": 6533,
-      "originalSha256": "1b3bef9236a46f85cb9fa5e7c814bbbeed4c6963bfbe6db1e2f6a4a00e07beb2",
+      "originalBytes": 6543,
+      "originalSha256": "544d774660e6fa015657112682447cbac42bbb32d1fca77a7934ddafc9323db7",
       "description": "BOOTSCR.COM, the boot screen: switch it on or off, or show it now",
       "targets": [
         "extended-cpm22"
@@ -319,8 +319,8 @@
       "path": "src-library/extended/tools/bootscr/bootsys.asm",
       "provenance": "house",
       "publish": "house",
-      "originalBytes": 6249,
-      "originalSha256": "0e2822fdb3e4d57c57a7f87aa84846ff7a5042c5da91749a7ea4048a2ec9ef29",
+      "originalBytes": 6259,
+      "originalSha256": "984090675893d8708e65d2596834f9725d8f7ff0a716f90df0e1eeec80b3f5ee",
       "description": "BOOTSCR.SYS, the boot screen the workstation's boot hook runs at 3000h on a cold boot",
       "targets": [
         "extended-cpm22"
@@ -343,8 +343,8 @@
       "path": "src-library/extended/tools/sysinfo/sysinfo.asm",
       "provenance": "house",
       "publish": "house",
-      "originalBytes": 2732,
-      "originalSha256": "0b616cfb1dabf571506694c0d574830dbf4e48a186f4536444255a3943b1438a",
+      "originalBytes": 2771,
+      "originalSha256": "0a00969f32e6667dc7d07f03854b0ce43bc5e90b515546013863e80d1d6ab45e",
       "description": "SYSINFO.COM, say what this machine is (HC2000 original or extended, COBRA), by reads only",
       "targets": [
         "original",
@@ -369,8 +369,8 @@
       "path": "src-library/extended/bios-upgrade/tape/tape.init.asm",
       "provenance": "house",
       "publish": "house",
-      "originalBytes": 5604,
-      "originalSha256": "003d59478a380515f1d0d641867922c76a0f34954673f04ba2387d2b4bb8e876",
+      "originalBytes": 5609,
+      "originalSha256": "d6417095a9f12d6ef0a85a89c96d17b6768bd07adc9eea0d7b33baf2285b8cf5",
       "description": "TAPEINIT.COM, installs the tape volume driver",
       "targets": [
         "extended-cpm22"
@@ -477,8 +477,8 @@
       "path": "src-library/extended/bios-upgrade/x6/x6.init.asm",
       "provenance": "house",
       "publish": "house",
-      "originalBytes": 3531,
-      "originalSha256": "9d83afdecb3f0f1c53a299506612dae09b67500e64bc1fa365da9bd3c4aedf22",
+      "originalBytes": 3541,
+      "originalSha256": "91a0291fa61e8854ebf4061768c278637b6cbfffd5cc87dea5acb2c4e5b1c9c2",
       "description": "NETX6.COM, start the X6 network card's driver on X5 driver unit 18 and say whether the gateway is on",
       "targets": [
         "extended-cpm22"
@@ -489,8 +489,8 @@
       "path": "src-library/extended/bios-upgrade/x6/netecho.asm",
       "provenance": "house",
       "publish": "house",
-      "originalBytes": 3511,
-      "originalSha256": "60a836c30384836a390c0ad043c16d08edc25ef5427d167c09a81d2eb6b9f310",
+      "originalBytes": 3521,
+      "originalSha256": "ff69447cda7f733df22984279e9dc9751366395221b2e6910d5dffae4e4b9503",
       "description": "NETECHO.COM, send a line to a TCP server through the X6 card and show what comes back",
       "targets": [
         "extended-cpm22"
@@ -501,8 +501,8 @@
       "path": "src-library/extended/bios-upgrade/x6/netrate.asm",
       "provenance": "house",
       "publish": "house",
-      "originalBytes": 3205,
-      "originalSha256": "de770378ee6ed24cec418a91ab811e4aa095d1d5b0340bebc20e5bc29e40d065",
+      "originalBytes": 3215,
+      "originalSha256": "617ca6f80f147d0017902d63792ed7f2b59a9aa994f05772dae5932961641b15",
       "description": "NETRATE.COM, receive or send a counted run of bytes through the X6 card, for throughput measurement",
       "targets": [
         "extended-cpm22"
@@ -513,8 +513,8 @@
       "path": "src-library/extended/bios-upgrade/x6/agent.asm",
       "provenance": "house",
       "publish": "house",
-      "originalBytes": 8395,
-      "originalSha256": "0642faf3204154a888cc31f0aa8f5a629130ee7703d2945f271d3b11e0c22245",
+      "originalBytes": 8405,
+      "originalSha256": "df0df3e1b6d2d99f022e6027080d9d7ad90a11daee189d77d40585119e15384e",
       "description": "AGENT.COM, the coding agent on the machine: its brain the X6 card's agent, its tools on the machine's drives",
       "targets": [
         "extended-cpm22"
@@ -525,8 +525,8 @@
       "path": "src-library/extended/proc/proc.asm",
       "provenance": "house",
       "publish": "house",
-      "originalBytes": 4477,
-      "originalSha256": "c42298605db3188f98d369eb016b657abea945900af5a85124603941bf24df22",
+      "originalBytes": 4483,
+      "originalSha256": "5c7bdbd56d8aa9f24365458ec78a214448549a2667d9cb8f438a30c9cc41d587",
       "description": "PROC.COM, side processes from the command line: RUN, PS, KILL, OUT, FG, SEND (and the shell's NAME &)",
       "targets": [
         "extended-cpm22"
@@ -537,8 +537,8 @@
       "path": "src-library/extended/bios-upgrade/x6/ssh.asm",
       "provenance": "house",
       "publish": "house",
-      "originalBytes": 18063,
-      "originalSha256": "d650547f4069f31010be15d74829401c0024f07f5fdc95106c5ba59258d851c1",
+      "originalBytes": 18073,
+      "originalSha256": "70568eb80f5deddea31b179d02f101d40b43a8ba22363b955b8fd234dde67750",
       "description": "SSH.COM, an SSH terminal through the X6 card: profiles in SSH.CFG, xterm output on the 64x24 HC console or the X2 VGA in each of its modes (40x30, 80x30, 160x64)",
       "targets": [
         "extended-cpm22"
@@ -669,8 +669,8 @@
       "path": "src-library/extended/tools/xjob/xjob.asm",
       "provenance": "house",
       "publish": "house",
-      "originalBytes": 2484,
-      "originalSha256": "5e37bfb0810d4d016735bad6fbf818a79b74369b0dafbe2438afc91a246eea74",
+      "originalBytes": 2494,
+      "originalSha256": "73cf2a109299e7964d1a572626a499d4381a0513c0e04a4fdfb9230599dc9b92",
       "description": "XJOB.COM, run a bounded mailbox job on the side Z80",
       "targets": [
         "extended-cpm22"

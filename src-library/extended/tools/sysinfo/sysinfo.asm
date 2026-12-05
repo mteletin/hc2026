@@ -332,18 +332,29 @@ CpmLine:
     PUSH HL
 ; CP/M 2.9 (hc2000-cpm-29) still answers 2.2 to BDOS 12, which programs test,
 ; and says its own name to call 116; a CP/M 2.2 BDOS answers 0 to a call it
-; does not have.
-    LD A,L
-    CP 0x22
-    JR NZ,CpmNumber
+; does not have. CP/M 3.9 (hc2000-cpm39) answers 3.1 and 39h the same way;
+; CP/M 3.1's BDOS answers 0FFh to 116.
     LD A,H
     OR A
     JR NZ,CpmNumber
+    LD A,L
+    LD DE,MCpm29
+    LD B,0x29
+    CP 0x22
+    JR Z,CpmOwnName
+    LD DE,MCpm39
+    LD B,0x39
+    CP 0x31
+    JR NZ,CpmNumber
+CpmOwnName:
+    PUSH DE
+    PUSH BC
     LD C,116
     CALL BDOS
-    CP 0x29
+    POP BC
+    POP DE
+    CP B
     JR NZ,CpmNumber
-    LD DE,MCpm29
     CALL Print
     POP HL
     JR CpmFlags
@@ -1063,6 +1074,7 @@ MFromRom:  DB "FROM THE SYSTEM ROM",CHAR_CR,CHAR_LF,'$'
 MFromDisk: DB "FROM DISK",CHAR_CR,CHAR_LF,'$'
 MCobra40:  DB "40/64 COLUMNS (SYSGEN OR CHRIS)",CHAR_CR,CHAR_LF,'$'
 MCpm29:    DB "2.9, COMPATIBLE WITH 2.2$"
+MCpm39:    DB "3.9, COMPATIBLE WITH 3.1$"
 MMpm:      DB ", MP/M$"
 MCpNet:    DB ", CP/NET LOADED$"
 MBanked:   DB ", BANKED$"

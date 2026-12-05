@@ -185,6 +185,9 @@ public static class HddFactoryImages
     /// The CP/M 3 C:-boot ROM loads the system from them; picking either tile starts from its image.</summary>
     public const string Cpm3VolumeName = "HC2000-CPM3-C.DSK";
     public const string Cpm3BankedVolumeName = "HC2000-CPM3-BANKED-C.DSK";
+    /// <summary>The CP/M 3 workstation's raw C: volume (hc2000-v2-cpm3-workstation-v1): CP/M 3.9, the nonbanked system in its
+    /// 3.9 layout (tools/Cpm3BootBuilder), booted by the same CP/M 3 C:-boot ROM.</summary>
+    public const string Cpm39VolumeName = "HC2000-CPM39-C.DSK";
     public const string WorkstationBootAssetPath = "disks/cpm/BOOTIMG-WS.000";
     public const string WorkstationShellAssetPath = "disks/cpm/SHELL-WS.SYS";
     /// <summary>System v2's paged BDOS (hc2000-v2-system), BDOS.SYS on the workstation's C:.</summary>

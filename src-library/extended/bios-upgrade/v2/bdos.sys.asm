@@ -19,6 +19,7 @@ BdosPaged EQU 1
 ; The system this image is: call 116's version (cpm29.inc) and VER's words
 ; (bdos.extras.inc). CP/M 3.9's image sets its own.
 SystemVersion EQU 0x29
+BdosDmaAt EQU BdosBase+0x0DAB      ; where the BDOS keeps the DMA's address
 SystemVersionWords MACRO
     DB "CP/M 2.9, COMPATIBLE WITH CP/M 2.2",13,10
     DB "PIPES, REDIRECTION, COMMAND LISTS, RUN AND COME BACK",13,10,'$'

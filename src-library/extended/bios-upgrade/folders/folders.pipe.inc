@@ -408,13 +408,13 @@ PipeNoteClearNext:
 PipeNoteStore:
     PUSH HL
     LD DE,PipeNoteBuf
-    LD C,PipeFunction+1
+    LD C,NoteInFunction
     CALL 5
     POP HL
     RET
 PipeNoteFetch:
     LD DE,PipeNoteBuf
-    LD C,PipeFunction+2
+    LD C,NoteOutFunction
     JP 5
 
 PipeEnded: DB 0

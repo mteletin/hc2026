@@ -186,7 +186,7 @@ public sealed record MachineConfiguration
                 or "hc2000-v2-paged-m-v2" or "hc2000-v2-paged-expansion-v1"
                 or "hc2000-v2-combined-workstation-v1" or "hc2000-v2-combined-workstation-v2"
                 or "hc2000-v2-paged-expansion-x5-v1" or "hc2000-v2-paged-expansion-x5-hdd-guest-v1" or "hc2000-v2-cpnet-v1"
-                or "hc2000-v2-full-workstation-v1" or "hc2000-v2-cpm3-workstation-v1")
+                or "hc2000-v2-full-workstation-v1" or "hc2000-v2-cpm3-workstation-v1" or "hc2000-v2-cpm3-cpnet-v1")
             || RomSet != "roms/hc2000/eprom-dump-hc2k-2")
             throw new ArgumentException("Select an implemented hc2000-v2 hardware profile with the bundled whole M27C512/IF1; ROM picking is unavailable.");
         if (CpuTurboMultiplier is not (1 or 2 or 4 or 8))

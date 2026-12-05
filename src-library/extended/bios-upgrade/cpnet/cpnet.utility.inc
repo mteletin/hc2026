@@ -13,6 +13,8 @@
 ; Interface:   every routine reports failure with carry set (see each one).
 ;              Reads page zero only: 0x0006 (BDOS entry address) and the
 ;              command tail at 0x0080. No BDOS calls, no state of its own.
+;              The including file sets CpNetRsx: 0 for CP/M 2.2, 1 for the
+;              CP/M 3 build (the requester check asks the RSX, BDOS 60).
 ; Provenance:  house code (hc2000-emu). Moved here from
 ;              bios/src/hc2000/upgrade/cpnet.utility.inc by
 ;              hc2000-asmlib-extensions; the move and these comments are
@@ -25,6 +27,22 @@
 ; the SNIOS at 0xBD00), it starts with JP, and bytes 9-13 are "HCNR",1.
 ; With the stock BDOS (0x0006 -> 0xC506) carry is set. Clobbers AF, B, DE,
 ; HL.
+IF CpNetRsx
+; Under CP/M 3 (CpNetRsx = 1: the NETLOGIN and NETMAP of cpnet3) the
+; requester is the RSX NDOS3: BDOS 60 with its RSX function (0x4E) answers
+; A = 0; with no NDOS3 in the chain the BDOS answers A = 0xFF. Carry as
+; above. Clobbers AF, BC, DE, HL.
+UtilityCheckRequester:
+    LD C,60
+    LD DE,UtilityRsxBlock
+    CALL 5
+    OR A
+    RET Z
+UtilityBad:
+    SCF
+    RET
+UtilityRsxBlock: DB 0x4E,0
+ELSE
 UtilityCheckRequester:
     LD HL,(6)
     LD A,H
@@ -52,6 +70,7 @@ UtilityBad:
     SCF
     RET
 UtilitySignature: DB "HCNR",1
+ENDIF
 ; UtilityTail: (0x0080) = tail length, text at 0x0081. A length of 127 or
 ; more is refused (carry); otherwise the tail gets a 0 terminator and HL
 ; is returned at its first non-space. Carry comes from UtilitySkipSpaces:

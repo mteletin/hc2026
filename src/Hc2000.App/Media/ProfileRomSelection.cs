@@ -117,6 +117,13 @@ public static class ProfileRomSelection
             return (MachineProfile.Hc2000V2Cpm3WorkstationV1, basic, cpm, if1);
         }
 
+        /// <summary>CP/NET under CP/M 3: the CP/M 3 C:-boot ROM map on the workstation's hardware with the CP/NET card.</summary>
+        public static (MachineProfile Profile, byte[] Basic, byte[] Cpm, byte[] If1) LoadCpm3CpNetV1(string assetRoot)
+        {
+            var (_, basic, cpm, if1) = LoadCpm3V1(assetRoot);
+            return (MachineProfile.Hc2000V2Cpm3CpNetV1, basic, cpm, if1);
+        }
+
         private static byte[] LoadChip(string assetRoot, string sourcePath, string expectedSha, string mismatchAdvice)
         {
             if (string.IsNullOrWhiteSpace(assetRoot)) throw new ArgumentException("Choose the asset root containing roms/hc2000/.", nameof(assetRoot));

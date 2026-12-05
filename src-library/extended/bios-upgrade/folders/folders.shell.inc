@@ -56,6 +56,7 @@ ENDIF
 ; A SUBMIT batch the warm boot kept (FolderWarm), else one SUBMIT may have
 ; just left here: the first prompt looks for it (FolderBatchLine).
     CALL FolderPublish
+IF FolderCpm3 == 0
     LD HL,(FolderBatchStash)
     LD A,L
     CPL
@@ -70,6 +71,7 @@ CcpEnterBatch:
     LD (FolderSubAt),A
     LD HL,0
     LD (FolderBatchStash),HL
+ENDIF
 ; A fresh line for the first prompt, as the stock CCP gives after a program;
 ; not into a capture (folders.pipe.inc), whose command started on one.
 IF FolderV2
@@ -190,7 +192,11 @@ CcpNotDrive:
     LD HL,CcpCommandFcb+1
     LD DE,CcpDirName
     CALL CcpMatchName
+IF FolderCpm3
+    JP Z,CcpDirCpm3
+ELSE
     JP Z,CcpDirCommand
+ENDIF
     LD HL,CcpCommandFcb+1
     LD DE,CcpTypeName
     CALL CcpMatchName
@@ -347,6 +353,31 @@ ENDIF
     LD C,2
     CALL 5
     JP CcpPrompt
+IF FolderCpm3
+; CcpDirCpm3 (CP/M 3.9): DIR with an option in brackets (DIR [FULL], DIR M:
+; [SIZE]) is CP/M 3's own DIR, which C: keeps as LST.COM (a system file in
+; user 0, so the BDOS finds it from every folder); the whole line goes to it.
+; Plain DIR is the shell's listing. The rest of the line is on the stack.
+CcpDirCpm3:
+    POP HL
+    PUSH HL
+CcpDirScan:
+    LD A,(HL)
+    OR A
+    JP Z,CcpDirCommand
+    CP '['
+    JR Z,CcpDirDri
+    INC HL
+    JR CcpDirScan
+CcpDirDri:
+    LD HL,CcpDriDir
+    LD DE,CcpCommandFcb
+    LD BC,12
+    LDIR
+    POP HL
+    JP CcpLaunch
+CcpDriDir: DB 3,"LST     COM"
+ENDIF
 ; CcpSkipSpaces: advance HL over spaces and tabs; A = first other character.
 CcpSkipSpaces:
     LD A,(HL)
@@ -381,8 +412,15 @@ INCLUDE "folders.ccp-builtins.inc"
 ; is user numbers, 0xFF-terminated. FolderDefaults writes the defaults for a
 ; drive without FOLDERS.CFG from the six names below; user areas 6 to 15 get
 ; /u6 to /u15.
+IF FolderCpm3
+; CP/M 3.9: outside the TPA, in its common stub (cpm39.layout.inc), where the
+; FOLD header at (0x0006) names them while a program runs.
+FolderMap EQU FolderMapAt
+FolderPath EQU FolderPathAt
+ELSE
 FolderMap: DEFS FolderMapLen,0
 FolderPath: DEFS FolderPathLen,0
+ENDIF
 FolderDefaultNames: DB "/",0,"/bin",0,"/etc",0,"/src",0,"/opt",0,"/sbin",0
 FolderDefaultPath:
     DB 1,5,4,0,0xFF,0xFF,0xFF,0xFF
@@ -390,6 +428,14 @@ FolderDefaultPath:
 CcpStack: DEFS 128,0
 CcpStackTop:
 CcpEnd:
+IF FolderCpm3
+; CP/M 3.9 (hc2000-cpm39): the shell is CP/M 3's transient CCP and nothing of
+; it stays. Its FOLD header is at the TPA's top (the cold start's tape area),
+; the time limit's handler in the common stub; CP/M 3's BDOS finds files in
+; user 0 itself, and the BOOT block loads the shell at every warm boot. No
+; SUBMIT batch of CP/M 2.2's kind: CP/M 3's SUBMIT feeds BDOS 10 itself.
+FolderSubAt: DB 0xFF
+ELSE
 ASSERT CcpEnd <= FolderTop
     DEFS FolderTop-CcpEnd,0
 
@@ -500,3 +546,4 @@ ENDIF
 FolderEnd:
 ASSERT FolderEnd <= FolderLimit
     DEFS FolderLimit-FolderEnd,0
+ENDIF

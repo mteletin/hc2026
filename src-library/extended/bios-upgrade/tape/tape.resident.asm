@@ -139,6 +139,9 @@ TapeIo:
     PUSH DE
     PUSH HL
     LD A,I
+    JP PE,TapeIoIff
+    LD A,I                ; an interrupt right after LD A,I clears P/V
+TapeIoIff:
     PUSH AF
     DI
     LD (TapeSavedSp),SP
@@ -178,7 +181,7 @@ TapeTransfer:
     LD BC,0x7EFD
     IN A,(C)
     LD (TapeSavedBank),A
-    LD BC,0x7DFD
+    LD B,0x7D
     IN A,(C)
     LD (TapeSavedBank+1),A
     ; Record < 128 (SPT 128: one 16 KiB page per track).
@@ -229,11 +232,11 @@ TapeTransfer:
     LD DE,0x8000
     OR A
     SBC HL,DE
-    JP C,TapeRefused
+    JR C,TapeRefused
     LD DE,0x3F81
     OR A
     SBC HL,DE
-    JP NC,TapeRefused
+    JR NC,TapeRefused
 ; Write: refuse a write-protected volume, then copy the DMA to the bounce
 ; buffer before any page is mapped.
 TapeDmaValid:
@@ -242,7 +245,7 @@ TapeDmaValid:
     JR Z,TapeMap
     LD A,(TapeProtected)
     OR A
-    JP NZ,TapeRefused
+    JR NZ,TapeRefused
     LD HL,(TapeDma)
     LD DE,TapeBounce
     LD BC,128
@@ -254,7 +257,7 @@ TapeMap:
     LD HL,(TapeFirstPage)
     LD DE,(TapeTrackValue)
     ADD HL,DE
-    JP C,TapeRefused
+    JR C,TapeRefused
     LD BC,0x7EFD
     OUT (C),L
     LD BC,0x7DFD

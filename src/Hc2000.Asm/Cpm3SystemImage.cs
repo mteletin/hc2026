@@ -20,13 +20,18 @@ public static class Cpm3SystemImage
     /// <summary>A 64K image: the relocated BDOS at <see cref="Cpm3BdosRelocator.LoadBase"/>, the BIOS at
     /// <see cref="BiosBase"/>, and each named high-byte offset rewritten. Page zero and the TPA
     /// stay zero: the BIOS writes page zero at every boot, and <c>CCP.COM</c> is loaded from disk.</summary>
-    public static byte[] Link(ReadOnlySpan<byte> bdos3Spr, ReadOnlySpan<byte> biosAtD300, ReadOnlySpan<int> feHighByteOffsets)
+    public static byte[] Link(ReadOnlySpan<byte> bdos3Spr, ReadOnlySpan<byte> biosAtD300, ReadOnlySpan<int> feHighByteOffsets) =>
+        Link(bdos3Spr, biosAtD300, feHighByteOffsets, Cpm3Layout.Cpm31);
+
+    /// <summary>The same link in <paramref name="layout"/>: the BDOS at its load base, the named high bytes on its SCB.</summary>
+    public static byte[] Link(ReadOnlySpan<byte> bdos3Spr, ReadOnlySpan<byte> biosAtD300, ReadOnlySpan<int> feHighByteOffsets,
+        Cpm3Layout layout)
     {
         if (biosAtD300.Length > BiosMaxLength)
             throw new ArgumentException($"BIOS image is {biosAtD300.Length} bytes; the link allows {BiosMaxLength} (D300-DEFF).");
 
         var image = new byte[Size];
-        Cpm3BdosRelocator.Relocate(bdos3Spr).CopyTo(image.AsSpan(Cpm3BdosRelocator.LoadBase));
+        Cpm3BdosRelocator.Relocate(bdos3Spr, layout.BdosLoad).CopyTo(image.AsSpan(layout.BdosLoad));
         biosAtD300.CopyTo(image.AsSpan(BiosBase));
 
         var seen = new HashSet<int>();
@@ -40,7 +45,7 @@ public static class Cpm3SystemImage
             if (image[address] != 0xFE)
                 throw new ArgumentException($"BIOS offset 0x{offset:X} is 0x{image[address]:X2}, not the named 0xFE high byte.");
             var field = image[address - 1];
-            var rewritten = ScbBase + field;
+            var rewritten = layout.ScbBase + field;
             image[address - 1] = unchecked((byte)rewritten);
             image[address] = unchecked((byte)(rewritten >> 8));
         }

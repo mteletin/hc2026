@@ -506,6 +506,9 @@ HddIo:
     PUSH IX
     PUSH IY
     LD A,I
+    JP PE,HddIoIff
+    LD A,I                ; an interrupt right after LD A,I clears P/V
+HddIoIff:
     PUSH AF
     DI
     CALL HddLogicalTransfer
@@ -968,6 +971,9 @@ HddSwitch:
     PUSH IX
     PUSH IY
     LD A,I
+    JP PE,HddSwitchIff
+    LD A,I                ; an interrupt right after LD A,I clears P/V
+HddSwitchIff:
     PUSH AF
     DI
     LD (HddSavedSP),SP

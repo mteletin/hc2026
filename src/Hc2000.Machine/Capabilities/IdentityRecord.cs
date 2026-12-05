@@ -92,6 +92,8 @@ public sealed class IdentityRecord : IPortDevice
         var set = CapabilityCatalog.FromProfile(name, profile.Video.TextOverlay, profile.CpuTurboMultiplier,
             profile.ExpansionDriverCount, x2, x3, x4, x6)
             ?? throw new ArgumentException($"{profile.Name} has no capability catalog entry.", nameof(profile));
+        // The CP/M 3 CP/NET workstation (hc2000-cpm3-cpnet) adds the CP/NET card to the workstation's row.
+        if (profile.CpNet) set = set.With("c-net", "true");
         var capabilities = 0u;
         foreach (var (bit, _, row, value) in Bits)
             if (value is null ? set.Has(row) : set.Get(row) == value)

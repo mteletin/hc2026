@@ -602,7 +602,28 @@ FolderPublish:
     POP BC
     OR B
     LD (4),A
+IF FolderCpm3
+; CP/M 3.9: the SCB's CCP drive and user as well, which the shell takes back
+; at the warm boot after a program (cpm39.ccp.inc), as CP/M 3's CCP does.
+    LD E,A
+    AND 0x0F
+    LD (FolderScbDrive+2),A
+    LD A,E
+    RRCA
+    RRCA
+    RRCA
+    RRCA
+    AND 0x0F
+    LD (FolderScbDrive+3),A
+    LD DE,FolderScbDrive
+    LD C,49
+    CALL 5
+    LD A,(4)
+ENDIF
     RET
+IF FolderCpm3
+FolderScbDrive: DB 0x13,0xFE,0,0  ; BDOS 49: the word ccpdrv, ccpusr
+ENDIF
 
 ; FolderLoadMap: the map and path of the current drive. FOLDERS.CFG in user 0
 ; of that drive replaces the defaults; a drive without one, or with a file
@@ -732,6 +753,10 @@ FolderDefaultsDigit:
 ; empty batch, an error or a key pressed deletes it. NZ, and FolderSubAt =
 ; 0xFF, without a batch. Clobbers everything.
 FolderBatchLine:
+IF FolderCpm3
+; CP/M 3.9: a command chained by BDOS 47 (cpm39.ccp.inc), once.
+    JP Cpm3NextLine
+ENDIF
     LD A,(FolderSubAt)
     CP 0xFF
     JR NZ,FolderBatchOpen

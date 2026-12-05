@@ -1106,6 +1106,9 @@ SCopy:
     LD (ScLen),BC
     LD (ScDir),A
     LD A,I
+    JP PE,SCopyIff
+    LD A,I                ; an interrupt right after LD A,I clears P/V
+SCopyIff:
     PUSH AF                   ; the interrupt state, in P/V
     DI
     LD BC,SPageLow

@@ -53,7 +53,7 @@ var curated = HddFactoryImages.WriteCuratedManifest(args[0], Path.Combine(args[0
     manifest.RootElement.GetProperty("sourceCommit").GetString()!, sources);
 // A separate opt-in image preserves the published curated container and its exact manifest.
 var bootImage = File.ReadAllBytes(args[2]);
-if (Convert.ToHexString(SHA256.HashData(bootImage)).ToLowerInvariant() != "2341feb887030dd40a3aee2f6bd87ae253d68379ca869a55ca8e5c1a457eebe7")
+if (Convert.ToHexString(SHA256.HashData(bootImage)).ToLowerInvariant() != "3d161ce220a166dd1e5b71da6e958da8961f13245241bfa979630d59b9d7c0dd")
     throw new InvalidDataException("C: boot payload differs from the pinned asset.");
 var container = File.ReadAllBytes(Path.Combine(args[0], HddFactoryImages.ContainerName));
 // The folder shell (hc2000-cpm-user-folders) the C: boot brings in, pinned like the boot payload.

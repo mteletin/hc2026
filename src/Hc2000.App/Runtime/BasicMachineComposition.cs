@@ -125,7 +125,7 @@ public static class BasicMachineComposition
         ArgumentNullException.ThrowIfNull(images);
         if (roms.Profile.Name != MachineProfile.Hc2000V2.Name && roms.Profile.Name != MachineProfile.Hc2000V2HddCbootV1.Name
             && roms.Profile.Name != MachineProfile.Hc2000V2HddCpm3V1.Name && roms.Profile.Name != MachineProfile.Hc2000V2BankedCpm3V1.Name
-            && roms.Profile.Name != MachineProfile.Cpm3WorkstationName)
+            && !MachineProfile.IsCpm3Workstation(roms.Profile.Name))
             throw new ArgumentException("HDD cold configuration requires the whole-chip faithful v2 or C:-boot ROM map.", nameof(roms));
         if (cpuTurbo != 1)
             throw new ArgumentException(CapabilityCatalog.TurboNotAdmitted, nameof(cpuTurbo));
@@ -141,8 +141,9 @@ public static class BasicMachineComposition
                 ? MachineProfile.Hc2000V2HddCbootV1 : MachineProfile.Hc2000V2HddV1;
         if ((adopt.Name == cpm3Name) != (roms.Profile.Name == cpm3Name) || (adopt.Name == bankedName) != (roms.Profile.Name == bankedName))
             throw new ArgumentException("CP/M 3 requires its own C:-boot ROM map and identity.", nameof(adopt));
-        if ((adopt.Name == MachineProfile.Cpm3WorkstationName) != (roms.Profile.Name == MachineProfile.Cpm3WorkstationName))
-            throw new ArgumentException("The CP/M 3 workstation requires its own CP/M 3 C:-boot ROM map.", nameof(adopt));
+        if ((MachineProfile.IsCpm3Workstation(adopt.Name) || MachineProfile.IsCpm3Workstation(roms.Profile.Name))
+            && adopt.Name != roms.Profile.Name)
+            throw new ArgumentException("A CP/M 3 workstation requires its own CP/M 3 C:-boot ROM map.", nameof(adopt));
         if (adopt.Name is not ("hc2000-v2-hdd-v1" or "hc2000-v2-hdd-cboot-v1" or "hc2000-v2-hdd-cpm3-v1" or "hc2000-v2-banked-cpm3-v1" or "hc2000-v2-combined-workstation-v1" or "hc2000-v2-combined-workstation-v2")
             && !MachineProfile.IsFullWorkstation(adopt.Name))
             throw new ArgumentException("HDD cold configuration adopts the raw HDD or the combined workstation identity.", nameof(adopt));
@@ -181,14 +182,17 @@ public static class BasicMachineComposition
         int expansionDriverCount = 2, bool x2Vga = true, bool x3Sound = true, bool x6Net = true, bool textOverlay = false,
         string mainCpuTarget = "faithful", bool x4Math = true)
     {
-        // The CP/M 3 workstation (hc2000-cpm3-devices) is the same hardware on the CP/M 3 C:-boot ROM map.
-        var cpm3 = roms.Profile.Name == MachineProfile.Cpm3WorkstationName;
+        // The CP/M 3 workstations (hc2000-cpm3-devices, and with the CP/NET card hc2000-cpm3-cpnet) are the same hardware on
+        // the CP/M 3 C:-boot ROM map.
+        var cpm3 = MachineProfile.IsCpm3Workstation(roms.Profile.Name);
         if (roms.Profile.Name != MachineProfile.Hc2000V2HddCbootV1.Name && !cpm3)
             throw new ArgumentException("The full workstation requires the whole-chip C:-boot ROM map.", nameof(roms));
         if (x6Net && expansionDriverCount < 2)
             throw new ArgumentException(CapabilityCatalog.X6NeedsDrivers, nameof(x6Net));
         var hdd = PrepareHddWholeChipV2(roms, images, textOverlay,
-            adopt: (cpm3 ? MachineProfile.Hc2000V2Cpm3WorkstationV1 : MachineProfile.Hc2000V2FullWorkstationV1) with { ExpansionDriverCount = expansionDriverCount },
+            adopt: (!cpm3 ? MachineProfile.Hc2000V2FullWorkstationV1
+                : roms.Profile.Name == MachineProfile.Cpm3CpNetName ? MachineProfile.Hc2000V2Cpm3CpNetV1
+                : MachineProfile.Hc2000V2Cpm3WorkstationV1) with { ExpansionDriverCount = expansionDriverCount },
             mainCpuTarget: mainCpuTarget);
         return new PreparedBasicMachine(hdd.Roms, hdd.InitialHdd, snapshotPolicy: hdd.SnapshotPolicy,
             x2Vga: x2Vga, x3Sound: x3Sound, x4Math: x4Math, x6Net: x6Net);

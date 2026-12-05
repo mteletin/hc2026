@@ -46,9 +46,18 @@ public static class LibraryTargets
     public static IReadOnlyList<string> IncludePaths(string libraryRoot, LibraryTarget target) =>
         [Path.Combine(libraryRoot, "shared", "targets", target.Name), Path.Combine(libraryRoot, "shared")];
 
-    /// <summary>The defines <c>--target</c> stands for: <c>TARGET</c> = the target's id and its own name = 1.</summary>
-    public static IReadOnlyDictionary<string, int> Defines(LibraryTarget target) =>
-        new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { ["TARGET"] = target.Id, [target.Define] = 1 };
+    /// <summary>The defines <c>--target</c> stands for: <c>TARGET</c> = the target's id and its own name = 1. The cpm3
+    /// target also says which nonbanked system layout its system sources build (<c>CPM39</c>: 0 CP/M 3.1, the default;
+    /// the CP/M 3.9 system builder passes 1, bios/src/hc2000/upgrade/cpm3.layout.inc).</summary>
+    public static IReadOnlyDictionary<string, int> Defines(LibraryTarget target)
+    {
+        var defines = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { ["TARGET"] = target.Id, [target.Define] = 1 };
+        if (target.Name == "cpm3") defines[Cpm39Define] = 0;
+        return defines;
+    }
+
+    /// <summary>The define that selects the CP/M 3.9 layout of the nonbanked system sources.</summary>
+    public const string Cpm39Define = "CPM39";
 
     /// <summary>The assembler options a build of <paramref name="source"/> for <paramref name="target"/> uses: the
     /// target's defines, and its search path when the source sits in a source library (a source outside one, such as a

@@ -26,8 +26,9 @@
 ; Provenance:  house code (hc2000-emu); the runtime's entry points and their
 ;              first bytes are Turbo Pascal 1.00's (turbo.asm).
 ; ===========================================================================
-X4TpAt      EQU 0xC780            ; the glue, under the BDOS (0CA00h) and above the runtime's end
-X4MbAt      EQU 0xC800            ; MBASIC's glue, the new BDOS entry
+; X4TpAt (the glue, under the BDOS and above the runtime's end), X4MbAt
+; (MBASIC's glue, the new BDOS entry) and X4GlueLimit (the BDOS's entry) are
+; the image's layout (v2.layout.inc for CP/M 2.9).
 MbFac       EQU 0x0C23            ; MBASIC's FAC: a double from here, a single its last 4 bytes
 MbArg       EQU 0x0C30            ; and the second double operand
 X4Command   EQU 0x7A9D
@@ -464,7 +465,7 @@ X4TpRight:    DS 8,0
 X4TpResult:   DS 6,0
 DEPHASE
 X4TpSize EQU $-X4TpImage
-ASSERT X4TpAt+X4TpSize <= 0xCA00
+ASSERT X4TpAt+X4TpSize <= X4GlueLimit
 
 ; ---------------------------------------------------------------------------
 ; MBASIC's glue, where it runs. A single: BCDE (E the low byte, B the
@@ -713,4 +714,4 @@ X4MbRight:    DS 8,0
 X4MbResult:   DS 8,0
 DEPHASE
 X4MbSize EQU $-X4MbImage
-ASSERT X4MbAt+X4MbSize <= 0xCA00
+ASSERT X4MbAt+X4MbSize <= X4GlueLimit

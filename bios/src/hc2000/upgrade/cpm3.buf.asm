@@ -26,11 +26,14 @@
 ;
 ; C-F share one directory BCB and one data BCB.
 ; The image builder must load this block before BDOS uses the DPHs.
-ORG 0xA900
+; CP/M 3.9 (cpm3.layout.inc) puts the block at A600, below its BDOS at AE00,
+; and M: (and the tape volume drive) share C-F's buffers and BCBs there.
+INCLUDE "cpm3.layout.inc"
+ORG BufBase
 
 ; The page-zero BDOS entry (A906): serial-number slot, then JP to the BDOS.
 TpaTop: DB 0,0,0,0,0,0
-    JP 0xB206
+    JP SystemEntry
 
 ; Directory and data buffers, one physical sector each, shared by C-F.
 DirBufCDEF: DEFS 512,0
@@ -54,9 +57,11 @@ AlvD: DEFS 129,0
 AlvE: DEFS 129,0
 AlvF: DEFS 129,0
 
-; M: uses 128-byte physical records and its own allocation vector and BCBs.
-; The transfer path must stage these buffers before mapping the page window.
+; M: uses 128-byte physical records and its own allocation vector; in 3.1
+; its own BCBs too. The transfer path stages records through the BIOS's
+; MBuffer before mapping the page window.
 AlvM:     DEFS 257,0
+IF SharedMBuffers == 0
 DirBufM:  DEFS 128,0
 DataBufM: DEFS 128,0
 BcbDirM:  DB 0xFF
@@ -69,5 +74,6 @@ BcbDataM: DB 0xFF
     DB 0,0
     DEFS 4,0
     DW DataBufM
+ENDIF
 BufEnd:
-ASSERT BufEnd <= 0xB200
+ASSERT BufEnd <= BdosLoad

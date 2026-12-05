@@ -8,8 +8,14 @@ public static class Cpm3BootVolume
     private const int BlockSize = 0x4000;
 
     /// <param name="deviceCom">DRI's DEVICE.COM, which assigns the BIOS's character devices; left off when empty.</param>
+    /// <param name="extras">More user-0 files, each of at most one block, in the next directory entries and blocks
+    /// (the CP/NET programs for CP/M 3 on the shipped C:).</param>
+    /// <param name="systemDir">Mark CCP.COM, LST.COM and the extras system files (t2'), which CP/M 3's BDOS opens from
+    /// user 0 in every user area: on CP/M 3.9 a warm boot in any folder loads the shell (CCP.COM), the shell runs
+    /// LST.COM for DIR with options (DIR [FULL]), and the extras run from any folder.</param>
     public static byte[] Build(ReadOnlySpan<byte> system, ReadOnlySpan<byte> ccp, ReadOnlySpan<byte> dirCom,
-        ReadOnlySpan<byte> deviceCom = default)
+        ReadOnlySpan<byte> deviceCom = default, IReadOnlyList<(string Name, byte[] Bytes)>? extras = null,
+        bool systemDir = false)
     {
         if (deviceCom.Length > BlockSize)
             throw new ArgumentException("Expected a DEVICE.COM of at most one block.", nameof(deviceCom));
@@ -48,6 +54,11 @@ public static class Cpm3BootVolume
         ccp.CopyTo(volume.AsSpan(4 * BlockSize));
         // Run the unmodified DRI DIR.COM as LST, avoiding the CCP built-in DIR.
         Entry(volume.AsSpan(4 * 32, 32), "LST     COM"u8, 0, (byte)(dirCom.Length / 128), [5]);
+        if (systemDir)
+        {
+            volume[2 * 32 + 10] |= 0x80;
+            volume[4 * 32 + 10] |= 0x80;
+        }
         dirCom.CopyTo(volume.AsSpan(5 * BlockSize));
         if (!deviceCom.IsEmpty)
         {
@@ -57,7 +68,33 @@ public static class Cpm3BootVolume
             volume.AsSpan(6 * BlockSize, records * 128).Fill(0x1a);
             deviceCom.CopyTo(volume.AsSpan(6 * BlockSize));
         }
+        // Directory entries from 6 on, past every fourth (the SFCBs), and blocks from 7 on.
+        var extraSlot = 6;
+        var extraBlock = 7;
+        foreach (var (name, bytes) in extras ?? [])
+        {
+            if (bytes.Length == 0 || bytes.Length > BlockSize)
+                throw new ArgumentException($"Expected {name} of one block at most.", nameof(extras));
+            if (extraSlot % 4 == 3) extraSlot++;
+            var records = (bytes.Length + 127) / 128;
+            Entry(volume.AsSpan(extraSlot * 32, 32), FcbName(name), 0, (byte)records, [(ushort)extraBlock]);
+            if (systemDir) volume[extraSlot * 32 + 10] |= 0x80;
+            volume.AsSpan(extraBlock * BlockSize, records * 128).Fill(0x1a);
+            bytes.CopyTo(volume.AsSpan(extraBlock * BlockSize));
+            extraSlot++;
+            extraBlock++;
+        }
         return volume;
+    }
+
+    private static byte[] FcbName(string name)
+    {
+        var dot = name.IndexOf('.');
+        var stem = dot < 0 ? name : name[..dot];
+        var type = dot < 0 ? "" : name[(dot + 1)..];
+        if (stem.Length is 0 or > 8 || type.Length > 3)
+            throw new ArgumentException($"{name} is not an 8.3 name.", nameof(name));
+        return System.Text.Encoding.ASCII.GetBytes(stem.ToUpperInvariant().PadRight(8) + type.ToUpperInvariant().PadRight(3));
     }
 
     private static void Entry(Span<byte> entry, ReadOnlySpan<byte> name, byte extent, byte records, ReadOnlySpan<ushort> blocks)

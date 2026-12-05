@@ -19,7 +19,11 @@
 ;              is free while a built-in runs.
 ; Provenance:  house code (hc2000-emu).
 ; ===========================================================================
+IF FolderCpm3
+LsTable  EQU Cpm3LsTable   ; CP/M 3.9: the shell is at 0x0100; its includer puts the table above it
+ELSE
 LsTable  EQU 0x0100
+ENDIF
 LsLimit  EQU 704           ; 16-byte records up to 0x2D00, below FolderBatchStash
 LsScreen EQU 64            ; the HC console's columns (the X2 VGA's: its receipt)
 

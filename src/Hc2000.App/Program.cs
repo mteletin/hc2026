@@ -662,6 +662,7 @@ public partial class MainWindow : Window
                 "hc2000-v2-hdd-cpm3-v1" => ProfileRomSelection.LoadCpm3V1(assetRoot),
                 "hc2000-v2-banked-cpm3-v1" => ProfileRomSelection.LoadCpm3BankedV1(assetRoot),
                 "hc2000-v2-cpm3-workstation-v1" => ProfileRomSelection.LoadCpm3WorkstationV1(assetRoot),
+                "hc2000-v2-cpm3-cpnet-v1" => ProfileRomSelection.LoadCpm3CpNetV1(assetRoot),
                 "hc2000-v2-hdd-cboot-v1" or "hc2000-v2-full-workstation-v1" => ProfileRomSelection.LoadWholeChipCbootV1(assetRoot),
                 _ => ProfileRomSelection.LoadWholeChipV2(assetRoot)
             });

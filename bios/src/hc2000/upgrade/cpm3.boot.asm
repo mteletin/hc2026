@@ -8,6 +8,7 @@
 ; The caller must initialize the platform (including the console ROM) first.
 ORG 0xD9C0
 INCLUDE "cpm3.time-override.inc"
+INCLUDE "cpm3.layout.inc"
     JP Boot
     JP Boot
 
@@ -16,6 +17,9 @@ INCLUDE "cpm3.time-override.inc"
 MXTPA EQU 0xFE62
 Boot:
     LD SP,StackTop
+IF CPM39
+    CALL StubWarmAt          ; CP/M 3.9's stub: a warm boot's fresh state
+ENDIF
     ; Cold boot: the guest clock is the host clock again. The volatile clock
     ; override (cpm3.time-override.inc) is RAM-only and may be stale; a warm CP/M
     ; reset does not run this entry, so it keeps the override.
@@ -73,7 +77,7 @@ ReadOk:
     ADD HL,DE
     LD (NextDma),HL
     LD A,H
-    CP 0xA9                  ; never read past the TPA (system block at A900)
+    CP BufBase >> 8          ; never read past the TPA (the system block)
     JR C,ReadLoop
 Failure:
     ; No usable CCP. The machine must not HALT: after a short delay the

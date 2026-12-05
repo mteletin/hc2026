@@ -16,13 +16,13 @@ public static class CpmUtilitiesImages
     public const string BootName = "CPM22-HC-ram-paged-upgrade.DSK";
     public const string ManifestName = "utilities-manifest.json";
     public const string ContentDirectory = "utilities-content";
-    public const string BootHash = "fc36f11ab405d41f3d700ca7e269cd2057fc16c2306e4b7438396743d714e085";
+    public const string BootHash = "78d834a104969b74803a11d49f037e537ca8a2fcfe4c430c04006d13c4e7a036";
     /// <summary>The hard-drive CP/M floppy shipped beside the canonical image, refreshed from the
     /// demo #109 image with the current HDINST resident. Pinned by size and hash like every other input: a changed or missing image fails the
     /// build, it never ships silently (hc2000-hdd-resident-floppy-asset).</summary>
     public const string HddResidentImage = "disks/cpm/CPM22-HC-HDD.DSK";
     public const int HddResidentSize = 778496;
-    public const string HddResidentHash = "decf650c04b03e45fb04dbcdca4033883355e5aee5a1bd8a77b2b2eb958b2427";
+    public const string HddResidentHash = "6ab91da6d6107d16a4b01912572722b0afb852b9584eb574357445af0295c2c2";
     private const string BaseImage = "disks/cpm/CPM22-HC.DSK";
     private const string Z80Image = "disks/cpm/CPMZ80.DSK";
     private const string Firmware = "src-library/extended/bios-upgrade/paging/ram.paged.asm";
@@ -56,10 +56,10 @@ public static class CpmUtilitiesImages
         var z80Bytes = Read(Z80Image);
         Verify(Z80Image, z80Bytes, null, "66b8e4dedc08ddd872607efaecd2c2a4bf4ec8cb3869e7f3e468f966ccf12b87");
         Verify(Rom, Read(Rom), 65536, "83e3213b049c5b849ee32e04da901eba06992d5aa1f44f76564f312c79748d2b");
-        Verify(Firmware, Read(Firmware), null, "4e087f5474273dc76d770b0dc4e16ee72362f16a45f73fab9a4d7bcfafc8b381");
+        Verify(Firmware, Read(Firmware), null, "ec3824bfae0d321140ba6c4017e469d27f0c8616109f1e409d6bd0efdea38c68");
         Verify(Builder, Read(Builder), null, "3714a75809a0bc7b6d8e8422cbcccad11b2752c0cc75f699a9229f534e1930cb");
         Verify("ram.paged.bin", File.ReadAllBytes(Path.Combine(bootDirectory, "ram.paged.bin")), 3072,
-            "9f359ef5082394bd527230d8f0e21e78fc59666b79b5cc68e9804e6e9f0daa21");
+            "f47329b2e562ffb63856e1bed00158cc1289167b77f71e57f6aa4723187747a3");
         var boot = File.ReadAllBytes(Path.Combine(bootDirectory, BootName));
         Verify(BootName, boot, 778496, BootHash);
         var fit = File.ReadAllText(Path.Combine(bootDirectory, "source-fit.txt"));

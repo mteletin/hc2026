@@ -46,7 +46,7 @@ BdosPageCall:
     CP VideoFunction
     JR Z,BdosPageVideo
 ; 113 and 114: the shell's note, 128 bytes kept here across warm boots.
-    CP PipeFunction+1
+    CP NoteInFunction
     JR NZ,BdosNoteOut
     EX DE,HL
     LD DE,StubText

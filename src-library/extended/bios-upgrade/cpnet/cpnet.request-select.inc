@@ -39,7 +39,7 @@ CpNetSelectDisk:
     PUSH BC
     PUSH DE
 ; Resolve logical drive E+1 (an explicit drive) through the SNIOS table.
-    CALL 0xBD06
+    CALL SniosBase+0x06
     LD A,(CpNetSelectedDisk)
     INC A
     CALL CpNetResolveDisk
@@ -121,7 +121,7 @@ CpNetWriteProtectDisk:
     PUSH BC
     PUSH DE
     PUSH HL
-    CALL 0xBD06
+    CALL SniosBase+0x06
     LD A,(CpNetCurrentDisk)
     INC A
     CALL CpNetResolveDisk
@@ -184,7 +184,7 @@ CpNetGetDiskParameters:
     PUSH BC
     PUSH DE
     PUSH HL
-    CALL 0xBD06
+    CALL SniosBase+0x06
     LD A,(CpNetCurrentDisk)
     INC A
     CALL CpNetResolveDisk
@@ -227,30 +227,30 @@ CpNetGetDiskParameters:
     LD HL,CpNetSessionFrame
     LD A,(HL)
     CP 1
-    JP NZ,0xBD0F
+    JP NZ,SniosBase+0x0F
     INC HL
     LD A,(CpNetSessionRequester)
     CP (HL)
-    JP NZ,0xBD0F
+    JP NZ,SniosBase+0x0F
     INC HL
     LD A,(CpNetSessionServer)
     CP (HL)
-    JP NZ,0xBD0F
+    JP NZ,SniosBase+0x0F
     INC HL
     LD A,(CpNetDiskInfoFunction)
     CP (HL)
     JR Z,CpNetDiskParametersNormal
     LD A,(HL)
     OR A
-    JP NZ,0xBD0F
+    JP NZ,SniosBase+0x0F
     INC HL
     LD A,(HL)
     CP 1
-    JP NZ,0xBD0F
+    JP NZ,SniosBase+0x0F
     INC HL
     LD A,(HL)
     CP 0xFF
-    JP NZ,0xBD0F
+    JP NZ,SniosBase+0x0F
 CpNetDiskParametersInvalid:
     POP HL
     POP DE
@@ -271,7 +271,7 @@ CpNetDiskParametersNormal:
     LD A,0xFF
 CpNetDiskInfoCheckSize:
     CP B
-    JP NZ,0xBD0F
+    JP NZ,SniosBase+0x0F
     POP HL
     POP DE
     POP BC
@@ -302,7 +302,7 @@ CpNetGetDriveVector:
     XOR A
     LD (CpNetDriveVectorIndex),A
 CpNetDriveVectorLoop:
-    CALL 0xBD06
+    CALL SniosBase+0x06
     LD A,(CpNetDriveVectorIndex)
     INC A
     CALL CpNetResolveDisk
@@ -351,37 +351,37 @@ CpNetDriveVectorLoop:
     LD HL,CpNetSessionFrame
     LD A,(HL)
     CP 1
-    JP NZ,0xBD0F
+    JP NZ,SniosBase+0x0F
     INC HL
     LD A,(CpNetSessionRequester)
     CP (HL)
-    JP NZ,0xBD0F
+    JP NZ,SniosBase+0x0F
     INC HL
     LD A,(CpNetSessionServer)
     CP (HL)
-    JP NZ,0xBD0F
+    JP NZ,SniosBase+0x0F
     INC HL
     LD A,(CpNetDriveVectorFunction)
     CP (HL)
     JR Z,CpNetDriveVectorNormal
     LD A,(HL)
     OR A
-    JP NZ,0xBD0F
+    JP NZ,SniosBase+0x0F
     INC HL
     LD A,(HL)
     CP 1
-    JP NZ,0xBD0F
+    JP NZ,SniosBase+0x0F
     INC HL
     LD A,(HL)
     CP 0xFF
-    JP NZ,0xBD0F
+    JP NZ,SniosBase+0x0F
     JR CpNetDriveVectorNext
 ; Normal reply: SIZ 1 (2 bytes), then the server's vector, low byte first.
 CpNetDriveVectorNormal:
     INC HL
     LD A,(HL)
     CP 1
-    JP NZ,0xBD0F
+    JP NZ,SniosBase+0x0F
     INC HL
     LD C,(HL)
     INC HL

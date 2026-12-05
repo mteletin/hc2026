@@ -42,19 +42,21 @@ public sealed partial class StartupHardwarePanel : UserControl
         new("hc2000-v2-paged-expansion-v1", "EXPERIMENTAL", "1G · ×16", "16 expansion CPUs", "1 GiB with sixteen side Z80 processors", true),
         new("hc2000-v2-full-workstation-v1", "WORKSTATION", "1G · C-F · M · TAPE · VGA · NET · ×16", "Full workstation",
             "CP/M from C: with 1 GiB, C: to F:, the 8 MiB M: drive, the tape, the VGA screen, sound, the network and sixteen side Z80 processors", true),
-        new("hc2000-v2-cpm3-workstation-v1", "WORKSTATION", "1G · C-F · M · VGA · NET · ×16 · CP/M 3", "CP/M 3 workstation",
-            "Nonbanked CP/M 3 from C: on the full workstation's hardware: 1 GiB, C: to F:, the 8 MiB M: drive, the VGA screen, sound, the network and sixteen side Z80 processors", true),
+        new("hc2000-v2-cpm3-workstation-v1", "WORKSTATION", "1G · C-F · M · VGA · NET · ×16 · CP/M 3.9", "CP/M 3 workstation",
+            "CP/M 3.9 (3.1 compatible) from C: on the full workstation's hardware: 1 GiB, C: to F:, the 8 MiB M: drive, the VGA screen, sound, the network and sixteen side Z80 processors", true),
         new("hc2000-v2-combined-workstation-v2", "WORKSTATION", "1G · C-F · M · TAPE · ×16", "CP/M workstation",
             "1 GiB with C: to F: hard disks, the 8 MiB M: drive, a CP/M tape volume and sixteen side Z80 processors", true),
         new("hc2000-v2-paged-expansion-x5-v1", "EXPERIMENTAL", "1G · X5", "X5 managed CPUs", "16 compute CPUs and 0–8 driver CPUs", true),
         new("hc2000-v2-paged-expansion-x5-hdd-guest-v1", "EXPERIMENTAL", "1G · X5 · HDD", "X5 and hard disk", "X5 managed CPUs and cold hard disks C: to F:", true),
-        new("hc2000-v2-cpnet-v1", "EXPERIMENTAL", "1G · ×16 · NET", "CP/NET card", "1 GiB with sixteen side Z80 processors and the CP/NET network card (gateway off by default)", true)
+        new("hc2000-v2-cpnet-v1", "EXPERIMENTAL", "1G · ×16 · NET", "CP/NET card", "1 GiB with sixteen side Z80 processors and the CP/NET network card (gateway off by default)", true),
+        new("hc2000-v2-cpm3-cpnet-v1", "EXPERIMENTAL", "1G · C-F · NET · CP/M 3", "CP/NET on CP/M 3",
+            "The CP/M 3 workstation with the CP/NET network card: NETINST on C: loads the requester as an RSX (gateway off by default)", true)
     ];
 
     /// <summary>The turbo multipliers the catalog admits for <paramref name="profile"/>: "1" alone when it admits none.</summary>
     public static IReadOnlyList<string> TurboValues(string profile)
     {
-        if (profile is "hc2000-v2-hdd-cpm3-v1" or "hc2000-v2-banked-cpm3-v1" or "hc2000-v2-cpm3-workstation-v1") return ["1"];
+        if (profile is "hc2000-v2-hdd-cpm3-v1" or "hc2000-v2-banked-cpm3-v1" || MachineProfile.IsCpm3Workstation(profile)) return ["1"];
         var set = CapabilityCatalog.FromProfile(profile) ?? throw new ArgumentException("Unknown profile " + profile, nameof(profile));
         return CapabilityCatalog.Find("cpu-turbo")!.AdmittedValues
             .Where(value => CapabilityCatalog.Validate(set.With("cpu-turbo", value)) is null).ToArray();
@@ -63,7 +65,7 @@ public sealed partial class StartupHardwarePanel : UserControl
     /// <summary>The command-line flags that build the same machine (text overlay is a display choice, not hardware).</summary>
     public static string CommandLine(string profile, int turbo = 1, int driverCount = 0, bool x2Vga = false, bool x3Sound = false, bool x4Math = false, bool x6Net = false)
     {
-        if (profile is "hc2000-v2-hdd-cpm3-v1" or "hc2000-v2-banked-cpm3-v1" or "hc2000-v2-cpm3-workstation-v1") return ""; // Startup profiles only; --cpm-cold-boot selects CP/M 2.2.
+        if (profile is "hc2000-v2-hdd-cpm3-v1" or "hc2000-v2-banked-cpm3-v1" || MachineProfile.IsCpm3Workstation(profile)) return ""; // Startup profiles only; --cpm-cold-boot selects CP/M 2.2.
         var set = CapabilityCatalog.FromProfile(profile, cpuTurbo: turbo, driverCount: driverCount, x2Vga: x2Vga, x3Sound: x3Sound, x4Math: x4Math, x6Net: x6Net) ?? throw new ArgumentException("Unknown profile " + profile, nameof(profile));
         var flags = new List<string>();
         foreach (var row in CapabilityCatalog.SurfaceRows)
@@ -383,7 +385,8 @@ public sealed partial class StartupHardwarePanel : UserControl
             }
             title.Text = Cards.First(card => card.Profile == selectedProfile).Title;
             description.Text = Describe(selectedProfile, selectedTurbo);
-            var hasCommandLine = selectedProfile is not ("hc2000-v2-hdd-cpm3-v1" or "hc2000-v2-banked-cpm3-v1" or "hc2000-v2-cpm3-workstation-v1");
+            var hasCommandLine = selectedProfile is not ("hc2000-v2-hdd-cpm3-v1" or "hc2000-v2-banked-cpm3-v1")
+                && !MachineProfile.IsCpm3Workstation(selectedProfile);
             copyCommandLine.IsEnabled = hasCommandLine;
             commandLine.Text = !hasCommandLine ? "Select this profile here: it starts from its prepared raw C: image (Media can swap it)."
                 : CommandLine(selectedProfile, selectedTurbo, selectedDriverCount, selectedX2Vga, selectedX3Sound, selectedX4Math, selectedX6Net) is { Length: > 0 } flags ? flags : "(no flags: the default machine)";
@@ -409,7 +412,8 @@ public sealed partial class StartupHardwarePanel : UserControl
         "hc2000-v2-combined-workstation-v1" => "The qualified combined CP/M workstation: the 1 GiB paged store with the 8 MiB M: (pages 0-511), four raw 8 MiB hard-disk volumes C: to F:, the CP/M tape volume on its free letter and the sixteen side Z80 processors. CPU turbo is not composed; guest software installs the C-F, tape and compute doors. Each machine allocates a contiguous 1 GiB store at Start.",
         "hc2000-v2-combined-workstation-v2" => "The qualified combined CP/M workstation: the 1 GiB paged store with the 8 MiB M: (pages 0-511), four raw 8 MiB hard-disk volumes C: to F:, the CP/M tape volume on its free letter and the sixteen side Z80 processors. C-F uses the guest driver, so the HDINST resident installs the drives in a guest session; host-side live switching is refused for this machine. CPU turbo is not composed. Each machine allocates a contiguous 1 GiB store at Start.",
         "hc2000-v2-hdd-cpm3-v1" => "Boots nonbanked CP/M 3 from its prepared raw 8 MiB C: image, which the App supplies (Media can swap it): a 42 KiB TPA (0100-A8FF). No floppy is needed.",
-        "hc2000-v2-cpm3-workstation-v1" => "The CP/M 3 workstation: the full workstation's hardware (1 GiB of paged RAM, hard disks C: to F:, the 8 MiB M: drive, the tape, the VGA screen, sound, the network card and sixteen side Z80 processors) booting nonbanked CP/M 3 from its prepared C: image, which the App supplies. The console comes up on the VGA screen (DEVICE CONOUT:=CRT moves it to the HC screen), M: is the RAM drive, a tape volume mounted from the cassette is a drive, the side processors and the sound card run XJOB and TRACKER, and NETX6, CURL and SSH reach the network; the TPA is 0100-A6FF. Each machine allocates a contiguous 1 GiB store at Start.",
+        "hc2000-v2-cpm3-workstation-v1" => "The CP/M 3 workstation: the full workstation's hardware (1 GiB of paged RAM, hard disks C: to F:, the 8 MiB M: drive, the tape, the VGA screen, sound, the network card and sixteen side Z80 processors) booting CP/M 3.9 (3.1 compatible), the nonbanked CP/M 3 with the extended CP/M's additions, from its prepared C: image, which the App supplies. The console comes up on the VGA screen (DEVICE CONOUT:=CRT moves it to the HC screen), M: is the RAM drive, a tape volume mounted from the cassette is a drive, the side processors and the sound card run XJOB and TRACKER, and NETX6, CURL and SSH reach the network; the TPA is 0100-A3FF. Each machine allocates a contiguous 1 GiB store at Start.",
+        "hc2000-v2-cpm3-cpnet-v1" => "The CP/M 3 workstation with the CP/NET network card. NETINST on C: loads the CP/NET requester as a CP/M 3 RSX, which stays across warm starts; then NETLOGIN and NETMAP as under CP/M 2.2. The host gateway is off by default: every frame is refused with no target until one is configured.",
         "hc2000-v2-banked-cpm3-v1" => "Boots banked CP/M 3 (CP/M Plus) from its prepared raw 8 MiB C: image, which the App supplies (Media can swap it): two 64 KiB banks switched on port 8F, the system in bank 0 and common memory, a 48 KiB TPA (0100-BFFF) in bank 1. No floppy is needed.",
         "hc2000-v2-hdd-cboot-v1" => "64 KiB RAM, the raw HDD controller and the direct-C:-boot CP/M ROM. At power-on and at every reset the machine enters the CP/M boot stub, which loads the boot image from C: and starts CP/M there - no floppy needed. C: must keep its boot image; guest writes go to private copies, never to installed images.",
         "hc2000-v2-full-workstation-v1" => "The full workstation: CP/M boots from C: at power-on and at every reset, into the folder shell, with 1 GiB of paged RAM, hard disks C: to F:, the 8 MiB M: drive, the CP/M tape volume, the VGA screen, sound, the network card with the gateway on and sixteen side Z80 processors. The drives run from paged RAM, so CP/M programs keep the stock TPA. Live HDD switching and snapshots are unavailable. Each machine allocates a contiguous 1 GiB store at Start.",

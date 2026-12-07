@@ -81,7 +81,33 @@ public sealed class GameLinkServer : IAsyncDisposable, IDisposable
     public int InputDelayFrames { get; }
     public int ChecksumIntervalFrames { get; }
     public IPEndPoint ListenEndPoint { get; private set; }
-    public string AddressText => $"{(ListenEndPoint.Address.Equals(IPAddress.Any) ? "127.0.0.1" : ListenEndPoint.Address)}:{ListenEndPoint.Port}";
+    public string AddressText => $"{AdvertisedHost()}:{ListenEndPoint.Port}";
+
+    // The advertised host is worked out at most every AdvertisedHostTtl: an adapter scan is slow, and the directory
+    // asks for it under its lock, which the emulation thread takes for DIR_LIST and SET_META.
+    private static readonly TimeSpan AdvertisedHostTtl = TimeSpan.FromSeconds(30);
+    private string? advertisedHost;
+    private long advertisedHostAt;
+    private int advertisedHostRefreshing;
+
+    private string AdvertisedHost()
+    {
+        var cached = Volatile.Read(ref advertisedHost);
+        if (cached is null) return RefreshAdvertisedHost();
+        // Stale: this call keeps the last answer and a background task asks the adapters again.
+        if (Environment.TickCount64 - Interlocked.Read(ref advertisedHostAt) >= (long)AdvertisedHostTtl.TotalMilliseconds
+            && Interlocked.Exchange(ref advertisedHostRefreshing, 1) == 0)
+            _ = Task.Run(() => { try { RefreshAdvertisedHost(); } finally { Volatile.Write(ref advertisedHostRefreshing, 0); } });
+        return cached;
+    }
+
+    private string RefreshAdvertisedHost()
+    {
+        var fresh = ResolveAdvertisedHost(ListenEndPoint.Address);
+        Volatile.Write(ref advertisedHost, fresh);
+        Interlocked.Exchange(ref advertisedHostAt, Environment.TickCount64);
+        return fresh;
+    }
 
     // Observable diagnostics for tests & UI.
     public int DriftDetectedCount { get; private set; }
@@ -90,8 +116,69 @@ public sealed class GameLinkServer : IAsyncDisposable, IDisposable
     public int AuthorityHandoversCount { get; private set; }
     public uint CurrentFrame { get { lock (gate) return nextBroadcastFrame; } }
     public byte AuthoritySlot { get { lock (gate) return authoritySlot; } }
+    public byte ActivePlayerCount { get { lock (gate) return CountActiveLocked(); } }
+    public byte ConnectedPlayerCount
+    {
+        get
+        {
+            lock (gate)
+            {
+                byte count = 0;
+                foreach (var p in peers)
+                    if (p is not null && !p.Disconnected) count++;
+                return count;
+            }
+        }
+    }
+
+    public Func<GameDirectoryQuery, IPEndPoint?, GameDirectoryReply?>? DirectoryQueryHandler { get; set; }
+    public Action<GameDirectoryGoodbye, IPEndPoint?>? DirectoryGoodbyeHandler { get; set; }
+    public Func<TcpClient, NetworkStream, byte[], CancellationToken, Task>? WorldConnectionHandler { get; set; }
 
     public event Action<GameLinkSessionUpdate>? SessionChanged;
+
+    // The house network's address: an adapter that is up, not loopback or a tunnel, preferring one with a default
+    // gateway and not a virtual switch (Hyper-V, WSL, Docker, VirtualBox, VMware, bridges), whose addresses other
+    // machines cannot reach; any IPv4 one otherwise.
+    private static string ResolveAdvertisedHost(IPAddress bindAddress)
+    {
+        if (!bindAddress.Equals(IPAddress.Any) && !bindAddress.Equals(IPAddress.IPv6Any))
+            return bindAddress.ToString();
+        try
+        {
+            string? fallback = null;
+            var best = -1;
+            string? chosen = null;
+            foreach (var ni in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (ni.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up) continue;
+                if (ni.NetworkInterfaceType is System.Net.NetworkInformation.NetworkInterfaceType.Loopback
+                    or System.Net.NetworkInformation.NetworkInterfaceType.Tunnel) continue;
+                var properties = ni.GetIPProperties();
+                var hasGateway = properties.GatewayAddresses.Any(g => g.Address.AddressFamily == AddressFamily.InterNetwork
+                    && !g.Address.Equals(IPAddress.Any));
+                var score = (hasGateway ? 2 : 0) + (IsVirtualAdapter(ni) ? 0 : 1);
+                foreach (var ua in properties.UnicastAddresses)
+                {
+                    if (ua.Address.AddressFamily != AddressFamily.InterNetwork || IPAddress.IsLoopback(ua.Address)) continue;
+                    fallback ??= ua.Address.ToString();
+                    if (score > best) { best = score; chosen = ua.Address.ToString(); }
+                    break;
+                }
+            }
+            return chosen ?? fallback ?? "127.0.0.1";
+        }
+        catch { }
+        return "127.0.0.1";
+    }
+
+    private static bool IsVirtualAdapter(System.Net.NetworkInformation.NetworkInterface ni)
+    {
+        var text = (ni.Name + " " + ni.Description).ToLowerInvariant();
+        return text.Contains("vethernet") || text.Contains("hyper-v") || text.Contains("wsl") || text.Contains("docker")
+            || text.Contains("virtualbox") || text.Contains("vmware") || text.Contains("vmnet") || text.Contains("virbr")
+            || text.StartsWith("br-", StringComparison.Ordinal) || text.StartsWith("veth", StringComparison.Ordinal);
+    }
 
     public GameLinkServer(IPAddress? bindAddress = null, int port = 0, int inputDelayFrames = 2, int checksumIntervalFrames = 5)
     {
@@ -112,6 +199,7 @@ public sealed class GameLinkServer : IAsyncDisposable, IDisposable
             if (started || disposed) return;
             listener.Start();
             ListenEndPoint = (IPEndPoint)listener.LocalEndpoint;
+            _ = AdvertisedHost();   // the adapter scan once now, not under the directory's lock later
             started = true;
             acceptLoop = Task.Run(() => AcceptLoopAsync(cts.Token));
         }
@@ -147,7 +235,33 @@ public sealed class GameLinkServer : IAsyncDisposable, IDisposable
         {
             var stream = tcp.GetStream();
             var first = await GameLinkProtocol.ReadFrameAsync(stream, ct).ConfigureAwait(false);
-            if (first is null || first.Value.Type != GameLinkMessageType.Hello)
+            if (first is null)
+            {
+                tcp.Dispose();
+                return;
+            }
+            if (first.Value.Type == GameLinkMessageType.DirectoryQuery)
+            {
+                var query = GameLinkProtocol.DecodeDirectoryQuery(first.Value.Payload);
+                var reply = DirectoryQueryHandler?.Invoke(query, tcp.Client.RemoteEndPoint as IPEndPoint);
+                if (reply is not null)
+                    await GameLinkProtocol.WriteFrameAsync(stream, GameLinkMessageType.DirectoryReply, GameLinkProtocol.EncodeDirectoryReply(reply), ct).ConfigureAwait(false);
+                tcp.Dispose();
+                return;
+            }
+            if (first.Value.Type == GameLinkMessageType.DirectoryGoodbye)
+            {
+                var goodbye = GameLinkProtocol.DecodeDirectoryGoodbye(first.Value.Payload);
+                DirectoryGoodbyeHandler?.Invoke(goodbye, tcp.Client.RemoteEndPoint as IPEndPoint);
+                tcp.Dispose();
+                return;
+            }
+            if (first.Value.Type == GameLinkMessageType.WorldHello && WorldConnectionHandler is { } worldHandler)
+            {
+                await worldHandler(tcp, stream, first.Value.Payload, ct).ConfigureAwait(false);
+                return;
+            }
+            if (first.Value.Type != GameLinkMessageType.Hello)
             {
                 tcp.Dispose();
                 return;

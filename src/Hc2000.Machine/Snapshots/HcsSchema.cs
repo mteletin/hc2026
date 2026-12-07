@@ -212,7 +212,16 @@ public abstract class HcsSchema(string profileId, uint profileVersion, JsonEleme
         string[] words = ["af", "bc", "de", "hl", "ix", "iy", "sp", "pc", "afShadow", "bcShadow", "deShadow", "hlShadow", "wz"];
         string[] bytes = ["i", "r", "q"];
         string[] booleans = ["iff1", "iff2", "halted", "intLine", "nmiPending", "lastLdAiOrR", "nmosLdAirInterruptBug"];
-        Fields(cpu, [.. words, .. bytes, .. booleans, "im", "eiDelay", "tStates", "modelId", "modelVersion"]);
+        var hasZ180 = cpu.TryGetProperty("z180", out var z180Elem);
+        var hasEz80 = cpu.TryGetProperty("ez80", out var ez80Elem);
+        if (hasZ180 && z180Elem.ValueKind != JsonValueKind.Object) Error(HcsError.InvalidFormat, "z180");
+        if (hasEz80 && ez80Elem.ValueKind != JsonValueKind.Object) Error(HcsError.InvalidFormat, "ez80");
+        if (hasZ180 && hasEz80) Error(HcsError.InvalidFormat, "cpu");
+        Fields(cpu, hasZ180
+            ? [.. words, .. bytes, .. booleans, "im", "eiDelay", "tStates", "modelId", "modelVersion", "z180"]
+            : hasEz80
+                ? [.. words, .. bytes, .. booleans, "im", "eiDelay", "tStates", "modelId", "modelVersion", "ez80"]
+                : [.. words, .. bytes, .. booleans, "im", "eiDelay", "tStates", "modelId", "modelVersion"]);
         if (Text(cpu.GetProperty("modelId")) != (UsesCpuFrontiers ? "nmos-z80-frontier" : "nmos-z80") || UInt(cpu.GetProperty("modelVersion")) != 1) Error(HcsError.UnsupportedVersion, "cpu");
         foreach (string k in words) UInt(cpu.GetProperty(k), 65535);
         foreach (string k in bytes) UInt(cpu.GetProperty(k), 255);

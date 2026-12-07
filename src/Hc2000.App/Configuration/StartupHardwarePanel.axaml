@@ -21,6 +21,12 @@
                      Text="CPU turbo: original speed only. Turbo is available on the 64 KiB machines."/>
           <TextBlock Name="TurboResetNote" Classes="muted" IsVisible="False"
                      Text="Turbo is only available on the 64 KiB machines, so it was set back to 1x."/>
+          <StackPanel Name="CpuArchRow" Spacing="6" IsVisible="False">
+            <TextBlock Classes="muted" Text="CPU architecture"/>
+            <StackPanel Name="CpuArchSegments" Orientation="Horizontal" Spacing="6"/>
+            <TextBlock Classes="muted" TextWrapping="Wrap"
+                       Text="Z180 and eZ80 boot the workstation's CP/M and run SYSINFO and their demos (Z180DEMO, EZRUN EZDEMO); other programs are not checked on them yet."/>
+          </StackPanel>
           <StackPanel Name="DriverRow" Spacing="10" IsVisible="False">
             <TextBlock Classes="subsectionTitle" Text="Expansion cards (X0–X5)"/>
             <TextBlock Classes="muted" TextWrapping="Wrap"

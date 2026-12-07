@@ -52,6 +52,19 @@ public sealed record MachineConfiguration
         init { if (value is { } target) MainCpuTarget = target; }
     }
 
+    /// <summary>Main CPU architecture: "z80" (the default), or "z180" or "ez80" on the full workstation and the CP/M 3.9
+    /// workstations.</summary>
+    [JsonIgnore]
+    public string CpuArchitecture { get; init; } = "z80";
+
+    [JsonPropertyName("cpuArchitecture")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? CpuArchitectureJson
+    {
+        get => string.Equals(CpuArchitecture, "z80", StringComparison.OrdinalIgnoreCase) ? null : CpuArchitecture;
+        init { if (value is { } arch) CpuArchitecture = arch; }
+    }
+
     /// <summary>Full-X5 driver roster; zero for all other profiles and legacy settings.</summary>
     [JsonIgnore]
     public int ExpansionDriverCount { get; init; }
@@ -193,6 +206,12 @@ public sealed record MachineConfiguration
             throw new ArgumentException(CapabilityCatalog.NoMapping);
         if (CpuTurboMultiplier != 1 && Profile is not ("hc2000-v2" or "hc2000-v2-ram-banks-v1"))
             throw new ArgumentException(CapabilityCatalog.TurboNotAdmitted);
+        if (!string.Equals(CpuArchitecture, "z80", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(CpuArchitecture, "z180", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(CpuArchitecture, "ez80", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("Unsupported CPU architecture; expected z80, z180, or ez80.");
+        if (!string.Equals(CpuArchitecture, "z80", StringComparison.OrdinalIgnoreCase) && !MachineProfile.IsFullWorkstation(Profile))
+            throw new ArgumentException("The Z180 and the eZ80 run on the full workstation and the CP/M 3.9 workstations only; other profiles use the NMOS Z80.");
         if (Scale > 8) throw new ArgumentException("Implemented scale is 0 (Fit) or 1–8.");
         if (!Hdd.IsEmpty && Profile is not ("hc2000-v2-hdd-v1" or "hc2000-v2-paged-expansion-x5-hdd-guest-v1" or "hc2000-v2-hdd-cboot-v1" or "hc2000-v2-hdd-cpm3-v1" or "hc2000-v2-banked-cpm3-v1"
                 or "hc2000-v2-combined-workstation-v1" or "hc2000-v2-combined-workstation-v2")

@@ -1,0 +1,43 @@
+# SPRITE: graphical pixel-art and texture studio
+
+SPRITE is a mouse-driven pixel-art, 16 x 16 sprite and 32 x 32
+tileable texture editor for the [X2 VGA card](dev/X2) (Mode 1,
+640 x 480, 256 colours) and [the mouse](dev/MOUSE).
+
+## Starting it
+```
+SPRITE           edit ART (default name)
+SPRITE BRICKS    open BRICKS.SPR or start a new one
+```
+
+## Mouse and keyboard controls
+The hardware mouse pointer turns into a crosshair over the canvas
+and an arrow over the toolbars and palette.
+
+| action | control |
+|---|---|
+| paint / tool | Left click or drag on canvas |
+| pick colour | Right click on canvas (or 5 PICK) |
+| set FG / BG | Left / right click palette swatch |
+| cycle colour | Mouse wheel or [ and ] |
+| tools 1-5 | PEN, LINE, RECT, FILL, PICK |
+| symmetry | X (mirror X), Y (mirror Y) |
+| grid / undo | G (toggle grid), U (undo), C (clear) |
+| save / load | S (.SPR), L (load .SPR) |
+| export | W (.TEX for HCWLD), I (.INC for HCASM) |
+| quit | QUIT button, Q, Esc or EDIT |
+
+## Live previews
+The right panel shows both a 1:1 preview and a 2 x 2 tiled preview
+updating live as you draw, making seamless 32 x 32 wall and floor
+textures easy to craft.
+
+## Export formats
+| file | use |
+|---|---|
+| NAME.SPR | lossless binary (reloadable in SPRITE) |
+| NAME.TEX | W3D v1 colour + texture rows for [HCWLD](cpm/HCWLD) |
+| NAME.INC | Z80 DB palette-index table for [HCASM](asm/HCASM) |
+
+## Source
+`C:/src/SPRITE.ASM` builds on the machine with `HCASM SPRITE V2`.

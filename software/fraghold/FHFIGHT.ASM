@@ -160,6 +160,8 @@ wp_fire:
     DEC A
     LD (IY+PL_COOL),A
     LD (IY+PL_FIRE),4
+    LD A,0xFF
+    LD (G_VLOS),A         ; no line of sight drawn for this shot yet
     LD A,(IY+PL_NUM)
     LD (G_WHO),A
     CALL wp_sound
@@ -536,6 +538,20 @@ wtr_next:
     LD DE,(G_SZ)
     ADD HL,DE
     LD (G_EZ),HL
+    ; the pellets of one shot that reach the same player share the first
+    ; one's line of sight: seven lines drawn to the same player for one
+    ; shotgun blast made its tick outgrow a frame
+    LD A,(G_HIT)
+    LD HL,G_VLOS
+    CP (HL)
+    INC HL
+    JR NZ,wtr_los
+    LD A,(HL)
+    RRA                   ; CF = that line's answer
+    JR wtr_seen
+wtr_los:
+    DEC HL
+    LD (HL),A
     LD HL,(G_SX)
     PUSH HL
     LD HL,(G_SY)
@@ -549,6 +565,9 @@ wtr_next:
     LD (G_SY),HL
     POP HL
     LD (G_SX),HL
+    SBC A,A
+    LD (G_VLOS+1),A       ; the answer, for the shot's other pellets
+wtr_seen:
     RET NC
     LD A,0xFF             ; a wall between
     LD (G_HIT),A

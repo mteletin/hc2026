@@ -1,0 +1,91 @@
+# The eZ80 processor
+
+The full workstation can run a Zilog eZ80 main processor instead
+of the NMOS Z80 or Z180: pick eZ80 (24-bit ADL) under CPU
+architecture in the App's Startup Hardware panel, on the full
+workstation (CP/M 2.9) or a CP/M 3.9 workstation. Classic profiles
+stay on the NMOS Z80, and all sixteen side processors and
+expansion devices stay Z80.
+
+The eZ80 is a dual-mode, pipelined 8/24-bit processor. At power-on
+it starts in 16-bit Z80 mode (ADL=0, MBASE=00h), where CP/M 2.9
+and CP/M 3.9 boot and run documented Z80 code in fewer clock
+cycles than on the NMOS Z80. SYSINFO and EZRUN with EZDEMO are
+checked on it; other programs are not checked on the eZ80 yet.
+Programs that switch into 24-bit ADL mode get a flat 16 MiB
+linear address space with no bank switching.
+
+## Detecting the eZ80
+
+Read the machine identity record at ports 609Dh..6F9Dh (see
+[The extended HC2000](hw/HARDWARE)). Capability bit 29 (byte 10,
+bit 5, mask 20h) is set when the main CPU is an eZ80. SYSINFO
+prints `CPU EZ80` under FEATURES and `EZ80 (24-BIT ADL, 16M)` on
+the CPU line.
+
+## Dual-Mode Architecture
+
+| Mode | Registers | Stack | Address Space |
+| --- | --- | --- | --- |
+| Z80 (ADL=0) | 16-bit pairs | SPS | 64 KiB in MBASE bank |
+| ADL (ADL=1) | 24-bit pairs | SPL | 16 MiB flat linear |
+
+In Z80 mode, every 16-bit address is combined with the 8-bit MB
+(MBASE) register to form a 24-bit address `{MB, addr16}`. Bank 0
+(000000h..00FFFFh) maps directly onto HC2000 base RAM, ROM, ULA
+screen, and the paged RAM window.
+
+## Linear 16 MiB Memory Map
+
+| Range | Size | Purpose |
+| --- | --- | --- |
+| 000000h-00FFFFh | 64 KiB | Bank 0: CP/M 2.9/3.9, ROM, ULA |
+| 010000h-03FFFFh | 192 KiB | Extra MBASE Z80 banks |
+| 040000h-DFFFFFh | 13.75 MiB | Flat 24-bit ADL code, heap, SPL |
+| E00000h-FFFFFFh | 2 MiB | Extended ADL RAM / runtime |
+
+## Mixed-Mode Suffixes
+
+| Suffix | Byte | L | IL | Use |
+| --- | --- | --- | --- | --- |
+| .SIS | 40h | 16b | 16b | CALL.SIS ADL to Z80 |
+| .LIS | 49h | 24b | 16b | RET.L back to caller |
+| .SIL | 52h | 16b | 24b | CALL.SIL Z80 to ADL |
+| .LIL | 5Bh | 24b | 24b | 24-bit LD in Z80 |
+
+## New eZ80 Instructions
+
+- `LEA rr, IX+d` / `LEA rr, IY+d`: load 24-bit effective address.
+- `PEA IX+d` / `PEA IY+d`: push 24-bit effective address on stack.
+- `LD rr, (HL)` / `LD (HL), rr`: 24-bit indirect register loads.
+- `LD rr, (IX+d)` / `LD (IX+d), rr`: 24-bit indexed loads/stores.
+- `MLT BC|DE|HL|SP`: 6-cycle 8x8 unsigned multiply (zeros U byte).
+- `TST`, `TSTIO`, `IN0`, `OUT0`, `OTIM*`, `OTDM*`, `SLP`.
+- `INI2*`, `IND2*`, `OUTI2*`, `OUTD2*`, `INIRX`, `OTIRX`.
+- `LD MB, A` (ADL only), `LD A, MB`, `STMIX`, `RSMIX`, `LD I, HL`.
+
+## Running .EZ8 Programs with EZRUN
+
+Native 24-bit ADL executables use a 32-byte `"EZ8\0"` header and
+run from CP/M via `C:/bin/EZRUN.COM`:
+
+```
+EZRUN EZDEMO
+```
+
+EZRUN loads the binary to its 24-bit load address (default
+040000h), zeroes BSS, installs a Bank-0 CP/M BDOS trampoline at
+000B00h (with bounce buffer 000800h..000AFFh), calls the ADL entry
+point via `CALL.SIL`, and returns to CP/M on `RET.L`.
+
+From ADL code, call CP/M BDOS by copying arguments into 000800h
+and executing `CALL.SIS 0B00h`.
+
+## Assembling eZ80 Programs
+
+The host assembler (`hc asm --cpu ez80`) takes `CPU EZ80`,
+`ASSUME ADL=0` or `ADL=1`, the mode suffixes, `LEA`, `PEA` and
+`DL` (24-bit data). [HCASM](asm/HCASM) on the HC2000 takes `DL`
+and the eZ80 instructions without operands, but not yet `ASSUME`,
+the suffixes, `LEA` or `PEA`, so EZDEMO and EZRUN are assembled
+on the host. See `C:/src/EZDEMO.ASM` and `C:/src/EZRUN.ASM`.

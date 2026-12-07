@@ -16,13 +16,33 @@ public sealed class FloppyController
     public byte Latch { get; private set; }
     public bool MotorTimerRunning { get; private set; }
     public bool DriveB80TrackJumper { get; }
+    /// <summary>The board's timing at the faithful clock (what a snapshot records).</summary>
     public FdcTiming Timing { get; }
     /// <summary>Opt-in fdc.instant profile upgrade; faithful timing is the default.</summary>
     public bool Instant { get; }
 
+    private readonly CpuDeviceTimeAdapter? cpuClock;
+    private (long, long) scaledFor = (5, 1);
+    private FdcTiming scaled;
+
+    /// <summary>The timing the board runs at now: <see cref="Timing"/> as the main CPU's current clock sees it
+    /// (<see cref="FdcTiming.ForCpu"/>), so a live speed switch carries the drive along.</summary>
+    public FdcTiming CurrentTiming
+    {
+        get
+        {
+            var rate = cpuClock is { Mapper: var mapper } ? (mapper.Numerator, mapper.Denominator) : (5L, 1L);
+            if (rate != scaledFor) { scaled = Timing.ForCpu(rate.Item1, rate.Item2); scaledFor = rate; }
+            return scaled;
+        }
+    }
+
     /// <remarks>Reserves stable IDs base..base+5 (FDC, motor, four seek engines). No decoder or DMA path lives here.</remarks>
+    /// <param name="cpuClock">The main CPU's clock (null: the faithful clock): the board's mechanics follow its master
+    /// ticks per T-state, and a live switch carries what is in flight over (hc2000-accelerated-clock-domains).</param>
     public FloppyController(DeviceScheduler scheduler, int stableDeviceId, FloppyDrive driveA, FloppyDrive driveB,
-        FdcTiming? timing = null, bool driveB80TrackJumper = false, bool instant = false)
+        FdcTiming? timing = null, bool driveB80TrackJumper = false, bool instant = false,
+        CpuDeviceTimeAdapter? cpuClock = null)
     {
         this.scheduler = scheduler;
         Instant = instant;
@@ -30,9 +50,35 @@ public sealed class FloppyController
         DriveA = driveA; DriveB = driveB;
         DriveB80TrackJumper = driveB80TrackJumper;
         Timing = timing ?? new(); Timing.Validate();
+        scaled = Timing;
+        this.cpuClock = cpuClock;
         motorDeviceId = checked(stableDeviceId + 1);
         scheduler.RegisterDevice(motorDeviceId, _ => { MotorTimerRunning = false; UpdateMotors(); });
-        Fdc = new(scheduler, stableDeviceId, DriveFor, Timing, instant);
+        Fdc = new(scheduler, stableDeviceId, DriveFor, Timing, instant, () => CurrentTiming);
+        if (cpuClock is not null) cpuClock.MapperInstalled += Retime;
+    }
+
+    // A live speed switch, at its boundary: every floppy deadline in flight (the controller's phase, a step, the head's
+    // unload, the motor's tail) moves to as many of the CPU's T-states away as it was, the byte and step clocks go on at
+    // the new rate from there, and each turning disk keeps its angle. A command in flight ends as it would have.
+    private void Retime(CpuTimeMapper from, CpuTimeMapper to)
+    {
+        if (Instant) return;
+        // Master ticks at the new clock for one at the old: (to.N / to.D) / (from.N / from.D).
+        var numerator = checked(to.Numerator * from.Denominator);
+        var denominator = checked(to.Denominator * from.Numerator);
+        if (numerator == denominator) return;
+        var now = scheduler.Now;
+        long Scale(long due) => due <= now ? due : checked(now + Math.Max(1, FdcTiming.Ceil((Int128)(due - now) * numerator, denominator)));
+        var before = Timing.ForCpu(from.Numerator, from.Denominator);
+        foreach (var item in scheduler.PendingEvents.Where(e => e.DeviceId == motorDeviceId))
+        {
+            scheduler.Cancel(item.InsertionSequence);
+            scheduler.Schedule(item with { DueTick = Scale(item.DueTick), InsertionSequence = 0, DueTime = null });
+        }
+        Fdc.Retime(Scale);
+        DriveA.Retime(now, before, CurrentTiming);
+        DriveB.Retime(now, before, CurrentTiming);
     }
 
     private FloppyDrive? DriveFor(int unit) => unit switch
@@ -62,7 +108,7 @@ public sealed class FloppyController
         else if (wasHeld)
         {
             scheduler.InvalidateDevice(motorDeviceId);
-            scheduler.Schedule(new(checked(scheduler.Now + Timing.MotorTicks), EventPhase.Controller,
+            scheduler.Schedule(new(checked(scheduler.Now + CurrentTiming.MotorTicks), EventPhase.Controller,
                 motorDeviceId, 0, scheduler.Generation(motorDeviceId))); // discharge tail, due in absolute time
             MotorTimerRunning = true;
         }

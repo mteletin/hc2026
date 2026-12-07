@@ -8,6 +8,9 @@ public enum FdcPhase { Reset, Command, Execution, Result }
 /// <summary>Polled non-DMA 8272. RDY/DACK are tied high; INT/DRQ do not reach the CPU. No host I/O or memory access.</summary>
 public sealed class Fdc8272
 {
+    /// <summary>An MFM ID field (sync, address mark, CHRN, CRC: 22 bytes) and GAP2 with the data field's sync and
+    /// address mark (22 + 12 + 4 bytes): what passes under the head between a sector's ID and its first data byte.</summary>
+    internal const int IdToDataBytes = 60;
     private const int SearchDone = 1, ByteDeadline = 2, NoData = 3, IdDone = 4, Unload = 5, FormatStart = 6, SectorEnd = 7, NoAddressMark = 8;
     private readonly DeviceScheduler scheduler;
     private readonly int deviceId;
@@ -67,12 +70,36 @@ public sealed class Fdc8272
 
     private bool Ready(int driveUnit) => DriveReady?.Invoke(driveUnit) ?? true;
 
+    // The unit's timing as the main CPU's clock sees it now (FdcTiming.ForCpu): the board's own when it has one.
     private FdcTiming TimingOf(int driveUnit)
     {
-        if (TimingForUnit?.Invoke(driveUnit) is not { } own) return timing;
+        var now = current?.Invoke() ?? timing;
+        if (TimingForUnit?.Invoke(driveUnit) is not { } own) return now;
         if (own.MasterHz != timing.MasterHz) throw new InvalidOperationException("A unit's FdcTiming must keep the controller's MasterHz.");
         own.Validate();
-        return own;
+        return ReferenceEquals(now, timing) ? own : own with { MasterHz = now.MasterHz };
+    }
+
+    private readonly Func<FdcTiming>? current;
+
+    /// <summary>A live speed switch (FloppyController.Retime): the controller's deadlines in flight, its steppers' and
+    /// its heads' unloads move by <paramref name="scale"/>, and the byte and step clocks go on from there at the new
+    /// timing.</summary>
+    internal void Retime(Func<long, long> scale)
+    {
+        if (instant) return;
+        foreach (var item in scheduler.PendingEvents.Where(e => e.DeviceId == deviceId || e.DeviceId >= deviceId + 2 && e.DeviceId <= deviceId + 5))
+        {
+            scheduler.Cancel(item.InsertionSequence);
+            var token = scheduler.Schedule(item with { DueTick = scale(item.DueTick), InsertionSequence = 0, DueTime = null });
+            for (var u = 0; u < unloadTokens.Length; u++)
+                if (unloadTokens[u] == item.InsertionSequence) unloadTokens[u] = token;
+        }
+        if (byteClock is { } bytes)
+            byteClock = new(scale(bytes.WholeTicks), checked(TimingOf(unit).MasterHz * 8), bytes.Denominator);
+        for (var u = 0; u < seekClocks.Length; u++)
+            if (seekClocks[u] is { } steps)
+                seekClocks[u] = new(scale(steps.WholeTicks), checked(TimingOf(u).MasterHz * StepCycles), steps.Denominator);
     }
 
     private void NotifyInterrupt()
@@ -135,9 +162,11 @@ public sealed class Fdc8272
         lastSt0, lastSt1, lastSt2, lastSt3, Array.AsReadOnly((byte[])pcn.Clone()),
         Array.AsReadOnly(interrupts.ToArray()));
 
-    internal Fdc8272(DeviceScheduler scheduler, int deviceId, Func<int, FloppyDrive?> selectedDrive, FdcTiming timing, bool instant)
+    internal Fdc8272(DeviceScheduler scheduler, int deviceId, Func<int, FloppyDrive?> selectedDrive, FdcTiming timing, bool instant,
+        Func<FdcTiming>? current = null)
     {
         this.scheduler = scheduler; this.deviceId = deviceId; this.selectedDrive = selectedDrive; this.timing = timing; this.instant = instant;
+        this.current = current;
         scheduler.RegisterDevice(deviceId, item => { Dispatch(item); NotifyInterrupt(); });
         for (var i = 0; i < 4; i++)
         {
@@ -507,8 +536,14 @@ public sealed class Fdc8272
             }
         }
         sector = track.Sectors[sectorIndex];
+        // A slot is where a sector's ID field begins. The 8272 takes a sector only by an ID it reads after the command
+        // (NextSector: the next slot from start on, a revolution later when the ID is already passing), and its data
+        // begins one ID field and GAP2 after that ID. Before, the data began at the slot itself, so a command landing
+        // just before a slot had its first byte within 40 us, before the ROM's read loop polled for it: an overrun
+        // whose result bytes the ROM then read as the sector's data.
         var due = opcode == 2 && trackCount == 0 ? activeDrive!.NextIndex(start, TimingOf(unit)) :
             activeDrive!.NextSector(start, TimingOf(unit), sectorIndex, track.Sectors.Count);
+        due = checked(due + TimingOf(unit).ByteTimes(IdToDataBytes, (command[0] & 0x40) != 0));
         Enqueue(due, SearchDone);
     }
 

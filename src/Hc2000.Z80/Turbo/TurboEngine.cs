@@ -23,6 +23,10 @@ public sealed class TurboEngine
 
     public int RunTurbo(Z80 cpu, PagedMemory pages, long tStatesLimit, int maxInstructions, IPagedPortHandler ownPort)
     {
+        if (cpu.Architecture == CpuArchitecture.Z180)
+            return cpu.RunPagedZ180Interface(pages, tStatesLimit, maxInstructions, ownPort);
+        if (cpu.Architecture == CpuArchitecture.Ez80)
+            return cpu.RunPagedEz80Interface(pages, tStatesLimit, maxInstructions, ownPort);
         if (cpu.Halted || cpu.NmiPendingState || cpu.IntLine) return 0;
 
         context.LoadFrom(cpu, pages, ownPort, tStatesLimit, maxInstructions);

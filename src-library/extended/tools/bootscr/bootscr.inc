@@ -271,7 +271,11 @@ CardToUla:
     CP VgaUlaMode
     JR Z,CardToUlaCon
     CP VgaPolishedMode
+IF BootScrCpm3
+    CALL NZ,VgaToUla              ; the card shows the HC screen; CON: onto it is @COVEC's on 3.9
+ELSE
     JP NZ,VgaToUla
+ENDIF
 CardToUlaCon:
 IF BootScrCpm3
     JP Cpm3ConToHc
@@ -300,6 +304,8 @@ CardBack:
     CALL VgaConsole
 CardBackCon:
 IF BootScrCpm3
+    LD A,(WasIobyte)              ; VgaToUla's IOBYTE, which 3.9 does not read, as it was
+    LD (3),A
     JP Cpm3ConBack
 ELSE
     LD A,(WasIobyte)

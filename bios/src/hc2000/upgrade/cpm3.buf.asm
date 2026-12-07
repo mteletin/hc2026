@@ -61,6 +61,10 @@ AlvF: DEFS 129,0
 ; its own BCBs too. The transfer path stages records through the BIOS's
 ; MBuffer before mapping the page window.
 AlvM:     DEFS 257,0
+; A: and B:, the floppies (DSM=351 => 89 bytes each; their DPHs and CSVs are in
+; the BIOS, cpm3.bios.asm).
+AlvA:     DEFS 89,0
+AlvB:     DEFS 89,0
 IF SharedMBuffers == 0
 DirBufM:  DEFS 128,0
 DataBufM: DEFS 128,0

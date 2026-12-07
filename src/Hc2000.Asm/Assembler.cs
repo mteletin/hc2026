@@ -70,7 +70,8 @@ public static class Assembler
 
     private sealed class Pass
     {
-        private readonly InstructionEncoder encoder;
+        private readonly Dictionary<Hc2000.Z80.CpuArchitecture, InstructionEncoder> encoders;
+        private InstructionEncoder encoder;
         private readonly AssemblerOptions options;
         private readonly Pass? previous;
         private readonly bool strict;
@@ -93,10 +94,31 @@ public static class Assembler
         public Pass(AssemblerOptions options, Pass? previous, bool strict)
         {
             this.options = options;
-            encoder = previous?.encoder ?? new InstructionEncoder();
+            encoders = previous?.encoders ?? new Dictionary<Hc2000.Z80.CpuArchitecture, InstructionEncoder>();
+            encoder = GetEncoder(options.Cpu);
             this.previous = previous;
             this.strict = strict;
+            if (options.Cpu == Hc2000.Z80.CpuArchitecture.Z180)
+            {
+                symbols["CPU_Z180"] = 1;
+                immutable.Add("CPU_Z180");
+            }
+            else if (options.Cpu == Hc2000.Z80.CpuArchitecture.Ez80)
+            {
+                symbols["CPU_EZ80"] = 1;
+                immutable.Add("CPU_EZ80");
+            }
             foreach (var (name, value) in options.Defines) { symbols[name] = value; immutable.Add(name); }
+        }
+
+        private InstructionEncoder GetEncoder(Hc2000.Z80.CpuArchitecture cpu)
+        {
+            if (!encoders.TryGetValue(cpu, out var enc))
+            {
+                enc = new InstructionEncoder(cpu);
+                encoders[cpu] = enc;
+            }
+            return enc;
         }
 
         public bool SameLayout(Pass other) => symbols.Count == other.symbols.Count && symbols.All(s => other.symbols.TryGetValue(s.Key, out var value) && value == s.Value)
@@ -120,7 +142,7 @@ public static class Assembler
             }
             if (buffer.Count > 0) segments.Add(new(start, buffer.ToArray()));
             foreach (var (path, range) in outputRanges.Reverse()) outputs.Insert(0, new(path, range.Start, range.End - range.Start));
-            return new() { Diagnostics = Errors.ToArray(), Segments = segments, Symbols = new Dictionary<string, int>(symbols, StringComparer.OrdinalIgnoreCase), Listing = listing, Outputs = outputs, Fill = options.Fill };
+            return new() { Diagnostics = Errors.ToArray(), Segments = segments, Symbols = new Dictionary<string, int>(symbols, StringComparer.OrdinalIgnoreCase), Listing = listing, Outputs = outputs, Fill = options.Fill, MaxAddressSpace = MaxAddressSpace };
         }
 
         public void Run(SourceLine[] lines)
@@ -173,10 +195,12 @@ public static class Assembler
             if (strict) Errors.Add(new(line.File, line.Number, Math.Max(1, line.Text.Length - line.Text.TrimStart().Length + 1), DiagnosticSeverity.Error, message));
         }
         private bool patching;
+        private bool adlMode;
+        private int MaxAddressSpace => encoder.Architecture == Hc2000.Z80.CpuArchitecture.Ez80 ? 0x1000000 : 0x10000;
         private readonly HashSet<string> Directives = new(StringComparer.OrdinalIgnoreCase)
         {
-            "ORG", "EQU", "=", "DB", "DEFB", "BYTE", "DW", "DEFW", "WORD", "DS", "DEFS", "BLOCK", "DM", "DEFM",
-            "INCLUDE", "INCBIN", "IF", "ELSE", "ENDIF", "MACRO", "ENDM", "REPT", "ENDR", "ASSERT", "PHASE", "DEPHASE", "OUTPUT", "SAVEBIN", "PATCH", "ENDPATCH"
+            "ORG", "EQU", "=", "DB", "DEFB", "BYTE", "DW", "DEFW", "WORD", "DL", "DW24", "DEFL", "DS", "DEFS", "BLOCK", "DM", "DEFM",
+            "INCLUDE", "INCBIN", "IF", "ELSE", "ENDIF", "MACRO", "ENDM", "REPT", "ENDR", "ASSERT", "PHASE", "DEPHASE", "OUTPUT", "SAVEBIN", "PATCH", "ENDPATCH", "CPU", "ASSUME", ".ASSUME"
         };
         // Reserved Zilog mnemonics disambiguate column-one instructions from colonless labels.
         private readonly HashSet<string> Mnemonics = new("ADC ADD AND BIT CALL CCF CP CPD CPDR CPI CPIR CPL DAA DEC DI DJNZ EI EX EXX HALT IM IN INC IND INDR INI INIR JP JR LD LDD LDDR LDI LDIR NEG NOP OR OTDR OTIR OUT OUTD OUTI POP PUSH RES RET RETI RETN RL RLA RLC RLCA RLD RR RRA RRC RRCA RRD RST SBC SCF SET SLA SLL SRA SRL SUB XOR".Split(' '), StringComparer.OrdinalIgnoreCase);
@@ -201,7 +225,7 @@ public static class Assembler
                 else if (!char.IsWhiteSpace(text[0]))
                 {
                     var first = Regex.Match(text, @"^[A-Za-z_.][A-Za-z0-9_.]*");
-                    if (first.Success && !Directives.Contains(first.Value) && !Mnemonics.Contains(first.Value) && !macros.ContainsKey(first.Value))
+                    if (first.Success && !Directives.Contains(first.Value) && !encoder.HasMnemonic(first.Value) && !macros.ContainsKey(first.Value))
                     { label = first.Value; text = text[first.Length..]; }
                 }
             }
@@ -298,7 +322,9 @@ public static class Assembler
                     var bytes = Execute(op, args, line, depth);
                     if (bytes.Length > 0)
                     {
-                        if (physical < 0 || (long)physical + bytes.Length > 65536 || logical < 0 || (long)logical + bytes.Length > 65536) throw new FormatException("Emission exceeds the 16-bit address space.");
+                        var limit = MaxAddressSpace;
+                        if (physical < 0 || (long)physical + bytes.Length > limit || logical < 0 || (long)logical + bytes.Length > limit)
+                            throw new FormatException(limit > 65536 ? "Emission exceeds the 24-bit address space." : "Emission exceeds the 16-bit address space.");
                         for (var n = 0; n < bytes.Length; n++)
                         {
                             // Output never lands twice on an address, except between PATCH and ENDPATCH, where it replaces
@@ -351,10 +377,21 @@ public static class Assembler
                         words.Add(unchecked((byte)value)); words.Add(unchecked((byte)(value >> 8)));
                     }
                     return words.ToArray();
+                case "DL": case "DW24": case "DEFL":
+                    if (operands.Length == 0) throw new FormatException($"{op} requires data.");
+                    var longs = new List<byte>();
+                    foreach (var operand in operands)
+                    {
+                        var value = Eval(operand);
+                        longs.Add(unchecked((byte)value));
+                        longs.Add(unchecked((byte)(value >> 8)));
+                        longs.Add(unchecked((byte)(value >> 16)));
+                    }
+                    return longs.ToArray();
                 case "DS": case "DEFS": case "BLOCK":
                     if (operands.Length is < 1 or > 2) throw new FormatException($"{op} expects count[,fill].");
                     var count = Eval(operands[0]);
-                    if (count < 0 || count > 65536) throw new FormatException("Reserve count outside 0..65536.");
+                    if (count < 0 || count > MaxAddressSpace) throw new FormatException("Reserve count outside valid address space.");
                     var fill = operands.Length == 2 ? Byte(Eval(operands[1])) : (byte)0;
                     var reserved = new byte[count]; Array.Fill(reserved, fill); return reserved;
                 case "ASSERT":
@@ -369,6 +406,27 @@ public static class Assembler
                     RequireCount(operands, 0);
                     if (!patching) throw new FormatException("ENDPATCH without PATCH.");
                     patching = false; return [];
+                case "CPU":
+                    RequireCount(operands, 1);
+                    encoder = operands[0].ToUpperInvariant() switch
+                    {
+                        "Z80" => GetEncoder(Hc2000.Z80.CpuArchitecture.Z80),
+                        "Z180" or "HD64180" => GetEncoder(Hc2000.Z80.CpuArchitecture.Z180),
+                        "EZ80" => GetEncoder(Hc2000.Z80.CpuArchitecture.Ez80),
+                        _ => throw new FormatException($"Unsupported CPU '{operands[0]}'; expected Z80, Z180, or EZ80.")
+                    };
+                    if (encoder.Architecture != Hc2000.Z80.CpuArchitecture.Ez80) adlMode = false;
+                    return [];
+                case "ASSUME": case ".ASSUME":
+                {
+                    if (encoder.Architecture != Hc2000.Z80.CpuArchitecture.Ez80)
+                        throw new FormatException("ASSUME ADL requires CPU EZ80.");
+                    var compact = Regex.Replace(args, @"\s+", "").ToUpperInvariant();
+                    if (compact == "ADL=1") adlMode = true;
+                    else if (compact == "ADL=0") adlMode = false;
+                    else throw new FormatException($"Unsupported ASSUME directive '{args}'; expected ADL=0 or ADL=1.");
+                    return [];
+                }
                 case "PHASE":
                     RequireCount(operands, 1);
                     logical = Address(Eval(args)); phaseOffsets.Push(logical - physical); return [];
@@ -391,10 +449,10 @@ public static class Assembler
                 case "SAVEBIN":
                     RequireCount(operands, 3);
                     var start = Address(Eval(operands[1])); var length = Eval(operands[2]);
-                    if (length < 0 || (long)start + length > 65536) throw new FormatException("SAVEBIN range outside address space.");
+                    if (length < 0 || (long)start + length > MaxAddressSpace) throw new FormatException("SAVEBIN range outside address space.");
                     outputs.Add(new(OutputFile(operands[0], line.File), start, length)); return [];
                 default:
-                    return encoder.Encode(op, operands, Eval, logical, strict);
+                    return encoder.Encode(op, operands, Eval, logical, strict, adlMode);
             }
         }
 
@@ -410,7 +468,11 @@ public static class Assembler
             throw new FileNotFoundException($"Include file '{name}' not found.");
         }
         private static string OutputFile(string operand, string source) => Path.GetFullPath(Path.Combine(Path.GetDirectoryName(source)!, StringValue(operand)));
-        private static int Address(int value) => value is < 0 or > 65535 ? throw new FormatException("Address outside 0..65535.") : value;
+        private int Address(int value)
+        {
+            var max = MaxAddressSpace - 1;
+            return value < 0 || value > max ? throw new FormatException($"Address outside 0..{max}.") : value;
+        }
         private byte Byte(int value) => strict && (value < -128 || value > 255) ? throw new FormatException($"Byte operand {value} outside -128..255.") : unchecked((byte)value);
         private static void RequireCount(string[] args, int count)
         { if (args.Length != count) throw new FormatException($"Expected {count} operands."); }

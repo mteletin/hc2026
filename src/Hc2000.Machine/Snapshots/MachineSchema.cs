@@ -71,6 +71,10 @@ public sealed partial class MachineSchema(MachineProfile profile, HcsWavPolicy? 
         if (p.Memory.RamPaged is { } paged) o["memory"]!["pagedPolicy"] = paged.PolicyId;
         if (ExpansionSchema.X5(p))
             o["expansionDriverCount"] = p.ExpansionDriverCount;
+        if (p.MainCpuArchitecture != Z80.CpuArchitecture.Z80)
+            o["mainCpuArchitecture"] = Kebab(p.MainCpuArchitecture);
+        if (p.SideCpuArchitecture != Z80.CpuArchitecture.Z80)
+            o["sideCpuArchitecture"] = Kebab(p.SideCpuArchitecture);
         return JsonDocument.Parse(o.ToJsonString()).RootElement.Clone();
     }
 
@@ -166,6 +170,16 @@ public sealed partial class MachineSchema(MachineProfile profile, HcsWavPolicy? 
             {
                 var memoryFields = Tables[id].ToList();
                 if (s.TryGetProperty("paged", out _)) memoryFields.Add("paged");
+                if (s.TryGetProperty("z180ExtRamAsset", out var z180Ram))
+                {
+                    if (z180Ram.ValueKind != JsonValueKind.String) Error(HcsError.InvalidFormat, "z180ExtRamAsset");
+                    memoryFields.Add("z180ExtRamAsset");
+                }
+                if (s.TryGetProperty("ez80ExtRamAsset", out var ez80Ram))
+                {
+                    if (ez80Ram.ValueKind != JsonValueKind.String) Error(HcsError.InvalidFormat, "ez80ExtRamAsset");
+                    memoryFields.Add("ez80ExtRamAsset");
+                }
                 if (s.TryGetProperty("tapeVolume", out var volumeState))
                 {
                     memoryFields.Add("tapeVolume");

@@ -86,6 +86,24 @@ AlvC: DEFS 129,0
 AlvE: DEFS 129,0
 AlvF: DEFS 129,0
 DirBuf: DEFS 512,0
+; A: and B:, the ROM's cpm-hc80 floppies: their DPHs, CSVs (removable: the
+; BDOS checks the directory, CKS=32) and allocation vectors (DSM=351, double-
+; bit: 89 bytes); no hash table. The DPB, the skew table and the transfer are
+; in common (FloppyDpb, below the vectors).
+DphA:
+    DW FloppyXlt
+    DB 0,0,0,0,0,0,0,0,0,0
+    DW FloppyDpb,CsvA,AlvA,DirBcbHead,DataBcbHead,0xFFFF
+    DB SystemBank
+DphB:
+    DW FloppyXlt
+    DB 0,0,0,0,0,0,0,0,0,0
+    DW FloppyDpb,CsvB,AlvB,DirBcbHead,DataBcbHead,0xFFFF
+    DB SystemBank
+CsvA: DEFS 32,0
+CsvB: DEFS 32,0
+AlvA: DEFS 89,0
+AlvB: DEFS 89,0
 ASSERT $ <= 0x9200
 ; Hash tables, 4*(DRM+1) bytes per drive, and D:'s 512 MiB allocation vector,
 ; (DSM/4)+2 bytes, in bank 0 and not staged: the BDOS builds each when it logs
@@ -117,9 +135,9 @@ CurrentBank:   DB SystemBank
 DmaBank:       DB SystemBank
 NextDma:       DW 0
 ; The drive table: a DPH address per drive A-P, 0 for a drive the BIOS does not
-; serve. C-F are the HDD slots; A:, B: and M: are not served.
+; serve. A: and B: are the floppies, C-F the HDD slots; M: is not served.
 DriveTable:
-    DW 0,0,DphC,DphD,DphE,DphF,0,0
+    DW DphA,DphB,DphC,DphD,DphE,DphF,0,0
     DW 0,0,0,0,0,0,0,0
 ; The disk parameter blocks are in common too: BDOS 31 hands a program in the
 ; TPA bank the DPB's address ("DPB must be resident", DRI's sample BIOS).
@@ -401,7 +419,7 @@ Seldsk:
     LD (CurrentDrive),A
     LD A,C
     CP 2
-    JP C,SelAbsent
+    JP C,SelectFloppy        ; A: and B:: their media is found at the first transfer
     CP 6
     JP NC,SelAbsent
     LD (Descriptor+2),A
@@ -475,6 +493,7 @@ CompareLoop:
     DJNZ CompareLoop
 SelectReady:
     LD A,(Descriptor+2)
+SelectFloppy:
     LD (CurrentDrive),A
     LD C,A
     LD B,0
@@ -501,7 +520,7 @@ Transfer:
     LD (Descriptor+1),A
     LD A,(CurrentDrive)
     CP 2
-    JP C,IoError
+    JP C,FloppyTransfer
     CP 6
     JP NC,IoError
     LD (Descriptor+2),A
@@ -648,6 +667,66 @@ TransferResult:
     JP NZ,IoError
     LD A,2
     RET
+
+; A: and B:, the ROM's cpm-hc80 floppies (80 cylinders, 2 sides, 9 sectors of
+; 512 bytes; CP/M's track counts sides, T = 2C + H, and four of them are the
+; system's), skewed as the ROM's CP/M 2.2 writes them, so a disk from either
+; system reads in the other. In common: BDOS 31 hands programs the DPB.
+FloppyDpb:
+    DW 36
+    DB 4,15,0
+    DW 351,127
+    DB 0xC0,0
+    DW 32,4
+    DB 2,3
+FloppyXlt:
+    DB 1,3,5,7,9,2,4,6,8
+; The block disk port's floppy descriptor, in common like the HDD's: 1, the
+; drive (0 A:, 1 B:), the cylinder, the side, the sector's ID (R), the DMA,
+; 0. The operation is the doorbell's value: 1 read, 2 write.
+FloppyDesc: DB 1,0,0,0,0,0,0,0
+FloppyTransfer:
+    LD (FloppyDesc+1),A
+    LD HL,(CurrentTrack)
+    LD A,H
+    OR A
+    JP NZ,IoError
+    LD A,L
+    CP 160
+    JP NC,IoError
+    SRL A                    ; the cylinder, the side in carry
+    LD (FloppyDesc+2),A
+    LD A,0
+    RLA
+    LD (FloppyDesc+3),A
+    LD A,(CurrentSector)
+    LD (FloppyDesc+4),A
+    ; The whole sector below the BIOS vectors, as for C-F.
+    LD HL,(CurrentDma)
+    LD (FloppyDesc+5),HL
+    LD DE,0xD101
+    OR A
+    SBC HL,DE
+    JP NC,IoError
+    LD BC,0x0081
+    LD A,FloppyDesc & 0xFF
+    OUT (C),A
+    LD BC,0x0083
+    LD A,FloppyDesc >> 8
+    OUT (C),A
+    ; The port moves the DMA through the CPU's view: the transfer bank mapped
+    ; for the doorbell, then the caller's bank back.
+    LD A,(DmaBank)
+    OUT (BankPort),A
+    LD BC,0x0089
+    LD A,(Descriptor+1)
+    OUT (C),A
+    IN A,(C)
+    LD B,A
+    LD A,(CurrentBank)
+    OUT (BankPort),A
+    LD A,B
+    JP TransferResult
 ; The console ROM keeps its state at DB00-DB9F and from DF00 up.
 ASSERT $ <= 0xDB00
 

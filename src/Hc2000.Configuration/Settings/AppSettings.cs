@@ -89,6 +89,38 @@ public sealed record AppSettings
         init { if (value.HasValue) ParallelSlices = value.Value; }
     }
 
+    // hc2000-game-directory: user-configured peer game-link service addresses (host:port) for house-network discovery.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string[]? GameLinkPeers { get; init; }
+
+    // hc2000-game-directory: local-network UDP announcement for automatic peer discovery (default true; omitted while true).
+    [JsonIgnore]
+    public bool GameLinkLanDiscovery { get; init; } = true;
+
+    [JsonPropertyName("gameLinkLanDiscovery")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? GameLinkLanDiscoveryJson
+    {
+        get => GameLinkLanDiscovery ? null : false;
+        init { if (value.HasValue) GameLinkLanDiscovery = value.Value; }
+    }
+
+    /// <summary>The game link's own TCP port (hc2000-game-directory): fixed, so a peer saved as host:port finds this
+    /// machine again after a restart. When it is taken (another machine of the same App, another program), the next
+    /// free one of the 16 after it serves, then any.</summary>
+    public const int DefaultGameLinkPort = 41234;
+
+    [JsonIgnore]
+    public int GameLinkPort { get; init; } = DefaultGameLinkPort;
+
+    [JsonPropertyName("gameLinkPort")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? GameLinkPortJson
+    {
+        get => GameLinkPort == DefaultGameLinkPort ? null : GameLinkPort;
+        init { if (value.HasValue) GameLinkPort = value.Value; }
+    }
+
     public Configuration.WorkspaceSettings? Workspace { get; init; }
 
     public void Validate()
@@ -122,6 +154,21 @@ public sealed record AppSettings
             throw new ArgumentException("agentEndpoint must be absent or an http or https address.");
         if (AgentModel is not null && (AgentModel.Length is 0 or > 120 || AgentModel.Any(char.IsControl)))
             throw new ArgumentException("agentModel must be absent or a model's name.");
+        if (GameLinkPort is < 1024 or > 65535)
+            throw new ArgumentException("gameLinkPort must be a port from 1024 to 65535.");
+        if (GameLinkPeers is not null)
+        {
+            if (GameLinkPeers.Length > 64)
+                throw new ArgumentException("gameLinkPeers may contain at most 64 addresses.");
+            foreach (var peer in GameLinkPeers)
+            {
+                if (string.IsNullOrWhiteSpace(peer) || peer.Length > 120 || peer.Any(char.IsControl) || peer.Any(char.IsWhiteSpace))
+                    throw new ArgumentException("Each gameLinkPeers entry must be a host:port address.");
+                var colon = peer.LastIndexOf(':');
+                if (colon <= 0 || colon >= peer.Length - 1 || !int.TryParse(peer[(colon + 1)..], out var port) || port is < 1 or > 65535)
+                    throw new ArgumentException($"Invalid gameLinkPeers entry '{peer}'; expected host:port.");
+            }
+        }
         Workspace?.Validate();
         if (Workspace is not null && System.Text.Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(Workspace, JsonOptions)) > 1024 * 1024)
             throw new ArgumentException("Workspace exceeds 1 MiB UTF-8.");

@@ -21,6 +21,9 @@ public sealed class SettingsEditor
     public string SoundDump { get; set; }
     public bool TurboCore { get; set; }
     public bool ParallelSlices { get; set; }
+    public string GameLinkPeers { get; set; }
+    public bool GameLinkLanDiscovery { get; set; }
+    public string GameLinkPort { get; set; }
     private readonly Configuration.WorkspaceSettings? workspace;
 
     public SettingsEditor(AppSettings settings)
@@ -40,6 +43,9 @@ public sealed class SettingsEditor
         SoundDump = settings.SoundDump ?? "";
         TurboCore = settings.TurboCore;
         ParallelSlices = settings.ParallelSlices;
+        GameLinkPeers = settings.GameLinkPeers is { Length: > 0 } peers ? string.Join(", ", peers) : "";
+        GameLinkLanDiscovery = settings.GameLinkLanDiscovery;
+        GameLinkPort = settings.GameLinkPort.ToString(CultureInfo.InvariantCulture);
         KeyMapJson = JsonSerializer.Serialize(settings.KeyMap, AppSettings.JsonOptions);
     }
 
@@ -48,6 +54,9 @@ public sealed class SettingsEditor
         if (!int.TryParse(SpeedPercent, NumberStyles.Integer, CultureInfo.InvariantCulture, out var speed)
             || !int.TryParse(Scale, NumberStyles.Integer, CultureInfo.InvariantCulture, out var scale))
             throw new ArgumentException("Speed and scale must be integers.");
+        if (!int.TryParse(GameLinkPort, NumberStyles.Integer, CultureInfo.InvariantCulture, out var gameLinkPort))
+            throw new ArgumentException("The game-link port must be a number.");
+        var parsedPeers = ParsePeers(GameLinkPeers);
         var settings = new AppSettings
         {
             Workspace = workspace,
@@ -65,11 +74,21 @@ public sealed class SettingsEditor
             SoundDump = Home(SoundDump),
             TurboCore = TurboCore,
             ParallelSlices = ParallelSlices,
+            GameLinkPeers = parsedPeers.Length > 0 ? parsedPeers : null,
+            GameLinkLanDiscovery = GameLinkLanDiscovery,
+            GameLinkPort = gameLinkPort,
             KeyMap = JsonSerializer.Deserialize<Dictionary<string, string>>(KeyMapJson)
                 ?? throw new ArgumentException("Key mapping must be a JSON object.")
         };
         settings.Validate();
         return settings;
+    }
+
+    private static string[] ParsePeers(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return [];
+        var parts = text.Split([',', ';', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        return parts.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
     // A blank field clears the home: null (absent), never an empty string.

@@ -15,6 +15,20 @@ public static class StartupHardwarePreparation
         (MachineProfile Profile, byte[] Basic, byte[] Cpm, byte[] If1) verifiedRoms,
         MachineConfiguration configuration, CancellationToken cancellation = default)
     {
+        var prepared = await PrepareCoreAsync(verifiedRoms, configuration, cancellation);
+        var arch = configuration.CpuArchitecture.ToLowerInvariant() switch
+        {
+            "z180" => Hc2000.Z80.CpuArchitecture.Z180,
+            "ez80" => Hc2000.Z80.CpuArchitecture.Ez80,
+            _ => Hc2000.Z80.CpuArchitecture.Z80,
+        };
+        return arch == Hc2000.Z80.CpuArchitecture.Z80 ? prepared : prepared.WithCpuArchitecture(arch);
+    }
+
+    private static async Task<PreparedBasicMachine> PrepareCoreAsync(
+        (MachineProfile Profile, byte[] Basic, byte[] Cpm, byte[] If1) verifiedRoms,
+        MachineConfiguration configuration, CancellationToken cancellation)
+    {
         cancellation.ThrowIfCancellationRequested();
         configuration.ValidateEffective();
         verifiedRoms.Profile.Validate();

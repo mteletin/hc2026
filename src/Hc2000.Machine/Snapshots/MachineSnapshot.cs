@@ -340,6 +340,15 @@ public sealed class MachineSnapshot(
             Asset("disk-b-base", "disk-base", "raw1", "unmodified drive-b media at the last mount", bBase);
         Asset("disk-b-current", "disk-current", "raw1", "drive-b current media export",
             driveB?.Image is null ? [] : driveB.ExportMedia());
+        var hasEz80ExtRamAsset = false;
+        if (memory.Ez80ExtendedRam is { } ez80Ext && ez80Ext.AsSpan().IndexOfAnyExcept((byte)0) >= 0)
+        {
+            using var ms = new MemoryStream();
+            using (var deflate = new System.IO.Compression.DeflateStream(ms, System.IO.Compression.CompressionLevel.Fastest, leaveOpen: true))
+                deflate.Write(ez80Ext);
+            Asset("ez80-ext-ram", "buffer", "deflate1", "ez80 extended ram", ms.ToArray());
+            hasEz80ExtRamAsset = true;
+        }
         var hddState = hdd?.Capture();
         if (hddState is not null)
             for (var i = 0; i < 4; i++)
@@ -369,6 +378,15 @@ public sealed class MachineSnapshot(
         // The X2 card's console cells and its MODE 1-2 planes (hc2000-x2-snapshot-modes); the id sorts last.
         if (x2State?.Blob is { } x2Blob)
             Asset(ExpansionX2Schema.AssetId, "buffer", "raw1", "the X2 card's console cells and MODE 1-2 planes", x2Blob);
+        var hasZ180ExtRamAsset = false;
+        if (memory.Z180ExtendedRam is { } z180Ext && z180Ext.AsSpan().IndexOfAnyExcept((byte)0) >= 0)
+        {
+            using var ms = new MemoryStream();
+            using (var deflate = new System.IO.Compression.DeflateStream(ms, System.IO.Compression.CompressionLevel.Fastest, leaveOpen: true))
+                deflate.Write(z180Ext);
+            Asset("z180-ext-ram", "buffer", "deflate1", "z180 extended ram", ms.ToArray());
+            hasZ180ExtRamAsset = true;
+        }
 
         var stores = new JsonArray
         {
@@ -450,6 +468,8 @@ public sealed class MachineSnapshot(
             memoryState["paged"] = pagedState;
         }
         if (tapeVolume is not null) memoryState["tapeVolume"] = JsonSerializer.SerializeToNode(tapeVolume.CaptureState());
+        if (hasZ180ExtRamAsset) memoryState["z180ExtRamAsset"] = "z180-ext-ram";
+        if (hasEz80ExtRamAsset) memoryState["ez80ExtRamAsset"] = "ez80-ext-ram";
         Component("memory", memoryState);
         if (tapeState is not null) components.Add(new JsonObject
         {
@@ -972,6 +992,28 @@ public sealed class MachineSnapshot(
             PagedEnabled: memory.Profile.RamPaged is not null && paged.ValueKind == JsonValueKind.Object,
             PagedTransfer: PagedRamPolicy.IsMTransfer(memory.Profile.RamPaged?.PolicyId)
                 && paged.ValueKind == JsonValueKind.Object && paged.GetProperty("transfer").GetBoolean()));
+        if (memory.Z180ExtendedRam is { } z180Target)
+        {
+            Array.Clear(z180Target);
+            if (mem.TryGetProperty("z180ExtRamAsset", out var z180Asset) && z180Asset.ValueKind == JsonValueKind.String)
+            {
+                var raw = doc.CopyBlob(AssetBlobId(m, z180Asset.GetString()!));
+                using var ms = new MemoryStream(raw);
+                using var inflate = new System.IO.Compression.DeflateStream(ms, System.IO.Compression.CompressionMode.Decompress);
+                inflate.ReadExactly(z180Target);
+            }
+        }
+        if (memory.Ez80ExtendedRam is { } ez80Target)
+        {
+            Array.Clear(ez80Target);
+            if (mem.TryGetProperty("ez80ExtRamAsset", out var ez80Asset) && ez80Asset.ValueKind == JsonValueKind.String)
+            {
+                var raw = doc.CopyBlob(AssetBlobId(m, ez80Asset.GetString()!));
+                using var ms = new MemoryStream(raw);
+                using var inflate = new System.IO.Compression.DeflateStream(ms, System.IO.Compression.CompressionMode.Decompress);
+                inflate.ReadExactly(ez80Target);
+            }
+        }
         var fc = components["frame-clock"];
         clock.Restore(Counter(fc, "completedFrames"), fc.GetProperty("intAsserted").GetBoolean());
         var u = components["ula"];

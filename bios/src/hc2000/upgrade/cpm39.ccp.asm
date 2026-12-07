@@ -55,8 +55,51 @@ Cpm39Start:
     LD DE,0x0080
     LD C,JobFunction
     CALL 5
+    CALL Cpm39Screen
     POP BC
     JP CcpEnter
+
+; Cpm39Screen: the boot screen (BOOTSCR.SYS on C:, a system file in user 0,
+; cpm39.bootscr.asm) loaded at Cpm39ScreenAt and called, when C: has it.
+Cpm39Screen:
+    LD HL,Cpm39ScreenFcb+12
+    LD B,24
+Cpm39ScreenClear:
+    LD (HL),0
+    INC HL
+    DJNZ Cpm39ScreenClear
+    LD DE,Cpm39ScreenFcb
+    LD C,15
+    CALL 5
+    INC A
+    RET Z
+    LD HL,Cpm39ScreenAt
+Cpm39ScreenRead:
+    PUSH HL
+    EX DE,HL
+    LD C,26
+    CALL 5
+    LD DE,Cpm39ScreenFcb
+    LD C,20
+    CALL 5
+    POP HL
+    OR A
+    JR NZ,Cpm39ScreenLoaded
+    LD DE,128
+    ADD HL,DE
+    LD A,H
+    CP Cpm39ScreenLimit >> 8
+    JR C,Cpm39ScreenRead
+    RET                           ; larger than its room: not run
+Cpm39ScreenLoaded:
+    LD DE,0x0080
+    LD C,26
+    CALL 5
+    JP Cpm39ScreenAt
+Cpm39ScreenFcb: DB 3,"BOOTSCR SYS"
+    DEFS 24,0
+Cpm39ScreenAt    EQU 0x3000       ; cpm39.bootscr.asm's ORG
+Cpm39ScreenLimit EQU 0x6000
 Cpm39Name: DB "CP/M 3.9 (3.1 COMPATIBLE)",13,10,'$'
 Cpm39ShellEnd:
 ; ls's table (folders.ls.inc) above the shell, in the TPA, while a built-in runs.

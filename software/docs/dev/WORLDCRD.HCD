@@ -1,0 +1,87 @@
+# The world card
+
+Every extended HC2000 with the expansion row has a world card: a
+DMA streaming card that connects the machine to an authoritative
+open-world server inside the emulator's process (or on another
+emulator over the network). Chunks stream straight into free,
+unmapped pages of the 4 MiB level store while the compute units
+draw, and swap atomically into the active 9x9 ring directory at
+each frame boundary so the game never shows a loading screen.
+
+## Is there a world card?
+The identity record reports capability bit 27 (byte 10, bit 3,
+at port 6A9Dh), and SYSINFO prints WORLD CARD. See
+[the extended HC2000](hw/HARDWARE) for how to read the record.
+
+## The ports
+- 599Dh, control and status (main-only). Reads return the status
+  byte; writes start commands 1 to 14.
+- 5B9Dh, data (main-only). Writes pass command arguments; reads
+  pop reply bytes (0 past the end).
+
+| status bit | means |
+|---|---|
+| 0 | connected to a world server |
+| 1 | hosting the world locally |
+| 2 | chunks streaming in the background |
+| 3 | last SET_POSE synced the level store |
+| 4 | a build or dig edit is in flight |
+| 5 | chunk ring or players changed |
+| 6 | unread reply bytes waiting on 5B9Dh |
+| 7 | 1 (world card present) |
+
+## Commands on 599Dh
+| cmd | name | payload on 5B9Dh |
+|---|---|---|
+| 1 | HOST | len, seed (u32 LE), ASCII name |
+| 2 | JOIN | len, ASCII host:port (0 = local) |
+| 3 | LEAVE | none |
+| 4 | INFO | none (stages 24-byte info reply) |
+| 5 | SET_POSE | wx8, wy8, wz8, vx, vz, yaw, pitch |
+| 6 | DIG | wx, wy, wz (s16 LE each) |
+| 7 | BUILD | wx, wy, wz (s16 LE), mat (1-15) |
+| 8 | GET_BLOCK | wx, wy, wz -> blk, surfY, res, lgt |
+| 9 | RAYCAST | wx8, wy8, wz8, yaw, pitch, dist |
+| 10 | INIT_ASSETS | none (fills pages 1-2 & page 0) |
+| 11 | DIR_LIST | none (stages discovered count) |
+| 12 | DIR_ENTRY | index -> flags, players, name, addr |
+| 13 | GET_ADDR | none (stages local host:port) |
+| 14 | GET_PLAYERS | none (stages active players) |
+
+## Level store layout and determinism
+The card manages the 4 MiB level store (256 pages of 16 KiB):
+- Page 0: world ring directory (header at 0000h, 9x9 ring slot
+  table at 0100h, up to 8 remote players at 0200h, material
+  table at 0300h). A slot value of FFh means the chunk has not
+  arrived yet and render units draw it as horizon fog.
+- Page 1: 64-level colormap for the X2 span engine.
+- Page 2: 64x64 procedural sky texture.
+- Pages 16 to 207: 192-page chunk pool (more than twice the 81
+  active chunks). Arriving chunks DMA only into unmapped pages
+  and become visible exclusively at SET_POSE frame boundaries,
+  so snapshots, replays and tests stay deterministic.
+
+The level store is one program's at a time. The card writes these
+pages only while it holds the store: INIT_ASSETS, HOST and JOIN
+take it; LEAVE, a reset, and any other program's STORE WRITE or
+STORE GATHER (a game loading its level) give it up and end the
+session. A world left running when WORLD ends never writes into
+the next game's level.
+
+## Chunk page format (16x16x32 voxels)
+| offset | size | contents |
+|---|---|---|
+| 0000h | 8192 | voxels [(z<<9) or (x<<5) or y] |
+| 2000h | 256 | HeightMap[z*16 + x] |
+| 2100h | 256 | TopBlock[z*16 + x] |
+| 2200h | 256 | LightMap[z*16 + x] |
+| 2300h | 256 | CaveRoof[z*16 + x] (FFh = none) |
+| 2400h | 32 | WCH1 header (cx, cz, rev, flags) |
+
+## Discovery and persistence
+The world server shares the emulator's game-link port and
+registers hosted worlds in the house-network game directory
+(see [the game link](dev/GAMELINK)). Every build and dig is
+validated by the host world server, broadcast to all players
+and saved on the host machine between restarts. See
+[WORLD](game/WORLD) for the first game built on this card.

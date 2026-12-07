@@ -7,14 +7,17 @@
 ;              (bdos.core.inc) built with BdosPaged, then the stub's image,
 ;              then the calls run from the page as the BDOS is (115, the X2
 ;              VGA console's mode, bdos.extras.inc; 116-119, CP/M 2.9's,
-;              cpm29.inc). SystemVersion and SystemVersionWords below say
-;              which system the image is; CP/M 3.9's image (hc2000-cpm39)
-;              includes the same files with its own.
+;              cpm29.inc; 121, X4's glue, x4load.inc), then the fast
+;              sequential read (bdos.fast.inc). SystemVersion and
+;              SystemVersionWords below say which system the image is; CP/M
+;              3.9's image (hc2000-cpm39) includes the same files with its
+;              own.
 ; Builds:      BDOS.SYS on the workstation's C:, the page image from 0x8000.
 ; Runs on:     hc2000-v2-full-workstation-v1, loaded by its boot hook.
 ; Provenance:  house code (hc2000-emu) around the supplied BDOS.
 ; ===========================================================================
 INCLUDE "v2.layout.inc"
+INCLUDE "../workstation/ws.layout.inc"   ; the hard disks' port and the switch's state, for the fast read
 BdosPaged EQU 1
 ; The system this image is: call 116's version (cpm29.inc) and VER's words
 ; (bdos.extras.inc). CP/M 3.9's image sets its own.
@@ -45,3 +48,8 @@ ASSERT $ <= Cpm29Limit
 INCLUDE "x4load.inc"
 ASSERT $ <= X4Limit
     DEFS X4Limit-$,0
+INCLUDE "bdos.fast.inc"
+ASSERT $ <= FastLimit
+    DEFS FastLimit-$,0
+ASSERT (FastSectorAt & 0x1FF) == 0
+ASSERT FastSectorLimit <= 0xBD00

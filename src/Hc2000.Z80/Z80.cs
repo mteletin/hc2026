@@ -15,7 +15,13 @@ public sealed partial class Z80
     private readonly FastTimer fastTimer;
     private bool fastNoContend;
     private bool nmiPending;
-    private readonly Opcodes opcodes = new();
+    private readonly Opcodes opcodes;
+    private readonly Z180State? z180;
+    private readonly Ez80State? ez80;
+
+    public CpuArchitecture Architecture { get; }
+    public Z180State? Z180 => z180;
+    public Ez80State? Ez80 => ez80;
 
     internal Registers R;
     internal long TStates;
@@ -95,12 +101,31 @@ public sealed partial class Z80
         }
     }
 
-    public Z80(IBus bus) : this(bus, null) { }
+    public Z80(IBus bus) : this(bus, null, CpuArchitecture.Z80) { }
 
     /// <summary>Construct a CPU with optional cold-entry registers, before the instance escapes.</summary>
-    public Z80(IBus bus, Registers? coldEntry)
+    public Z80(IBus bus, Registers? coldEntry) : this(bus, coldEntry, CpuArchitecture.Z80) { }
+
+    public Z80(IBus bus, CpuArchitecture architecture) : this(bus, null, architecture) { }
+
+    /// <summary>Construct a CPU with optional cold-entry registers and explicit architecture.</summary>
+    public Z80(IBus bus, Registers? coldEntry, CpuArchitecture architecture)
     {
         ArgumentNullException.ThrowIfNull(bus);
+        if (architecture is not (CpuArchitecture.Z80 or CpuArchitecture.Z180 or CpuArchitecture.Ez80))
+            throw new ArgumentOutOfRangeException(nameof(architecture), architecture, "Unsupported CPU architecture.");
+        Architecture = architecture;
+        opcodes = new Opcodes(architecture);
+        if (architecture == CpuArchitecture.Z180)
+        {
+            z180 = new Z180State();
+            NmosLdAirInterruptBug = false;
+        }
+        else if (architecture == CpuArchitecture.Ez80)
+        {
+            ez80 = new Ez80State();
+            NmosLdAirInterruptBug = false;
+        }
         this.bus = bus;
         m1Bus = bus as IM1FetchBus;
         var arrayBus = bus as IArrayBus;
@@ -108,7 +133,11 @@ public sealed partial class Z80
         fastNoContend = arrayBus is { Contends: false } || bus is IUncontendedBus;
         fastTimer = new FastTimer();
         Reset();
-        if (coldEntry is { } registers) R = registers;
+        if (coldEntry is { } registers)
+        {
+            R = registers;
+            ez80?.SyncFromZ80(R);
+        }
     }
 
     /// <summary>Points the core's memory reads and writes at <paramref name="pages"/> (null: back to the bus), at an
@@ -174,6 +203,8 @@ public sealed partial class Z80
         frontierOpcode = 0;
         frontierEffect = default;
         if (frontierTemps is not null) Array.Clear(frontierTemps);
+        z180?.Reset();
+        ez80?.Reset();
         turboEngine?.Cache.Clear();
     }
 
@@ -182,6 +213,8 @@ public sealed partial class Z80
     {
         VerifyOwnerThread();
         if (frontierActive) throw new InvalidOperationException("A partial frontier instruction cannot use Step.");
+        if (z180 is not null) return StepZ180();
+        if (ez80 is not null) return StepEz80();
         var start = TStates;
         // Interrupt boundary: NMI takes priority, then INT.
         if ((nmiPending || (IntLine && R.IFF1 && eiDelay == 0)) && AcceptInterrupt())

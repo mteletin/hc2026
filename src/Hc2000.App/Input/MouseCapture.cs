@@ -42,8 +42,9 @@ public sealed class MouseCapture
         surface.AddHandler(InputElement.PointerReleasedEvent, Released, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         surface.AddHandler(InputElement.PointerMovedEvent, Moved, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         surface.AddHandler(InputElement.PointerWheelChangedEvent, Wheel, Avalonia.Interactivity.RoutingStrategies.Tunnel);
+        surface.AddHandler(InputElement.PointerExitedEvent, Exited, Avalonia.Interactivity.RoutingStrategies.Direct);
         // The toolkit lets go of a pointer capture when the buttons are released, so holding the pointer is this
-        // class's own state; the warp keeps the cursor over the screen, where its motion keeps arriving.
+        // class's own state; OS confinement (ClipCursor on Windows) and warping keep the cursor inside the screen.
     }
 
     /// <summary>Whether the machine holds the pointer now.</summary>
@@ -68,6 +69,12 @@ public sealed class MouseCapture
         Send(dx, dy, 0);
     }
 
+    /// <summary>Updates OS cursor confinement when the host window moves or resizes while captured.</summary>
+    public void RefreshConfinement()
+    {
+        if (pointer is not null) Confine();
+    }
+
     /// <summary>Raised when the pointer goes to the machine (true) or comes back (false).</summary>
     public event Action<bool>? CaptureChanged;
 
@@ -87,12 +94,21 @@ public sealed class MouseCapture
             pendingDx = pendingDy = 0;
             buttons = MouseButtons.None;
             surface.Focus();
+            Confine();
+            Recentre();
             e.Handled = true;
             CaptureChanged?.Invoke(true);
             return;
         }
         Buttons(e.GetCurrentPoint(surface).Properties);
         e.Handled = true;
+    }
+
+    private void Exited(object? sender, PointerEventArgs e)
+    {
+        if (pointer is null) return;
+        Confine();
+        Recentre(force: true);
     }
 
     private void Released(object? sender, PointerReleasedEventArgs e)
@@ -135,9 +151,15 @@ public sealed class MouseCapture
             {
                 // Stale pre-warp OS event that was already queued before SetCursorPos/XWarpPointer:
                 // measure from the previous pre-warp position instead of jumping from the center.
+                // Clear warpPending promptly if the warp was coalesced away (16 ms) or if the pointer
+                // has reached the surface boundary so fast flicks never stall or escape the window.
                 deltaX = dlx;
                 deltaY = dly;
-                if (Stopwatch.GetElapsedTime(warpPendingStamp).TotalMilliseconds > 50.0)
+                var bounds = surface.Bounds.Size;
+                var atEdge = bounds.Width >= 8 && bounds.Height >= 8 &&
+                    (position.X <= 1 || position.X >= bounds.Width - 1 ||
+                     position.Y <= 1 || position.Y >= bounds.Height - 1);
+                if (atEdge || Stopwatch.GetElapsedTime(warpPendingStamp).TotalMilliseconds > 16.0)
                     warpPending = false;
             }
         }
@@ -216,6 +238,7 @@ public sealed class MouseCapture
             Send(dx, dy, 0);
         }
         surface.Cursor = Cursor.Default;
+        warp?.Unconfine();
         if (ReferenceEquals(held.Captured, surface)) held.Capture(null);
         CaptureChanged?.Invoke(false);
     }
@@ -229,15 +252,33 @@ public sealed class MouseCapture
             Math.Clamp(wheel, sbyte.MinValue, sbyte.MaxValue), buttons));
     }
 
+    private void Confine()
+    {
+        if (warp is null || pointer is null) return;
+        var size = surface.Bounds.Size;
+        if (size.Width < 8 || size.Height < 8) return;
+        var topLeft = surface.PointToScreen(new Point(0, 0));
+        var bottomRight = surface.PointToScreen(new Point(size.Width, size.Height));
+        var insetX = bottomRight.X - topLeft.X > 8 ? 2 : 0;
+        var insetY = bottomRight.Y - topLeft.Y > 8 ? 2 : 0;
+        var left = topLeft.X + insetX;
+        var top = topLeft.Y + insetY;
+        var width = (bottomRight.X - insetX) - left;
+        var height = (bottomRight.Y - insetY) - top;
+        if (width > 0 && height > 0)
+            warp.Confine(new PixelRect(left, top, width, height));
+    }
+
     /// <summary>Where the platform allows it, the cursor goes back to the screen's middle once it leaves the
     /// middle half, so the PC's screen edge never stops the motion. Stale pre-warp events still measure from
     /// the pre-warp position until the warp lands near the middle, preventing synthetic jumps.</summary>
-    private void Recentre()
+    private void Recentre(bool force = false)
     {
         if (warp is null) return;
         var size = surface.Bounds.Size;
         if (size.Width < 8 || size.Height < 8) return;
-        if (Math.Abs(last.X - size.Width / 2) < size.Width / 4 && Math.Abs(last.Y - size.Height / 2) < size.Height / 4) return;
+        if (!force && Math.Abs(last.X - size.Width / 2) < size.Width / 4 && Math.Abs(last.Y - size.Height / 2) < size.Height / 4) return;
+        Confine();
         var middle = new Point(Math.Round(size.Width / 2), Math.Round(size.Height / 2));
         var screen = surface.PointToScreen(middle);
         if (warp.MoveTo(screen.X, screen.Y))
@@ -249,14 +290,16 @@ public sealed class MouseCapture
     }
 }
 
-/// <summary>Moves the PC's cursor to a screen position (device pixels); false when it could not.</summary>
+/// <summary>Moves and confines the PC's cursor in screen coordinates (device pixels).</summary>
 public interface IPointerWarp
 {
     bool MoveTo(int x, int y);
+    void Confine(PixelRect screenRect) { }
+    void Unconfine() { }
 }
 
-/// <summary>The platform's cursor warp: SetCursorPos on Windows, XWarpPointer on X11; none elsewhere, where the motion
-/// simply stops at the PC's screen edge.</summary>
+/// <summary>The platform's cursor warp and confinement: ClipCursor + SetCursorPos on Windows, XWarpPointer on X11;
+/// none elsewhere, where the motion simply stops at the PC's screen edge.</summary>
 public static class PointerWarp
 {
     public static IPointerWarp? ForThisPlatform()
@@ -268,14 +311,47 @@ public static class PointerWarp
 
     private sealed class WindowsWarp : IPointerWarp
     {
+        [StructLayout(LayoutKind.Sequential)]
+        private struct Win32Rect { public int Left, Top, Right, Bottom; }
+
         [DllImport("user32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool SetCursorPos(int x, int y);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool ClipCursor(ref Win32Rect rect);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool ClipCursor(IntPtr rect);
 
         public bool MoveTo(int x, int y)
         {
             try { return SetCursorPos(x, y); }
             catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException) { return false; }
+        }
+
+        public void Confine(PixelRect screenRect)
+        {
+            try
+            {
+                var rect = new Win32Rect
+                {
+                    Left = screenRect.X,
+                    Top = screenRect.Y,
+                    Right = screenRect.Right,
+                    Bottom = screenRect.Bottom
+                };
+                ClipCursor(ref rect);
+            }
+            catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException) { }
+        }
+
+        public void Unconfine()
+        {
+            try { ClipCursor(IntPtr.Zero); }
+            catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException) { }
         }
     }
 

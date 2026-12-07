@@ -23,6 +23,7 @@ internal sealed class DiskWritebackHost
     private readonly Dictionary<string, long> generations = new();
     private readonly Dictionary<string, string> paths = new();
     private readonly Dictionary<DiskSlot, MountObservation> observations = new();
+    private readonly HashSet<string> alwaysBound = new(StringComparer.Ordinal);
     private string? lastError;
 
     public DiskWritebackHost(DiskWritebackOwnerLedger ledger, MediaBridge bridge, bool enabled)
@@ -35,6 +36,13 @@ internal sealed class DiskWritebackHost
 
     public DiskWritebackOwnerLedger Ledger { get; }
     public bool Enabled { get; }
+
+    /// <summary>A file whose mount is written back even with writeback off for the session: the machine's own blank
+    /// floppies (hc2000-blank-floppies), whose whole point is to keep what is written on them. Only that file is
+    /// bound; any other disk keeps the session's choice.</summary>
+    public void WritebackAlways(string path) => alwaysBound.Add(Path.GetFullPath(path));
+
+    private bool Binds(string? canonical) => Enabled || canonical is not null && alwaysBound.Contains(canonical);
     public bool Frozen => Ledger.Frozen;
     public bool ReportsTarget => paths.Count != 0 || lastError is not null;
 
@@ -73,10 +81,21 @@ internal sealed class DiskWritebackHost
             canonical is null
                 ? new LinuxFileFacts.Fact(false, false, false, false, null)
                 : LinuxFileFacts.Inspect(canonical),
-            Enabled ? MountBindingState.Pending : MountBindingState.Off, false, null,
+            Binds(canonical) ? MountBindingState.Pending : MountBindingState.Off, false, null,
             readIdentity, descriptor);
         observations[slot] = observation;
-        if (!Enabled) return;
+        if (!Binds(canonical))
+        {
+            // A disk that is not written back took the place of one that was (the machine's blank, swapped for
+            // another): that binding goes with it, so nothing is ever written to the blank from the other disk.
+            if (paths.Remove(drive))
+            {
+                generations.Remove(drive);
+                await coordinator.BindAsync(new OwnerMountReceipt(drive, Ledger.SessionId, view.Generation, mountedHash, true),
+                    path, bytes, false);
+            }
+            return;
+        }
         // F9: the current writeback protocol validates containers and cannot validate a raw sector
         // image: refuse the writable binding explicitly. The confirmed mount is retained as
         // UnboundError; nothing is bound and no predecessor state is cleared.

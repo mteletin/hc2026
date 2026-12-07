@@ -393,6 +393,8 @@ public sealed class Machine : IDisposable
     public ExpansionMouse? Mouse { get { VerifyOwner(); return expansion?.Mouse; } }
     /// <summary>The game link device on the expansion row (hc2000-game-link), or null on a machine without the row.</summary>
     public ExpansionGameLink? GameLink { get { VerifyOwner(); return expansion?.GameLink; } }
+    /// <summary>The open-world DMA streaming card on the expansion row (hc2000-open-world), or null without the row.</summary>
+    public ExpansionWorldCard? WorldCard { get { VerifyOwner(); return expansion?.WorldCard; } }
     /// <summary>The host clock port (0x709D) on extended machines, so a game-link session can override it with session time.</summary>
     public HostClockPort? HostClock { get; internal set; }
 

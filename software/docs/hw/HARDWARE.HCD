@@ -23,8 +23,11 @@ TPA       0100-C9FF (50K)
 ## The processor
 The main Z80 runs at the HC2000's own clock, 3.5 MHz, when the machine is set to faithful. The
 emulator also offers 7, 14, 28, 140 and 280 MHz (the Main CPU clock in the machine's settings); the
-full workstation starts at 140 MHz. Only the processor goes faster: the screen, the disks and the 50
-frames a second keep their own timing.
+full workstation starts at 140 MHz. Only the processor goes faster: the screen, the hard disks and
+the 50 frames a second keep their own timing. The floppy drives go with the processor: at a faster
+clock their steps, the disk's turn and the motor run as many times faster, so the ROM, which counts
+its waits for the drive in its own loops, finds the drive where it would at 3.5 MHz. Only the
+faithful clock is mechanically faithful for the floppies.
 
 ## Memory
 - **64 KiB** as on the HC2000: the ROMs and RAM, paged as the original pages them. Under CP/M a

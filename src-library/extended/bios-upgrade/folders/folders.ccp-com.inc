@@ -231,6 +231,11 @@ CcpSzName:
     LD (HL),'Z'
     INC HL
     LD (HL),' '
+IF FolderCpm3
+; CP/M 3.9: no BDOS filter opens in a given user (FCB byte 13): the person's
+; folder is selected again first.
+    CALL FolderRestore
+ELSE
     LD A,(0x0004)                 ; in the person's folder: 0x40 + its user (page zero's high half)
     RRCA
     RRCA
@@ -239,6 +244,7 @@ CcpSzName:
     AND 0x0F
     OR 0x40
     LD (AliasFcb+13),A
+ENDIF
     LD DE,AliasFcb
     LD C,15
     CALL 5

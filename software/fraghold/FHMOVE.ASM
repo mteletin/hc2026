@@ -792,8 +792,11 @@ pv_out:
 ; --- The world's solid parts ---
 
 ; fh_solid: CF = 1 when the point (E3D_P_QX, QY, QZ) is solid: in no cell,
-; or inside one of the brushes near its cell. G_CELL is where to look first
-; (0xFF anywhere), and the cell found.
+; or inside one of the detail brushes near its cell (flags bit 1: a point in
+; a cell can be in no other brush). A level from hc world has them first in
+; each cell's list, its entry's last byte 1 + how many, and only those are
+; walked; a last byte of 0 (a level made before) walks the whole list. G_CELL
+; is where to look first (0xFF anywhere), and the cell found.
 fh_solid:
     LD A,(G_CELL)
     CP 0xFF
@@ -824,10 +827,16 @@ fs_brushes:
     INC HL
     LD D,(HL)
     INC HL
-    LD A,(HL)
-    OR A
-    RET Z                 ; no brushes near: CF = 0
+    LD B,(HL)             ; the brushes near
+    INC HL
+    LD A,(HL)             ; 1 + its detail brushes, first (0: walk them all)
+    SUB 1
+    JR C,fs_all
     LD B,A
+fs_all:
+    LD A,B
+    OR A
+    RET Z                 ; none to walk: CF = 0
     LD HL,(E3D_WORLDP)
     ADD HL,DE
 fs_brush:
@@ -837,8 +846,6 @@ fs_brush:
     LD D,(HL)
     INC HL
     PUSH HL
-    ; its table entry first: only a detail brush can hold a point in a cell
-    ; (flags bit 1, a game level's)
     EX DE,HL
     PUSH HL               ; its number
     ADD HL,HL
@@ -853,10 +860,10 @@ fs_brush:
     INC HL
     INC HL
     INC HL
-    LD A,(HL)
+    LD A,(HL)             ; its flags
     POP HL
     BIT 1,A
-    JR Z,fs_skip
+    JR Z,fs_skip          ; not a detail brush (a level made before)
     PUSH AF
     ADD HL,HL
     ADD HL,HL
@@ -946,7 +953,12 @@ fs_axis:
 
 ; fh_los: CF = 1 when the world blocks the line from (G_SX, G_SY, G_SZ) to
 ; (G_EX, G_EY, G_EZ): points every 12 units or so along it (the ends left
-; out), each tried with fh_solid. Lines longer than 2,400 units are blocked.
+; out), each tried with fh_solid (the first solid one left in E3D_P_QX, QY,
+; QZ). Lines longer than 2,400 units are blocked. Every other point, while
+; the cell is known, tries only the cell's brushes and is kept: a cell is
+; convex, so when the next point is still in it, so is the line between,
+; and only when that one has left it is the kept one tried in full first.
+; That halves the cells' planes tried, most of a line's cost.
 fh_los:
     LD HL,(G_EX)
     LD DE,(G_SX)
@@ -992,6 +1004,8 @@ fh_los:
     CALL los_axis
     LD A,0xFF
     LD (G_CELL),A
+    XOR A
+    LD (G_KEPT+6),A       ; no point kept
 los_sample:
     LD HL,(G_LOSN)
     DEC HL
@@ -1008,9 +1022,58 @@ los_sample:
     LD IX,G_LOSZ
     CALL los_step
     LD (E3D_P_QZ),HL
+    LD A,(G_LOSN)
+    RRA
+    JR C,los_full         ; an odd count left: in full (so the last one is)
+    LD A,(G_CELL)
+    INC A
+    JR Z,los_full         ; no cell yet
+    LD HL,E3D_P_QX
+    LD DE,G_KEPT
+    LD BC,6
+    LDIR
+    LD A,1
+    LD (DE),A             ; kept
+    CALL fs_brushes
+    RET C
+    JR los_sample
+los_full:
+    LD HL,G_KEPT+6
+    LD A,(HL)
+    LD (HL),0
+    OR A
+    JR Z,los_one          ; none kept
+    LD A,(G_CELL)
+    CALL e3d_cell_entry
+    CALL e3d_in_hull0
+    JR NC,los_left
+    CALL fs_brushes       ; still in the cell, and so was the kept point
+    RET C
+    JR los_sample
+los_left:
+    CALL los_swap
+    CALL fh_solid         ; the kept point first
+    RET C
+    CALL los_swap
+los_one:
     CALL fh_solid
     RET C
     JR los_sample
+; los_swap: the point (E3D_P_QX, QY, QZ) and the kept one swapped.
+los_swap:
+    LD HL,E3D_P_QX
+    LD DE,G_KEPT
+    LD B,6
+lsw_byte:
+    LD C,(HL)
+    LD A,(DE)
+    LD (HL),A
+    LD A,C
+    LD (DE),A
+    INC HL
+    INC DE
+    DJNZ lsw_byte
+    RET
 ; los_axis: the axis record at IX (9 bytes: position, step, rest, sign,
 ; error) for a run HL from DE over G_LOSN samples.
 los_axis:

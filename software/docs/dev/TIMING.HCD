@@ -91,6 +91,12 @@ the protocol against a fault; it is not a time, and a program does not lean on h
 When it runs out, the program says the hardware did not answer and stops; it never reads on as if the
 answer had come.
 
+The ROM's floppy driver is older than this rule: it waits for a seek or a sector in rounds of its own
+loops. So the floppy drives follow the processor's clock: at 7 to 280 MHz their mechanics (steps, the
+disk's turn, the motor) run as many times faster as the processor, and those rounds find the drive as
+they do at 3.5 MHz. A change of clock while the drive works takes the drive along: the command in
+progress ends as it would have. Only the faithful clock is mechanically faithful for the floppies.
+
 ## Games
 A game's world moves in ticks of the X3's master clock, a fixed number of them a second, and the
 screen is drawn as often as the machine can: at 3.5 MHz the world moves as fast as at 280 MHz, only

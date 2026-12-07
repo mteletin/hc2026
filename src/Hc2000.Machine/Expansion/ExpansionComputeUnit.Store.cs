@@ -50,6 +50,10 @@ public sealed partial class ExpansionComputeUnit
     /// <summary>Whether the slot of <paramref name="address"/> shows a store page: the unit's write there changes nothing.</summary>
     internal bool ShowsStore(ushort address) => windowed && windows[address >> 14] != OwnPage;
 
+    /// <summary>Whether any of this unit's four slots currently maps <paramref name="storePage"/> (0..255).</summary>
+    internal bool MapsStorePage(int storePage) =>
+        windowed && (windows[0] == storePage || windows[1] == storePage || windows[2] == storePage || windows[3] == storePage);
+
     internal ExpansionWindowState? CaptureWindows() =>
         windowed ? new(windows[0], windows[1], windows[2], windows[3]) : null;
 

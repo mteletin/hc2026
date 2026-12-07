@@ -343,8 +343,8 @@
       "path": "src-library/extended/tools/sysinfo/sysinfo.asm",
       "provenance": "house",
       "publish": "house",
-      "originalBytes": 2771,
-      "originalSha256": "0a00969f32e6667dc7d07f03854b0ce43bc5e90b515546013863e80d1d6ab45e",
+      "originalBytes": 2887,
+      "originalSha256": "9d615d0d8546dcef37524a061aa1c7db90af5f18a7740d627314de0935a6ce92",
       "description": "SYSINFO.COM, say what this machine is (HC2000 original or extended, COBRA), by reads only",
       "targets": [
         "original",

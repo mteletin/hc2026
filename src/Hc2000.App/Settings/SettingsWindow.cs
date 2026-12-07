@@ -13,6 +13,7 @@ public sealed class SettingsWindow : Window
     public event Action<string>? ThemeSaved;
     public event Action<string>? BorderSaved;
     public event Action<int>? ScaleSaved;
+    public event Action<string[], bool>? GameLinkSettingsSaved;
 
     public SettingsWindow(SettingsStore store)
     {
@@ -67,6 +68,16 @@ public sealed class SettingsWindow : Window
         // flag; the field is fenced once on Save, before anything is written.
         var soundDump = AddField(form, "Sound dump: WAV file path (sound-dump; inside your user home; optional, blank clears)", draft.SoundDump);
         soundDump.Name = Audio.SoundDumpGate.Name;
+        Section(form, "Game link");
+        var gameLinkPeers = AddField(form, "Peer game-link addresses (comma-separated host:port list for house-network discovery)", draft.GameLinkPeers, "SettingsGameLinkPeers");
+        var gameLinkLan = new CheckBox
+        {
+            Name = "SettingsGameLinkLanDiscovery",
+            Content = "Discover peer games automatically on the local network (UDP announce)",
+            IsChecked = draft.GameLinkLanDiscovery
+        };
+        form.Children.Add(gameLinkLan);
+        var gameLinkPort = AddField(form, "Game-link port (TCP, 1024-65535; this machine's address for its peers, from the next start)", draft.GameLinkPort, "SettingsGameLinkPort");
         var advanced = new StackPanel { Spacing = 8 };
         var turboCore = new CheckBox
         {
@@ -135,6 +146,9 @@ public sealed class SettingsWindow : Window
                 draft.SoundDump = soundDump.Text ?? "";
                 draft.TurboCore = turboCore.IsChecked ?? true;
                 draft.ParallelSlices = parallelSlices.IsChecked ?? true;
+                draft.GameLinkPeers = gameLinkPeers.Text ?? "";
+                draft.GameLinkLanDiscovery = gameLinkLan.IsChecked ?? true;
+                draft.GameLinkPort = gameLinkPort.Text ?? "";
                 draft.KeyMapJson = map.Text ?? "";
                 if (loaded.Warning is not null && overwrite.IsChecked != true)
                     throw new ArgumentException("Confirm replacement of the original settings before saving.");
@@ -147,6 +161,7 @@ public sealed class SettingsWindow : Window
                 ThemeSaved?.Invoke(draft.Theme);
                 BorderSaved?.Invoke(draft.Border);
                 ScaleSaved?.Invoke(built.Scale);
+                GameLinkSettingsSaved?.Invoke(built.GameLinkPeers ?? [], built.GameLinkLanDiscovery);
                 status.Text = $"Saved to {store.FilePath}.";
             }
             catch (Exception exception) when (exception is ArgumentException or JsonException or IOException or UnauthorizedAccessException)

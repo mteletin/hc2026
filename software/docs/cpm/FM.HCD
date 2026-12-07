@@ -60,12 +60,15 @@ and FMMAIN, the 1998 menu shell, whose menu opens FM. FM2 runs on any HC2000, pa
 | C:/prog/fm/FM5.PAS | the main program |
 | C:/prog/fm/FM5A.PAS | drives, folders, paged RAM, panels |
 | C:/prog/fm/FM5B.PAS | the screen, dialogs, files |
+| C:/prog/fm/PAGED.PAS | paged RAM, shared with READ |
 | C:/prog/fm/FM2.PAS | FM2, with FM2A.PAS and FM2B.PAS |
 | C:/prog/fm/FMMAIN.PAS | FMMAIN |
 
 FM is written in Turbo Pascal 1.0's language with a few lines of inline Z80. It is compiled on an
-emulated HC2000 with TURBO.COM, the 1983 compiler: FM5.PAS as the main file, compiled to a .COM file,
-which ships as C:/bin/FM.COM. FM2.COM and FMMAIN.COM in C:/prog/fm are made the same way, and the
+emulated HC2000 with TURBO.COM, the 1983 compiler: FM5.PAS as the main file, compiled to a .COM file
+with its end address at A400h, so that the same FM.COM runs under CP/M 2.9 and CP/M 3.9, which ships
+as C:/bin/FM.COM. Each panel's directory, its order and its marks are in paged RAM, so a panel holds
+1024 files in the memory either system leaves it. FM2.COM and FMMAIN.COM in C:/prog/fm are made the same way, and the
 emulator's tests check that each shipped program is exactly what TURBO.COM builds from its sources.
 
 ## Building it on the machine

@@ -81,6 +81,20 @@ StubConsole:
     JP Z,StubPrint
     CP 10
     JP Z,StubLine
+; 26 and 20 without the BDOS (bdos.fast.inc, hc2000-3d-real-time): the DMA
+; set in the page and the BIOS, and a record read straight from a hard disk
+; when the page can serve it; else 20 goes through the BDOS below.
+    CP 26
+    JP Z,StubSetDma
+    CP 20
+    JR NZ,StubFile
+    CALL StubOpen
+    CALL BdosFastRead             ; L = 0 when it read the record
+    CALL StubClose
+    OR L
+    JP Z,StubReturnA
+    LD A,20
+StubFile:
 ; The file functions with an FCB: 15-17, 19-23 and 30 use 33 bytes, 33-36 and
 ; 40 use 36 (the random record). 17 keeps its own copy for the 18s after it.
     LD B,0
@@ -153,7 +167,11 @@ StubPageCall:
     LD DE,(StubDe)
     LD A,(StubFn)
     LD C,A
+IF StubPagedBdos
+    CALL BdosSyncPageCall         ; the fast read's sector dropped first (bdos.fast.inc)
+ELSE
     CALL BdosPageCall
+ENDIF
     LD (StubHl),HL
     CALL StubClose
 IF StubPagedBdos
@@ -162,6 +180,12 @@ ELSE
     JP StubReturn
 ENDIF
 IF StubPagedBdos
+; StubSetDma: 26 in the page (bdos.fast.inc), which keeps the fast read's
+; sector; A = 0 from StubClose.
+StubSetDma:
+    CALL StubOpen
+    CALL BdosSetDma
+    CALL StubClose
 ; StubReturnA: return A (H = 0), as the console calls do.
 StubReturnA:
     LD L,A
@@ -228,7 +252,7 @@ StubPaged:
     CALL StubOpen
     POP DE
     POP BC
-    CALL BdosBase
+    CALL BdosSyncBdos             ; the fast read's sector dropped, then the BDOS (bdos.fast.inc)
     PUSH AF
     PUSH HL
     CALL StubClose
@@ -261,83 +285,69 @@ StubClose:
     RET
 
 IF StubPagedBdos
-; The BIOS for the BDOS: each entry names its BIOS address; StubBios closes the
-; window, calls it with the BDOS's registers, and reopens the window keeping
-; what the BIOS returns in A, HL and the flags.
+; The BIOS for the BDOS: each entry gives its BIOS address's low byte after
+; its CALL; StubBios closes the window, calls it with the BDOS's registers, and
+; reopens the window keeping what the BIOS returns in A, HL and the flags.
 BdosGateD306:
-    PUSH HL
-    LD HL,0xD306
-    JR StubBios
+    CALL StubBios
+    DB 0x06
 BdosGateD309:
-    PUSH HL
-    LD HL,0xD309
-    JR StubBios
+    CALL StubBios
+    DB 0x09
 BdosGateD30C:
-    PUSH HL
-    LD HL,0xD30C
-    JR StubBios
+    CALL StubBios
+    DB 0x0C
 BdosGateD30F:
-    PUSH HL
-    LD HL,0xD30F
-    JR StubBios
+    CALL StubBios
+    DB 0x0F
 BdosGateD315:
-    PUSH HL
-    LD HL,0xD315
-    JR StubBios
+    CALL StubBios
+    DB 0x15
 BdosGateD318:
-    PUSH HL
-    LD HL,0xD318
-    JR StubBios
+    CALL StubBios
+    DB 0x18
 BdosGateD31B:
-    PUSH HL
-    LD HL,0xD31B
-    JR StubBios
+    CALL StubBios
+    DB 0x1B
 BdosGateD31E:
-    PUSH HL
-    LD HL,0xD31E
-    JR StubBios
+    CALL StubBios
+    DB 0x1E
 BdosGateD321:
-    PUSH HL
-    LD HL,0xD321
-    JR StubBios
+    CALL StubBios
+    DB 0x21
 BdosGateD324:
-    PUSH HL
-    LD HL,0xD324
-    JR StubBios
+    CALL StubBios
+    DB 0x24
 BdosGateD327:
-    PUSH HL
-    LD HL,0xD327
-    JR StubBios
+    CALL StubBios
+    DB 0x27
 BdosGateD32A:
-    PUSH HL
-    LD HL,0xD32A
-    JR StubBios
+    CALL StubBios
+    DB 0x2A
 BdosGateD330:
-    PUSH HL
-    LD HL,0xD330
-    JR StubBios
+    CALL StubBios
+    DB 0x30
 BdosGateD333:
-    PUSH HL
-    LD HL,0xD333
+    CALL StubBios
+    DB 0x33
 StubBios:
-    LD (StubBiosTarget),HL
+    EX (SP),HL
+    LD L,(HL)
+    LD H,0xD3
+    LD (StubBiosCall+1),HL
     POP HL
     PUSH AF
     PUSH BC
     CALL StubClose
     POP BC
     POP AF
-    CALL StubBiosCall
+StubBiosCall:
+    CALL 0xD300                   ; the entry StubBios writes
     PUSH AF
     PUSH BC
     CALL StubOpen
     POP BC
     POP AF
-    RET
-StubBiosCall:
-    PUSH HL
-    LD HL,(StubBiosTarget)
-    EX (SP),HL
     RET
 
 ; BdosGate0000: the warm boot, with the window closed first.
@@ -360,14 +370,9 @@ IF StubPagedBdos
 ; BdosDirToUser: the 128-byte directory record (DE) to the caller's DMA (HL),
 ; with the window closed, as the BDOS's move would.
 BdosDirToUser:
-    PUSH HL
-    PUSH DE
-    CALL StubClose
-    POP HL
-    POP DE
+    EX DE,HL
     LD BC,128
-    LDIR
-    JP StubOpen
+    JP StubMove
 ENDIF
 
 IF StubPagedBdos
@@ -381,7 +386,6 @@ ENDIF
 StubDe: DW 0
 StubHl: DW 0
 IF StubPagedBdos
-StubBiosTarget: DW 0
 StubLineLength: DW 0
 ENDIF
 StubFn: DB 0

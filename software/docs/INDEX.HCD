@@ -9,6 +9,10 @@ contents. Tab picks a link and Enter opens it; Esc goes back. / finds a text. Q 
 ## Hardware
 - [The extended HC2000](hw/HARDWARE): the processor, memory and paged RAM, drives, screens, the
 cards and the side Z80s, and how a program finds out what it runs on.
+- [The Z180 processor](hw/Z180): the optional Z180 (HD64180) CPU, hardware MLT, 1 MiB MMU, timers
+and DMA.
+- [The eZ80 processor](hw/EZ80): the optional 24-bit ADL eZ80 CPU, 16 MiB flat RAM, mixed-mode
+prefixes and EZRUN.
 
 ## Devices
 - [The X2 VGA card](dev/X2): its modes, its ports, the drawing commands and its text console.
@@ -16,6 +20,7 @@ cards and the side Z80s, and how a program finds out what it runs on.
 NETECHO.
 - [The mouse](dev/MOUSE): its ports, its interrupt, the Kempston view and MOUSE.
 - [The game link](dev/GAMELINK): its ports, its interrupt, lockstep frames and LINKARNA.
+- [The world card](dev/WORLDCRD): DMA chunk streaming, level store ring, discovery and WORLD.
 - [X0: the side Z80s](dev/X0): the sixteen compute units, the root's requests, the mailbox and the
 row's interrupt.
 - [X3: sound](dev/X3): four channels of samples by DMA.
@@ -27,7 +32,8 @@ clock port), never by speed; the clock library and how long the house programs w
 
 ## Programs
 - [The folder shell](cpm/SHELL): folders, finding programs, the built-in commands, short names,
-pipelines, redirection and command lists, batches, CP/M 2.9 and its BDOS calls (116-118), run and
+pipelines, redirection and command lists, batches, CP/M 2.9 and its BDOS calls (116-118), CP/M 3.9
+(CP/M 3 with all of 2.9, on the CP/M 3 workstation: where CP/M 3's DIR is, what its C: holds), run and
 come back, FOLDERS, MKDIR and RMDIR, and THEME, the console's colours.
 - [The boot screen](cpm/BOOT): what the machine shows for ten seconds after power-on, and BOOTSCR,
 which switches it off.
@@ -43,6 +49,9 @@ and swapping the network driver while the machine runs.
 NETMAP).
 - [WEB](cpm/WEB): a simple HTML browser with images over HTTP, HTTPS and local files.
 - [TRACKER](cpm/TRACKER): the ProTracker and FastTracker music tracker for the X3 sound card and Side Z80.
+- [HCWLD](cpm/HCWLD): on-machine 3D world (.WLD to .W3D) and X3 sound bank (.SFX to .SND) compiler.
+- [SPRITE](cpm/SPRITE): mouse-driven pixel-art, sprite and 32 x 32 tileable texture studio on X2.
+- [MAPED](cpm/MAPED): mouse-driven 3D room and level blueprint editor with one-click W3D build.
 
 ## The assembler
 - [HCASM](asm/HCASM): the Z80 assembler that runs on the machine.
@@ -51,10 +60,16 @@ NETMAP).
 - [Turbo Pascal: TPC and TPE](pas/TURBO): the compiler, the editor and programs larger than 64 KiB.
 
 ## Games
+- [The HC2000 game kit](game/GAMEKIT): overview of the 3D engine, online-by-default game link,
+  timing rules and worked examples.
+- [3D engine reference](game/ENGINE3D): the e3d/1 public interface, options, camera, levels,
+  sprites and HUD.
+- [Worlds and levels](game/WORLDS): W3D v1 .world files, W3D v2 .map levels and hc world.
+- [Your first game](game/FIRSTGAM): build TAG3D step by step on the public kit and play it online.
+- [AI agent guide](game/AGENTKIT): playbook for an AI agent building an online 3D game unaided.
 - [FRAGHOLD](game/FRAGHOLD): arena deathmatch: the start menu, bots and difficulty, options,
   controls and hosting or joining multiplayer matches.
-Coming later: the 3D engine, the game link that puts every game online, writing your first game, and
-a guide for building a game with an AI agent.
+- [WORLD](game/WORLD): multiplayer open-world explorer and builder on the world card.
 
 ## About these documents
 - [Reading and writing documents](READ): READ's keys, and the format for writing your own.

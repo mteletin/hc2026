@@ -45,12 +45,14 @@ match or leave Options, and restored the next time you run the game.
 Multiplayer uses the workstation's game link to run deterministic lock-step matches for 2 to 4
 players across connected emulators, with bots filling the remaining places:
 
-- **Host:** open Multiplayer -> Host to see this machine's live `host:port` address and player
-  count (`1/4` to `4/4`), name the match, pick the arena, bot count, difficulty and frag/time
-  limits, then choose **Start match** once the other players have joined.
-- **Join:** open Multiplayer -> Join, type the host's `host:port` address (or connect first via
-  the App's Game link panel) and choose **Connect**; the match launches automatically when the
-  host starts.
+- **Host:** open Multiplayer -> Host to advertise this match on the house network, see this
+  machine's live `host:port` address and player count (`1/4` to `4/4`), name the match, pick the
+  arena, bot count, difficulty and frag/time limits, then choose **Start match** once the other
+  players have joined.
+- **Join:** open Multiplayer -> Join to see live FRAGHOLD matches discovered on the network with
+  arena, players and ping; pick a game with the arrows or mouse (or type a `host:port` address
+  manually) and press Enter or choose **Connect**. The match launches automatically when the host
+  starts.
 
 ## Controls in a match
 | key / button | does |
@@ -80,3 +82,5 @@ FRAGHOLD 3 B4 D2 F20 T5 M8 I0 V4
 - `V0`-`V4`: sound volume (`0` off to `4` full).
 
 Command-line flags override the saved values in `FRAGHOLD.CFG` for that run.
+
+To build your own online 3D game on the same engine and game link, see [the game kit](game/GAMEKIT).

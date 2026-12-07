@@ -49,7 +49,7 @@ public sealed partial class ExpansionFrontierDriver
         if (tokens[0] == 0 || OnM1Fetch is not null || retirementSubscriber is not null || attributionCollector is not null || frontierSectionAuthority is not null || scheduler.LogicalNow < quantumBlockedUntil || !MainRelaxed) return false;
         // Interrupt acceptance, NMI and HALT stay on the frontier path (SkipMainHalt covers a long HALT); the lines
         // cannot change inside a quantum, which ends before the next event.
-        if (main.Halted || main.NmiPendingState || main.IntLine || clock.IntAsserted || controller.RowInterrupt?.LineAsserted == true) return false;
+        if (main.Halted || main.Z180 is { Sleeping: true } || main.Z180 is { HasPendingInternalInterrupt: true } || main.Ez80 is { Sleeping: true } || main.NmiPendingState || main.IntLine || clock.IntAsserted || controller.RowInterrupt?.LineAsserted == true) return false;
         if (!(main.AtInstructionBoundary || main.FrontierUnstarted)) return false;
         if (Mmu is not null && Mmu.Faulted(ExpansionMmu.MainUnit)) return false;
         var bus = quantumBus ??= new MainQuantumBus(this);
@@ -107,6 +107,32 @@ public sealed partial class ExpansionFrontierDriver
     private int MainNextVisible(MainQuantumBus bus, ushort pc, bool allowLocalControl = false, bool stopOnEi = false)
     {
         var traps = memory.Profile.If1Traps;
+        if (main.Ez80 is { } ez)
+        {
+            var pc24 = ez.Adl ? (ez.Pc & 0xFFFFFF) : ez.Expand16((ushort)(ez.Pc & 0xFFFF));
+            if (pc24 < 0x10000)
+            {
+                var pc16 = (ushort)pc24;
+                if (pc16 == quantumBreak1 || pc16 == quantumBreak2) return -1;
+                if (pc16 == traps.PageInFirst || pc16 == traps.PageInSecond || pc16 == traps.PageOut) return -1;
+                if (Mmu is not null && !bus.TryCode(pc16, out _)) return -1;
+            }
+            if (stopOnEi)
+            {
+                var b0 = memory.ReadEz80(pc24);
+                if (b0 == 0xFB) return -1;
+                if (b0 == 0xED && memory.ReadEz80((pc24 + 1) & 0xFFFFFF) == 0x45) return -1;
+            }
+            if (main.TryPeekEz80Io(out var isRead, out var isWrite, out var port, out var writeVal, out var isHaltOrSleep))
+            {
+                if (isHaltOrSleep) return -1;
+                if (isWrite && allowLocalControl && port == 0x79fd && ExpansionController.IsLocalControlVerb(writeVal))
+                    return 0;
+                if (isRead && !mainPorts.ReadIsSteady(port)) return -1;
+                if (isWrite && !mainPorts.WriteIsSteady(port)) return -1;
+            }
+            return 0;
+        }
         var prefixes = 0;
         while (true)
         {
@@ -121,6 +147,7 @@ public sealed partial class ExpansionFrontierDriver
                 {
                     if (!bus.TryCode(unchecked((ushort)(pc + 1)), out var n)) return -1;
                     var port = (ushort)(main.R.A << 8 | n);
+                    if (main.Z180 is { } z180 && z180.IsInternalIoPort(port, op == 0xD3)) return -1;
                     if (op == 0xD3 && allowLocalControl && port == 0x79fd && ExpansionController.IsLocalControlVerb(main.R.A))
                         return prefixes;
                     return (op == 0xDB ? mainPorts.ReadIsSteady(port) : mainPorts.WriteIsSteady(port)) ? prefixes : -1;
@@ -133,6 +160,13 @@ public sealed partial class ExpansionFrontierDriver
                     {
                         if (!bus.TryCode(after, out var e)) return -1;
                         if (stopOnEi && e == 0x45) return -1; // RETN restores IFF1 from IFF2
+                        if (main.Z180 is { } z180)
+                        {
+                            // Let Z180 internal I/O, SLP, OTIM*/OTDM*, and IN0/OUT0/TSTIO step on Frontier so MMU changes rebuild quantum page tables.
+                            if (e is 0x76 or 0x74 or 0x83 or 0x8B or 0x93 or 0x9B) return -1;
+                            if (e < 0x40 && (e & 7) <= 1) return -1; // IN0 / OUT0
+                            if (e is >= 0x40 and <= 0x7F && (e & 7) <= 1 && z180.IsInternalIoPort(main.R.BC)) return -1;
+                        }
                         if (e is >= 0x40 and <= 0x7F && (e & 7) == 1)
                         {
                             var port = main.R.BC;
@@ -301,9 +335,21 @@ public sealed partial class ExpansionFrontierDriver
         // A steady read or write (MainNextVisible let only those in) is made in place, at the drained device frontier: no
         // event lies between it and the quantum's start, so the device is as the frontier path would find it, and neither
         // uses the time. The interrupt vector never belongs to a quantum (no line is raised inside one).
+        // At the Max clock (AllowMaxInterrupt: the main's unrestrained run) the device time moves on other threads while
+        // the main runs here, under the gate: a steady access takes the gate, so it sees the devices at one drained
+        // instant and no event runs beside it (a busy-bit poll of the X2 card met a frontier moved between the time it
+        // was given and the card's own check).
         internal bool AllowMaxInterrupt { get; set; }
-        public byte In(ushort port) => driver.mainPorts.Read(port, driver.scheduler.Now);
-        public void Out(ushort port, byte value) => driver.mainPorts.Write(port, value, driver.scheduler.Now);
+        public byte In(ushort port)
+        {
+            if (!AllowMaxInterrupt) return driver.mainPorts.Read(port, driver.scheduler.Now);
+            lock (driver.maxGate) return driver.mainPorts.Read(port, driver.scheduler.Now);
+        }
+        public void Out(ushort port, byte value)
+        {
+            if (!AllowMaxInterrupt) { driver.mainPorts.Write(port, value, driver.scheduler.Now); return; }
+            lock (driver.maxGate) driver.mainPorts.Write(port, value, driver.scheduler.Now);
+        }
         public byte IntVector() => AllowMaxInterrupt
             ? PortDecoder.IntVector()
             : throw new InvalidOperationException("A main quantum accepted an interrupt.");

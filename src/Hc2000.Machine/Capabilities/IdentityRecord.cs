@@ -19,6 +19,10 @@ public sealed class IdentityRecord : IPortDevice
     public const byte LayoutVersion = 1;
     public const byte ModelHc2000 = 1;
     public const byte RevisionHc2000ExtendedV1 = 1;
+    /// <summary>Capability bit 28: the main CPU is a Zilog Z180 (HD64180).</summary>
+    public const int CpuZ180Bit = 28;
+    /// <summary>Capability bit 29: the main CPU is a Zilog eZ80 (24-bit ADL).</summary>
+    public const int CpuEz80Bit = 29;
 
     /// <summary>Capability bit n is set when the catalog row has the value (null: when the row is present at all).
     /// The X0 mailbox and the fixed sixteen compute units come with the side Z80s, so their bits follow that row;
@@ -68,7 +72,9 @@ public sealed class IdentityRecord : IPortDevice
         // hc2000-game-link: the game link on the expansion row takes bit 25.
         (25, "game-link", "side-z80", "16"),
         // hc2000-display-polish: X2 Mode 5 polished ULA (once-per-frame ULA DMA copy drawn polished at 1280x960).
-        (26, "x2-polished-ula", "x2-vga", "true")
+        (26, "x2-polished-ula", "x2-vga", "true"),
+        // hc2000-open-world: the world card on the expansion row (host-side DMA streaming into level store) takes bit 27.
+        (27, "world-card", "side-z80", "16")
     ];
 
     private readonly byte[] bytes;
@@ -98,6 +104,10 @@ public sealed class IdentityRecord : IPortDevice
         foreach (var (bit, _, row, value) in Bits)
             if (value is null ? set.Has(row) : set.Get(row) == value)
                 capabilities |= 1u << bit;
+        if (profile.MainCpuArchitecture == Z80.CpuArchitecture.Z180)
+            capabilities |= 1u << CpuZ180Bit;
+        else if (profile.MainCpuArchitecture == Z80.CpuArchitecture.Ez80)
+            capabilities |= 1u << CpuEz80Bit;
         var memory = set.Get("memory");
         var extraBytes = memory == "paged" ? (long)PagedRamPolicy.ExtraBytes
             : memory == "banks" ? (long)BankPolicy.BankCount * BankPolicy.BankBytes : 0;

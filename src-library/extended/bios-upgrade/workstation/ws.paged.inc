@@ -197,10 +197,32 @@ WsHddMiss:
     LD HL,(WsLba)
     LD (WsCacheLba),HL
 WsHddHit:
-    CALL WsCallMove
     LD A,(WsOp)
     OR A
-    JR Z,WsHddDone
+    JR NZ,WsHddWriteMove
+    LD HL,(WsDma)
+    LD A,H
+    CP 0xC0
+    JR NC,WsHddReadDirect
+    CP 0x7F
+    JR C,WsHddReadDirect
+    JR NZ,WsHddReadBounce
+    LD A,L
+    CP 0x81
+    JR C,WsHddReadDirect
+WsHddReadBounce:
+    CALL WsCallMove
+    JR WsHddDone
+WsHddReadDirect:
+    EX DE,HL
+    LD HL,(WsWindowAt)
+    LD BC,128
+    LDIR
+    LD A,1
+    LD (WsOp),A
+    JR WsHddDone
+WsHddWriteMove:
+    CALL WsCallMove
     LD A,WsHddWrite
     CALL WsDoorPaged
     OR A

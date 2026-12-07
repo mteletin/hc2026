@@ -38,7 +38,9 @@ internal sealed record ExpansionRootState(ushort Selected, ushort Latched, byte[
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExpansionGameLinkState? GameLink = null,
     // Additive (hc2000-side-processes): each compute unit's attached output page, 0 for none; null when none is attached.
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ushort[]? ProcessPages = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long[]? ProcessStarts = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long[]? ProcessStarts = null,
+    // Additive (hc2000-open-world): the World Card's registers and pending exchange; null when no card is fitted.
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExpansionWorldCardState? WorldCard = null);
 // Additive (Version 1): the row's status/ack register (enable bit + bounded pending queue) and the
 // arena's live page loans. Legacy documents carry neither; both default to null and read as
 // "no row interrupt / no loans". The mouse (hc2000-mouse) is additive the same way, and written only when it is
@@ -154,7 +156,8 @@ public sealed partial class ExpansionController
         RowInterrupt is { } row ? row.CaptureState() : null,
         arena.CaptureLoans() is { Length: > 0 } loans ? loans : null,
         Mouse?.CaptureState(),
-        GameLink?.CaptureState(), CaptureProcessPages(), CaptureProcessStarts());
+        GameLink?.CaptureState(), CaptureProcessPages(), CaptureProcessStarts(),
+        WorldCard?.CaptureState());
 
     internal ExpansionUnitState[] CaptureUnits() => units.Select(u => u.CaptureState(arena.GetGrant(u.Id),
         arena.OwnsExchange(u.Id) ? (byte)u.Id : (byte)0, arena.PreviousExchangeBank(u.Id))).ToArray();
@@ -218,6 +221,8 @@ public sealed partial class ExpansionController
         Mouse?.AdoptState(r.Mouse);
         if (r.GameLink is not null && GameLink is null) throw new ArgumentException("GameLink state for a machine without a game link.");
         GameLink?.AdoptState(r.GameLink);
+        if (r.WorldCard is not null && WorldCard is null) throw new ArgumentException("WorldCard state for a machine without a world card.");
+        WorldCard?.AdoptState(r.WorldCard);
     }
 }
 

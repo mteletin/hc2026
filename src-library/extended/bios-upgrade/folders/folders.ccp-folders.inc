@@ -618,6 +618,9 @@ IF FolderCpm3
     LD DE,FolderScbDrive
     LD C,49
     CALL 5
+; And the CCP's flags that it is at its prompt (cpm39.ccp.inc), which GET's,
+; PUT's and SUBMIT's RSXs read.
+    CALL Cpm3CcpActive
     LD A,(4)
 ENDIF
     RET
@@ -754,8 +757,9 @@ FolderDefaultsDigit:
 ; 0xFF, without a batch. Clobbers everything.
 FolderBatchLine:
 IF FolderCpm3
-; CP/M 3.9: a command chained by BDOS 47 (cpm39.ccp.inc), once.
-    JP Cpm3NextLine
+; CP/M 3.9: a command chained by BDOS 47 (cpm39.ccp.inc), once; else a batch.
+    CALL Cpm3NextLine
+    RET Z
 ENDIF
     LD A,(FolderSubAt)
     CP 0xFF
@@ -798,6 +802,27 @@ FolderBatchClear:
     LD A,(CcpArgumentFcb+15)
     DEC A
     JP M,FolderBatchEnd
+IF FolderCpm3
+; CP/M 3 refuses to close an FCB changed by hand (its checksum), so the record
+; is cut the way its own CCP does it: read at random, then the file truncated
+; before it (BDOS 99); a batch of one line is deleted, and its line still runs.
+    LD (CcpArgumentFcb+33),A
+    LD DE,CcpArgumentFcb
+    LD C,33
+    CALL 5
+    OR A
+    JR NZ,FolderBatchEnd
+    LD HL,CcpArgumentFcb+33
+    DEC (HL)
+    LD DE,CcpArgumentFcb
+    LD C,99
+    JP P,FolderBatchCut
+    LD C,19
+FolderBatchCut:
+    CALL 5
+    INC A
+    JR Z,FolderBatchEnd
+ELSE
     LD (CcpArgumentFcb+32),A
     LD DE,CcpArgumentFcb
     LD C,20
@@ -813,6 +838,7 @@ FolderBatchClear:
     CALL 5
     INC A
     JR Z,FolderBatchEnd
+ENDIF
 ; A key pressed stops the batch.
     LD C,11
     CALL 5

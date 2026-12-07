@@ -37,10 +37,14 @@ public sealed class Opcodes
     private readonly Dictionary<DecoderKey, OpcodeEntry> byKey = [];
     // Same catalog entries, dense instance-owned lookup for the allocation-free CPU hot path.
     private readonly OpcodeEntry?[] byIndex = new OpcodeEntry?[7 * 256];
+    public CpuArchitecture Architecture { get; }
     public ReadOnlyCollection<OpcodeEntry> Entries { get; }
 
-    public Opcodes()
+    public Opcodes() : this(CpuArchitecture.Z80) { }
+
+    public Opcodes(CpuArchitecture architecture)
     {
+        Architecture = architecture;
         foreach (var family in new[] { PrefixFamily.Base, PrefixFamily.DD, PrefixFamily.FD })
             for (var opcode = 0; opcode < 256; opcode++)
                 AddBase(family, (byte)opcode);
@@ -81,7 +85,7 @@ public sealed class Opcodes
             bytes.Add(0);
         }
         bytes.Add(opcode);
-        if (pattern.Contains("+d", StringComparison.Ordinal) && family is PrefixFamily.DD or PrefixFamily.FD)
+        if (pattern.Contains("+d", StringComparison.Ordinal) && family is PrefixFamily.DD or PrefixFamily.FD or PrefixFamily.ED)
         {
             slots.Add(new OperandSlot(OperandKind.Displacement, bytes.Count, "d"));
             bytes.Add(0);
@@ -118,8 +122,27 @@ public sealed class Opcodes
         var q = y & 1;
         var indexed = family != PrefixFamily.Base;
         var index = family == PrefixFamily.FD ? "IY" : "IX";
+        var otherIndex = family == PrefixFamily.FD ? "IX" : "IY";
         var hl = indexed ? index : "HL";
         var memory = indexed ? $"({index}+d)" : "(HL)";
+        if (indexed && Architecture == CpuArchitecture.Ez80 && opcode is 0x07 or 0x17 or 0x27 or 0x37 or 0x31 or 0x0F or 0x1F or 0x2F or 0x3F or 0x3E)
+        {
+            var ezPat = opcode switch
+            {
+                0x07 => $"LD BC,{memory}",
+                0x17 => $"LD DE,{memory}",
+                0x27 => $"LD HL,{memory}",
+                0x37 => $"LD {index},{memory}",
+                0x31 => $"LD {otherIndex},{memory}",
+                0x0F => $"LD {memory},BC",
+                0x1F => $"LD {memory},DE",
+                0x2F => $"LD {memory},HL",
+                0x3F => $"LD {memory},{index}",
+                _ => $"LD {memory},{otherIndex}",
+            };
+            Add(family, opcode, ezPat, true);
+            return;
+        }
         string Reg(int r, bool plainHl = false) => r switch
         {
             0 => "B", 1 => "C", 2 => "D", 3 => "E", 4 => indexed && !plainHl ? index + "H" : "H",
@@ -170,7 +193,10 @@ public sealed class Opcodes
             };
         }
         var changed = indexed && (pattern.Contains(index, StringComparison.Ordinal));
-        Add(family, opcode, pattern, !indexed || changed);
+        var canonical = Architecture == CpuArchitecture.Z180
+            ? !indexed || Z180Timings.IndexLegal[opcode]
+            : !indexed || changed;
+        Add(family, opcode, pattern, canonical);
     }
 
     private void AddCb(PrefixFamily family, byte opcode)
@@ -184,7 +210,10 @@ public sealed class Opcodes
         var operation = x == 0 ? RotateName(y) : x switch { 1 => $"BIT {y}", 2 => $"RES {y}", _ => $"SET {y}" };
         var pattern = x == 0 ? $"{operation} {operand}" : $"{operation},{operand}";
         if (indexed && x != 1 && z != 6) pattern += $",{register}";
-        Add(family, opcode, pattern, !indexed || x != 1 || z == 6);
+        var canonical = Architecture == CpuArchitecture.Z180
+            ? (indexed ? Z180Timings.IndexCbLegal[opcode] : Z180Timings.Cb[opcode] != 0)
+            : !indexed || x != 1 || z == 6;
+        Add(family, opcode, pattern, canonical);
     }
 
     private void AddEd(byte opcode)
@@ -195,6 +224,15 @@ public sealed class Opcodes
         var p = y >> 1;
         var q = y & 1;
         string Pair(int r) => r switch { 0 => "BC", 1 => "DE", 2 => "HL", _ => "SP" };
+        if (Architecture == CpuArchitecture.Ez80)
+        {
+            if (AddEz80Ed(opcode)) return;
+            if (AddZ180Ed(opcode, x, y, z, p)) return;
+        }
+        else if (Architecture == CpuArchitecture.Z180)
+        {
+            if (AddZ180Ed(opcode, x, y, z, p)) return;
+        }
         var pattern = "NOP";
         var canonical = false;
         if (x == 1)
@@ -212,6 +250,8 @@ public sealed class Opcodes
             };
             canonical = z switch
             {
+                0 => Architecture != CpuArchitecture.Z180 || y != 6,
+                1 => Architecture != CpuArchitecture.Z180 || y != 6,
                 3 => p != 2, // HL forms canonically use the shorter base encoding
                 4 => opcode == 0x44,
                 5 => opcode is 0x45 or 0x4d,
@@ -232,6 +272,114 @@ public sealed class Opcodes
             canonical = true;
         }
         Add(PrefixFamily.ED, opcode, pattern, canonical);
+    }
+
+    private bool AddEz80Ed(byte opcode)
+    {
+        var pat = opcode switch
+        {
+            0x02 => "LEA BC,IX+d",
+            0x12 => "LEA DE,IX+d",
+            0x22 => "LEA HL,IX+d",
+            0x32 => "LEA IX,IX+d",
+            0x54 => "LEA IY,IX+d",
+            0x03 => "LEA BC,IY+d",
+            0x13 => "LEA DE,IY+d",
+            0x23 => "LEA HL,IY+d",
+            0x33 => "LEA IY,IY+d",
+            0x55 => "LEA IX,IY+d",
+            0x65 => "PEA IX+d",
+            0x66 => "PEA IY+d",
+            0x07 => "LD BC,(HL)",
+            0x17 => "LD DE,(HL)",
+            0x27 => "LD HL,(HL)",
+            0x37 => "LD IX,(HL)",
+            0x31 => "LD IY,(HL)",
+            0x0F => "LD (HL),BC",
+            0x1F => "LD (HL),DE",
+            0x2F => "LD (HL),HL",
+            0x3F => "LD (HL),IX",
+            0x3E => "LD (HL),IY",
+            0x6D => "LD MB,A",
+            0x6E => "LD A,MB",
+            0x7D => "STMIX",
+            0x7E => "RSMIX",
+            0xC7 => "LD I,HL",
+            0xD7 => "LD HL,I",
+            0x84 => "INI2",
+            0x8C => "IND2",
+            0x94 => "INI2R",
+            0x9C => "IND2R",
+            0xA4 => "OUTI2",
+            0xAC => "OUTD2",
+            0xB4 => "OUTI2R",
+            0xBC => "OUTD2R",
+            0xC2 => "INIRX",
+            0xCA => "INDRX",
+            0xC3 => "OTIRX",
+            0xCB => "OTDRX",
+            _ => null,
+        };
+        if (pat is null) return false;
+        Add(PrefixFamily.ED, opcode, pat, true);
+        return true;
+    }
+
+    private bool AddZ180Ed(byte opcode, int x, int y, int z, int p)
+    {
+        string Pair(int r) => r switch { 0 => "BC", 1 => "DE", 2 => "HL", _ => "SP" };
+        if (x == 0)
+        {
+            if (z == 0)
+            {
+                var reg = y == 6 ? "F" : PlainReg(y);
+                Add(PrefixFamily.ED, opcode, $"IN0 {reg},(n)", true);
+                return true;
+            }
+            if (z == 1 && y != 6)
+            {
+                Add(PrefixFamily.ED, opcode, $"OUT0 (n),{PlainReg(y)}", true);
+                return true;
+            }
+            if (z == 4)
+            {
+                Add(PrefixFamily.ED, opcode, $"TST {PlainReg(y)}", true);
+                return true;
+            }
+            return false;
+        }
+        switch (opcode)
+        {
+            case 0x4C:
+            case 0x5C:
+            case 0x6C:
+            case 0x7C:
+                Add(PrefixFamily.ED, opcode, $"MLT {Pair(p)}", true);
+                return true;
+            case 0x64:
+                Add(PrefixFamily.ED, opcode, "TST n", true);
+                return true;
+            case 0x74:
+                Add(PrefixFamily.ED, opcode, "TSTIO n", true);
+                return true;
+            case 0x76:
+                Add(PrefixFamily.ED, opcode, "SLP", true);
+                return true;
+            case 0x83:
+                Add(PrefixFamily.ED, opcode, "OTIM", true);
+                return true;
+            case 0x8B:
+                Add(PrefixFamily.ED, opcode, "OTDM", true);
+                return true;
+            case 0x93:
+                Add(PrefixFamily.ED, opcode, "OTIMR", true);
+                return true;
+            case 0x9B:
+                Add(PrefixFamily.ED, opcode, "OTDMR", true);
+                return true;
+            default:
+                return false;
+        }
     }
 
     internal static string PlainReg(int r) => r switch { 0 => "B", 1 => "C", 2 => "D", 3 => "E", 4 => "H", 5 => "L", 6 => "(HL)", _ => "A" };

@@ -369,23 +369,31 @@ public static class E3dLevel
         // Collision: each brush's box widened by the player's box (engine axes: x0, x1, y0, y1, z0, z1), which the box
         // overlaps exactly when the eye is strictly inside; for an axis-aligned brush (bit 0 of its table entry's last
         // byte) that is the whole test. Then each cell's brushes: those whose widened box comes within MoveReach of the
-        // cell's box, the only ones a frame's tests from inside that cell can meet (e3d_blocked).
+        // cell's box, the only ones a frame's tests from inside that cell can meet (e3d_blocked). A game's level holds
+        // each list's detail brushes first, and its entry's last byte is 1 + how many: a point inside a cell can be
+        // inside no other brush, so a game's line of sight, which tries a point every 12 units, walks only those few
+        // and not the whole list (a cell of a game's level has some 36 brushes near it, a detail brush or two among
+        // them). A last byte of 0 (every level before, and any level without a game) says nothing of the order: the
+        // whole list is walked, each brush by its flags.
         var boxAt = bytes.Count;
         foreach (var b in boxes) foreach (var v in new[] { b.X0, b.X1, b.Y0, b.Y1, b.Z0, b.Z1 }) Word(bytes, v);
         var nearAt = bytes.Count;
+        bool Detail(int b) => world.Game.Any && world.Brushes[b].Detail;
         var near = cells.Cells.Select(c =>
         {
             var box = CellBox(cells, c);
             return Enumerable.Range(0, boxes.Count).Where(i =>
                 boxes[i].X0 <= box.X1 + MoveReach && boxes[i].X1 >= box.X0 - MoveReach &&
                 boxes[i].Y0 <= box.Y1 + MoveReach && boxes[i].Y1 >= box.Y0 - MoveReach &&
-                boxes[i].Z0 <= box.Z1 + MoveReach && boxes[i].Z1 >= box.Z0 - MoveReach).ToList();
+                boxes[i].Z0 <= box.Z1 + MoveReach && boxes[i].Z1 >= box.Z0 - MoveReach).OrderBy(i => Detail(i) ? 0 : 1).ToList();
         }).ToList();
         var listAt = nearAt + CellEntryBytes * near.Count;
         foreach (var list in near)
         {
             if (list.Count > 255) throw new InvalidOperationException($"a cell has {list.Count} brushes near it (at most 255)");
-            Word(bytes, listAt); bytes.Add((byte)list.Count); bytes.Add(0);
+            var detail = world.Game.Any ? list.Count(Detail) + 1 : 0;
+            if (detail > 255) throw new InvalidOperationException($"a cell has {detail - 1} detail brushes near it (at most 254)");
+            Word(bytes, listAt); bytes.Add((byte)list.Count); bytes.Add((byte)detail);
             listAt += 2 * list.Count;
         }
         foreach (var list in near) foreach (var i in list) Word(bytes, i);

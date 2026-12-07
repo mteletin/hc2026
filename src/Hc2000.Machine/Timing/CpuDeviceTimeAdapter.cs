@@ -43,6 +43,13 @@ public sealed class CpuDeviceTimeAdapter
     internal void InstallMapper(CpuTimeMapper next)
     {
         ArgumentNullException.ThrowIfNull(next);
+        var previous = mapper;
         mapper = next;
+        MapperInstalled?.Invoke(previous, next);
     }
+
+    /// <summary>Raised at a runtime speed switch's boundary, once the new mapper is in force, with the one it replaced:
+    /// a device whose mechanics follow the CPU's clock (the floppy board, hc2000-accelerated-clock-domains) carries what
+    /// it has in flight over to the new clock.</summary>
+    internal event Action<CpuTimeMapper, CpuTimeMapper>? MapperInstalled;
 }

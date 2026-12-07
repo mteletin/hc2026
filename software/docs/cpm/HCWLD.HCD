@@ -1,0 +1,66 @@
+# HCWLD: on-machine 3D world and sound compiler
+
+HCWLD builds 3D worlds (.W3D) and X3 sound banks (.SND) directly on
+the HC2000, with no host PC required. Both people and [AGENT](cpm/AGENT)
+can write plain text on drive C:, compile it with HCWLD, assemble code
+with [HCASM](asm/HCASM), and play the result immediately.
+
+## Usage
+```
+HCWLD NAME[.WLD] [OUT.W3D]   compile W3D v1 world
+HCWLD NAME.SFX [OUT.SND]     compile X3 sound bank
+HCWLD /S NAME [OUT.SND]      force sound bank mode
+HCWLD /P NAME.SND [n]        play sound n on X3
+```
+
+When the extension is omitted, HCWLD reads NAME.WLD and writes
+NAME.W3D. When the input ends in .SFX, it writes NAME.SND.
+
+## W3D v1 world files (.WLD)
+A .WLD file describes box rooms, doors, colours, 32 x 32 textures
+and a player start. Comments start with `#`.
+
+| statement | syntax |
+|---|---|
+| colour | colour name r g b |
+| texture | texture name bricks/checks/stripes/rows |
+| eye | eye height (default 128) |
+| room | room name x x0 x1 z z0 z1 [y y0 y1] |
+| door | door roomA roomB from to [y bot top] |
+| start | start room x z [yaw 0..255] |
+
+Face clauses accept `walls`, `floor`, `ceiling`, `west`, `east`,
+`south` and `north`, each followed by `colour` or `colour:texture`.
+Custom 32 x 32 pixel textures exported by [SPRITE](cpm/SPRITE) as
+`rows` paste straight into a .WLD file.
+
+```
+CD /src
+HCWLD DEMO
+ROOM DEMO.W3D
+```
+
+## X3 sound banks (.SFX -> .SND)
+Each line defines one signed 8-bit 11,025 Hz sound (X3 period 1608)
+in an FHS v1 bank (up to 31 sounds per file):
+
+```
+sound laser  laser
+sound boom   boom
+sound jump   sine   freq 220 end 520 ms 110 vol 52
+sound buzz   square freq 110 end 110 ms 200 vol 40 loop
+```
+
+| wave / preset | description |
+|---|---|
+| sine, square, saw | swept oscillator with decay |
+| noise | filtered LFSR noise burst |
+| laser, boom | ready-made retro presets |
+| jump, pickup | rising tone presets |
+
+Audition any sound live on X3 channel 0 with `HCWLD /P DEMO.SND 0`.
+See [X3](dev/X3) for playing banks from your own game.
+
+## Sources
+`C:/src/HCWLD.ASM` builds on the machine itself with `HCASM HCWLD V2`.
+Starter files `C:/src/DEMO.WLD` and `C:/src/DEMO.SFX` are included.

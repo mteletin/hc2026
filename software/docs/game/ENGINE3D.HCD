@@ -1,0 +1,127 @@
+# 3D engine reference (e3d/1)
+
+The e3d/1 shared library renders 320x240x256 3D worlds across the
+X5 expansion's compute units and presents them on the X2 card
+(see [X2](dev/X2) and [X5](dev/X5)). Your game owns the main loop
+and only calls the public entry points in e3d/1/e3d.inc.
+
+## Including the engine
+Define E3D_RAM (256-byte aligned, 2 KiB reserved) and E3D_THINGS
+(0 for W3D v1 worlds, 1 for W3D v2 levels with sprites and HUD)
+before including e3d/e3d.inc. Expand E3D_CODE once in code space:
+```
+    INCLUDE "targets.inc"
+E3D_RAM    EQU 0x7600    ; 0x7600..0x7DFF reserved for e3d
+E3D_THINGS EQU 0         ; 0 = v1/v2, 1 = v2 + things/HUD
+    INCLUDE "e3d/e3d.inc"
+
+ORG 0x0100
+    ; ... your game code ...
+    E3D_CODE
+```
+
+Keep code, data, world buffers and stack outside E3D_RAM to
+E3D_RAM_END (E3D_RAM + 0x800). E3D_RAM and the stack stay below
+0x8000, out of the paged RAM window (0x8000..0xBFFF), and E3D_RAM
+at 0x5B00 or above (where its IM 2 jump fits): 0x7600 leaves 512
+bytes at 0x7E00..0x7FFF for the stack, and the same program runs
+on CP/M 2.9 and on CP/M 3.9, whose TPA ends at 0xA3FF. World data
+may go above it, up to (0x0006), as ROOM's does. Check (0x0006)
+before the stack moves: where the system starts lower, go back
+to the shell with a message, as TAG3D does.
+
+## Core lifecycle calls
+All calls clobber registers unless noted. Carry (CF = 1) signals
+failure, with A = E3D_ERR_* (1 MACHINE, 2 WORLD, 3 REFUSED, 4 BUSY:
+a side process holds a compute unit, so e3d_init takes none of them;
+stop it first with PS and KILL).
+
+| call | inputs | does |
+|---|---|---|
+| e3d_probe | none | CF=1 if not full workstation |
+| e3d_level | DE=FCB, HL, BC | loads W3D v2 main + store |
+| e3d_init | HL, DE, B, C, A | takes X2 + IM2, loads units |
+|  | B=units, C=clk | sets camera to world start |
+| e3d_world | HL=world, DE=len | switches to another world |
+| e3d_frame | none | renders and presents frame |
+| e3d_leave | none | restores X2, IM, IOBYTE |
+| e3d_store | HL=buf, DE=len | streams bytes to level store |
+
+Unit clock C in e3d_init: 0 = 3.5 MHz, 1 = 7, 2 = 14, 3 = 28,
+4 = 280, 5 = 140 MHz. Textures draw when C >= 3 and E3D_OPT_FLAT
+is clear. Pass B = 16 (or 0 for default 16) and C = 5 for full
+textured speed. For a W3D v1 file read in 128-byte CP/M records,
+pass DE = the exact u16 byte length from header offset +12 (not
+the padded record count). Always call e3d_leave before JP 0.
+
+## Options for e3d_init (A)
+| flag | value | effect |
+|---|---|---|
+| E3D_OPT_CLEAR | 1 | clear each band to colour 0 first |
+| E3D_OPT_NOSHOWN | 2 | skip X2 frame-shown source |
+| E3D_OPT_NOSET | 4 | skip MAIL SEND SET |
+| E3D_OPT_FLAT | 8 | flat colours even when textured |
+| E3D_OPT_NOMATH | 16 | software math on compute units |
+| E3D_OPT_FLY | 32 | disable gravity on W3D v2 levels |
+| E3D_OPT_NOSPANS | 64 | units draw pixels without spans |
+| E3D_OPT_NOSHARE | 128 | disable shared geometry gather |
+
+## Camera and input calls
+| call | inputs | does |
+|---|---|---|
+| e3d_walk | A = signed step | move forward/back with walls |
+| e3d_strafe | A = signed step | move right/left with walls |
+| e3d_fall | none | one frame of v2 gravity |
+| e3d_turn | A = signed yaw | turn camera (256 = 360 deg) |
+| e3d_look | A = signed pitch | look up/down (-32..32) |
+| e3d_keys | none | default controls; CF=1 EDIT |
+| e3d_mouse | none | reads mouse into yaw/pitch |
+
+e3d_walk and e3d_strafe keep the eye E3D_MARGIN (32) units clear
+of solid walls and carry it cleanly across doors into adjacent
+rooms. On W3D v2 levels they slide a 32x32x56 box along brushes
+and climb steps up to 18 units high.
+
+## Public state variables
+Games may read these between calls, and write E3D_CAMX, E3D_CAMZ,
+E3D_YAW, E3D_PITCH and E3D_CELL when switching views (as online
+games do to step each player slot in turn):
+
+| symbol | size | meaning |
+|---|---|---|
+| E3D_CAMX/Y/Z | s16 x3 | camera eye (y is up) |
+| E3D_YAW | u8 | 0 = +Z, 64 = +X, 128 = -Z |
+| E3D_PITCH | s8 | pitch (-32..32, up positive) |
+| E3D_CELL | u8 | current room or convex cell |
+| E3D_STATE | u8 | 0 idle, 1 running, FF left |
+| E3D_FRAMES | u16 | frames presented |
+| E3D_KIND | u8 | 1 = W3D v1, 2 = W3D v2 |
+| E3D_TEXON | u8 | 1 when textures are active |
+| E3D_MSENS | u8 | mouse sensitivity (0..16) |
+| E3D_MBUTTONS | u8 | bit 0 L, bit 1 R, bit 2 M |
+| E3D_MWHEEL | s8 | wheel notches (game clears) |
+
+## Things, weapons, HUD and async frames (E3D_THINGS 1)
+With E3D_THINGS EQU 1, the engine drops W3D v1 support to make
+room for sprite things, a first-person weapon overlay, a HUD
+callback, and two-half frames so your Z80 runs game logic while
+the 16 compute units draw:
+
+- **e3d_frame_begin / e3d_frame_end**: begin starts the units and
+  returns immediately; your game ticks physics/input/network in
+  parallel; end waits for the units, calls E3D_HUD and presents.
+- **E3D_THINGP / E3D_THINGN**: pointer and count of 9-byte sprite
+  records (x, y, z s16, picture u8, light u8, flags E3D_TF_*).
+- **E3D_WEAPON**: 7-byte weapon overlay (picture, x, y, scale,
+  light).
+- **E3D_HUD**: routine address called before Present; submit X2
+  commands with e3d_x2_submit (HL = frame, D = length).
+
+## Interrupt note when combining with Game Link
+e3d_init installs IM 2 and enables the expansion row interrupt.
+Its handler drains 0x7F9D harmlessly for any source, so turning
+on gl_int_on lets LinkReady (0xE0) wake HALT inside gl_wait_frame
+immediately without conflicting with e3d_frame.
+
+See [The game kit](game/GAMEKIT), [Worlds](game/WORLDS), and
+[Your first game](game/FIRSTGAM).

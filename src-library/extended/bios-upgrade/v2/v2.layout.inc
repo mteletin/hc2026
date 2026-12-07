@@ -29,7 +29,15 @@ Cpm29At         EQU BdosExtrasLimit                 ; CP/M 2.9's calls and its j
 Cpm29Limit      EQU Cpm29At+0x800
 X4At            EQU Cpm29Limit                      ; the X4 maths card's call 121 and its glue (x4load.inc)
 X4Limit         EQU X4At+0x800
-BdosSysRecords  EQU (X4Limit-BdosPageBase)/128
+FastAt          EQU X4Limit                         ; the fast sequential read (bdos.fast.inc, hc2000-3d-real-time)
+FastLimit       EQU FastAt+0x400
+BdosSysRecords  EQU (FastLimit-BdosPageBase)/128
+; The fast read's 512-byte sector, in BdosPage after the image: never loaded
+; from BDOS.SYS, only read after the block port has filled it. Its records
+; are found by offset, so it starts on a 512-byte boundary, and it stays
+; below 0xBD00, where the supplied BDOS keeps a byte of its own in the page.
+FastSectorAt    EQU FastLimit
+FastSectorLimit EQU FastSectorAt+0x200
 
 ; Where call 121 puts X4's glue (x4load.inc): Turbo Pascal's above its
 ; runtime's end, MBASIC's as the new BDOS entry, both under the BDOS's entry.

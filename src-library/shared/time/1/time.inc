@@ -42,8 +42,19 @@ TIME_FORMAT MACRO
     CALL TimeFormat
 ENDM
 
-; The routines and tables; a program expands this once.
+; The routines and tables; a program expands one of these once: TIME_CODE has
+; them all, TIME_CODE_LEAN only what reading the clock as a CP/M day count and
+; BCD needs (TimeRead, ByteToBcd, TimeToCpmDay, TimeMul16), as a BIOS's TIME
+; entry does.
 TIME_CODE MACRO
+    TIME_CODE_PARTS 1
+ENDM
+
+TIME_CODE_LEAN MACRO
+    TIME_CODE_PARTS 0
+ENDM
+
+TIME_CODE_PARTS MACRO full
 
 ; ---------------------------------------------------------------------------
 ; TimeRead: read 8 bytes from port 0x709D into buffer at HL.
@@ -163,6 +174,7 @@ BtbDone:
     POP BC
     RET
 
+IF full
 ; ---------------------------------------------------------------------------
 ; BcdToByte: convert BCD byte in A to binary byte in A (0..99).
 ; Clobbers: BC
@@ -187,6 +199,7 @@ BcdToByte:
     POP BC
     RET
 
+ENDIF
 ; ---------------------------------------------------------------------------
 ; TimeToCpmDay: convert date to CP/M day count (day 1 = 1978-01-01).
 ;   In:   HL = Year (1978..2099)
@@ -278,6 +291,7 @@ TcdErr:
     SCF
     RET
 
+IF full
 ; ---------------------------------------------------------------------------
 ; CpmDayToDate: convert CP/M day count (day 1 = 1978-01-01) to date.
 ;   In:   HL = CP/M day count (1..N)
@@ -511,6 +525,7 @@ P2dDone:
     INC DE
     RET
 
+ENDIF
 ; ---------------------------------------------------------------------------
 ; TimeMul16: HL = HL * BC (16-bit unsigned multiply).
 ; Preserves DE. Clobbers A, BC, HL.
@@ -540,11 +555,13 @@ TmDone:
 TimeCumDays:
     DW 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334
 
+IF full
 TimeDimTable:
     DB 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31
 
 TimeDowNames:
     DB "SUNMONTUEWEDTHUFRISAT"
+ENDIF
 
 TimeIsLeap:
     DB 0

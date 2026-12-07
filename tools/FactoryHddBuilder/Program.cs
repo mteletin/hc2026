@@ -53,7 +53,7 @@ var curated = HddFactoryImages.WriteCuratedManifest(args[0], Path.Combine(args[0
     manifest.RootElement.GetProperty("sourceCommit").GetString()!, sources);
 // A separate opt-in image preserves the published curated container and its exact manifest.
 var bootImage = File.ReadAllBytes(args[2]);
-if (Convert.ToHexString(SHA256.HashData(bootImage)).ToLowerInvariant() != "3d161ce220a166dd1e5b71da6e958da8961f13245241bfa979630d59b9d7c0dd")
+if (Convert.ToHexString(SHA256.HashData(bootImage)).ToLowerInvariant() != "a467563c077ed309178ef0a92d5b74e1adfcbf41f7f52c7d5f49810afe85cd39")
     throw new InvalidDataException("C: boot payload differs from the pinned asset.");
 var container = File.ReadAllBytes(Path.Combine(args[0], HddFactoryImages.ContainerName));
 // The folder shell (hc2000-cpm-user-folders) the C: boot brings in, pinned like the boot payload.
@@ -66,13 +66,13 @@ Console.WriteLine($"CBOOT_VOLUME {HddFactoryImages.CBootVolumeName} sha256={Conv
 // The full workstation's disks (hc2000-full-workstation-default): its C: with its own boot image (the paged-drive
 // switch) and its folder shell above the TPA, both pinned, on the same curated C:, and empty D:-F:.
 var workstationBoot = File.ReadAllBytes(args[4]);
-if (Convert.ToHexString(SHA256.HashData(workstationBoot)).ToLowerInvariant() != "831c9f36837390c7eaaca0cbba83c4dc4127405f3c00a90c5b7c082dc3edce53")
+if (Convert.ToHexString(SHA256.HashData(workstationBoot)).ToLowerInvariant() != "7c12527be960f678809fa9ec3eaa53b3730638172bcac01a07171d7d83b7e5c4")
     throw new InvalidDataException("The workstation boot payload differs from the pinned asset.");
 var workstationShell = File.ReadAllBytes(args[5]);
-if (Convert.ToHexString(SHA256.HashData(workstationShell)).ToLowerInvariant() != "105fe8461cf71021b75241ede102ea28ea7374d80d67dc987a60181a71905ad1")
+if (Convert.ToHexString(SHA256.HashData(workstationShell)).ToLowerInvariant() != "c8428ba900bf3d79f150e5f04e5d9d9aace180b60b0726d0a5f158d81357008f")
     throw new InvalidDataException("The workstation folder shell differs from the pinned asset.");
 var workstationBdos = File.ReadAllBytes(args[6]);
-if (Convert.ToHexString(SHA256.HashData(workstationBdos)).ToLowerInvariant() != "afc5b2862b3cfe86b11288dfffdeeb8f2c3cd0e27cbf72d0014c7029c1814d87")
+if (Convert.ToHexString(SHA256.HashData(workstationBdos)).ToLowerInvariant() != "0c5dccbd2a45195495915903d1efbc140aad82f53aaece75643d8a213d38d685")
     throw new InvalidDataException("The workstation BDOS.SYS differs from the pinned asset.");
 // With the repository root (the 8th argument), the workstation's drives carry the disk inventory's layout.
 var workstationContainer = HddFactoryImages.CreateWorkstationContainer(container.AsSpan(0, 8 * 1024 * 1024), workstationBoot, workstationShell, workstationBdos,

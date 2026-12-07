@@ -20,11 +20,10 @@ Boot:
 IF CPM39
     CALL StubWarmAt          ; CP/M 3.9's stub: a warm boot's fresh state
 ENDIF
-    ; Cold boot: the guest clock is the host clock again. The volatile clock
-    ; override (cpm3.time-override.inc) is RAM-only and may be stale; a warm CP/M
-    ; reset does not run this entry, so it keeps the override.
-    XOR A
-    LD (TimeOvFlag),A
+    ; The guest clock (cpm3.time-override.inc) is left alone here: the BIOS's
+    ; WBOOT comes here too (the second jump above), and a clock DATE set must
+    ; outlive the warm boot after it. A cold boot takes the host clock again
+    ; because the cold start loads the BIOS's data with the record cleared.
     LD A,0xC3
     LD (0),A
     LD (5),A

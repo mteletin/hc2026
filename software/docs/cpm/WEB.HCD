@@ -4,9 +4,11 @@ WEB.COM (in C:/bin) is a simple HTML browser with images. It shows headings, par
 links, preformatted text, simple tables and images, laid out for whichever console it runs on:
 64 x 24 on the ROM screen, or 40 x 30, 80 x 30 and 160 x 64 on the [X2 VGA card](dev/X2).
 
-No CSS, no JavaScript, no video and no sound: style sheets and scripts are skipped, and tags WEB
-does not know still show their text. Pages arrive over HTTP or HTTPS through the [X6 card](dev/X6),
-with TLS, redirects and image decoding done on the card's host side.
+No CSS, no video and no sound: style sheets are skipped, and tags WEB does not know still show
+their text. Basic JavaScript in the first `<script>` block runs on a side Z80 compute unit via
+`JSRUN.BIN` (in `C:/bin`), keeping the keyboard live on the main CPU while scripts run. Pages
+arrive over HTTP or HTTPS through the [X6 card](dev/X6), with TLS, redirects and image decoding
+done on the card's host side.
 
 ## Starting WEB
 ```
@@ -24,8 +26,8 @@ mixed-case paths.
 | Space, ^C, N | next page |
 | B, ^R, P | previous page |
 | ^X, ^E | down or up one line |
-| Tab | pick the next link on the page |
-| Enter | open the chosen link |
+| Tab | pick the next link or clickable element |
+| Enter | open link or trigger click handler |
 | Esc, Backspace | go back through history |
 | G, L | enter a URL or local filename |
 | R | reload the current page |
@@ -42,6 +44,29 @@ on the page. On the 64 x 24 ROM screen, images show as their `[alt]` text.
 Press `S` to save the current page to disk as `NAME.HTM` alongside ready-to-display `NAME0.X2I`
 images; opening `NAME.HTM` later works completely offline with no network. Opening a local `.HTM`
 that links to local `.PNG`, `.JPG` or `.GIF` files converts them offline through X6 as well.
+
+## Basic JavaScript (side Z80)
+When a page includes a `<script>` block (first block only, up to 4 KiB), WEB loads `JSRUN.BIN`
+onto a free [X5 side Z80](dev/X5) compute unit and sends the script through the 4 KiB exchange
+window. On a machine with no side Z80, WEB shows `[no JS: no side Z80]` at the script position
+and displays the page normally.
+
+Supported language subset: `var` (global and function scope), 32-bit signed wrapping integers
+(`+ - * / %`, `/` truncates toward zero), strings up to 64 bytes (`+` concatenates, `len(s)` or
+`s.length`), comparisons and `&& || !`, `if/else`, `while`, `for(;;)`, `break`, `continue`,
+top-level `function` declarations and calls (depth up to 16), objects (up to 16 properties,
+names up to 15 bytes), and arrays (up to 256 elements).
+
+Page elements carrying `id="name"` (up to 64 per page, names up to 15 bytes) are addressed by:
+```
+element("name").text          read or write text (<= 61 B)
+click("name", fn)             register click handler (<= 16)
+timer(fn, ms, repeat)         50 ms tick timer (<= 16)
+len(x)                        length of string/array/object
+```
+Elements with a click handler join the `Tab` / `Enter` selection as `[text]`. Syntax errors,
+runtime errors, or scripts exceeding the 2,000,000-step budget render as `[JS error L<n>: <msg>]`
+at the `<script>` position without hanging the browser.
 
 ## Building it on the machine
 WEB's source files sit in D:/lib/bios alongside CURL and X6CLIENT.INC; `HCASM WEB` builds WEB.COM.

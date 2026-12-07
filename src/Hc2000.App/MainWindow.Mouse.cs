@@ -31,6 +31,9 @@ public partial class MainWindow
         };
         sensitivity.DropDownClosed += (_, _) => screen.Focus();
         Deactivated += (_, _) => mouseCapture.Release();
+        Closed += (_, _) => mouseCapture.Release();
+        PositionChanged += (_, _) => mouseCapture.RefreshConfinement();
+        screen.SizeChanged += (_, _) => mouseCapture.RefreshConfinement();
     }
 
     /// <summary>F12 while the machine holds the pointer gives it back; true when the key was that.</summary>

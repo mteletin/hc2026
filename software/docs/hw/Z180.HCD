@@ -1,0 +1,101 @@
+# The Z180 (HD64180) Processor
+
+The full workstation can run with a Zilog Z180 (Hitachi HD64180)
+processor in place of the NMOS Z80: pick Z180 (HD64180) under CPU
+architecture in the App's Startup Hardware panel, on the full
+workstation (CP/M 2.9) or a CP/M 3.9 workstation. Classic HC2000
+profiles always keep the NMOS Z80 for faithful ZX Spectrum
+compatibility.
+
+## Detecting the Z180
+
+Read the machine identity bank at ports 609Dh..6F9Dh (see
+[Hardware](HARDWARE)). Bit 28 of the 32-bit capability word
+(byte 10, bit 4, port 6A9Dh) is 1 when the main CPU is a Z180:
+
+```asm
+    LD BC,0x6A9D
+    IN A,(C)
+    BIT 4,A          ; NZ = Z180 (HD64180) present
+```
+
+SYSINFO prints `CPU Z180` in FEATURES and a `CPU` line when this
+bit is set.
+
+## Compatibility and Speed
+
+CP/M 2.9 and CP/M 3.9 boot on the Z180 and run documented Z80
+code unchanged. SYSINFO, HCASM and Z180DEMO are checked on it;
+other programs are not checked on the Z180 yet. Many instructions
+take fewer T-states than on the NMOS Z80 (for example JR 8 vs 12,
+ADD HL,rr 7 vs 11, LDIR 14 vs 21 a byte), so the same code needs
+fewer T-states at the same clock.
+
+Undocumented NMOS Z80 opcodes (IXH/IXL/IYH/IYL, SLL, unassigned
+ED bytes) trigger the Z180 hardware TRAP: ITC bit 7 (TRAP) is
+set, the faulting PC is pushed, interrupts are disabled, and
+execution vectors to 0000h.
+
+## New Instructions (ED Prefix)
+
+| Mnemonic      | Opcode       | Operation              | T  |
+|---------------|--------------|------------------------|----|
+| MLT BC/DE     | ED 4C / 5C   | rr = r_hi * r_lo (u16) | 17 |
+| MLT HL/SP     | ED 6C / 7C   | rr = r_hi * r_lo (u16) | 17 |
+| TST r / (HL)  | ED 04..3C    | A & src (flags only)   | 7  |
+| TST n         | ED 64 nn     | A & n (flags only)     | 9  |
+| TSTIO n       | ED 74 nn     | IN(00:C) & n           | 12 |
+| IN0 r,(n)     | ED 00..38 nn | r = IN(00:n)           | 12 |
+| OUT0 (n),r    | ED 01..39 nn | OUT(00:n) = r          | 13 |
+| OTIM / OTIMR  | ED 83 / 93   | Block out, HL++, C++   | 14 |
+| OTDM / OTDMR  | ED 8B / 9B   | Block out, HL--, C--   | 14 |
+| SLP           | ED 76        | Sleep until INT/NMI    | 8  |
+
+## Internal I/O Registers (00h..3Fh)
+
+Internal registers are decoded when A15..A8 = 00h and low byte
+is in `[ICR & C0h .. (ICR & C0h) + 3Fh]` (default 00h..3Fh).
+The ULA, the memory pager and the expansion ports do not collide
+with them. The floppy drive latch (05h, 07h) is still reached by
+`OUT (05h),A` and `OUT (07h),A` whatever A holds; `IN`, and
+`OUT (C)` with B = 00h, reach the internal registers there. Use
+`IN0` and `OUT0` to access internal registers.
+
+| Off | Reg          | Function                             |
+|-----|--------------|--------------------------------------|
+| 0Ch | TMDR0/RLDR0  | PRT0 16-bit timer (ticks /20 T)      |
+| 10h | TCR          | Timer control & TIF0/TIF1 flags      |
+| 14h | TMDR1/RLDR1  | PRT1 16-bit timer                    |
+| 18h | FRC          | Free-running counter (ticks /10 T)   |
+| 20h | SAR0/DAR0/BC | DMA0 20-bit mem/IO block controller  |
+| 28h | MAR1/IAR1/BC | DMA1 20-bit mem/IO controller        |
+| 30h | DSTAT/DMODE  | DMA status, burst/cycle-steal mode   |
+| 32h | DCNTL        | Wait-state and DMA1 control          |
+| 33h | IL           | Internal interrupt vector low        |
+| 34h | ITC          | TRAP/UFO status and ITE0..2 enables  |
+| 38h | CBR          | MMU Common Area 1 base (4 KiB units) |
+| 39h | BBR          | MMU Bank Area base (4 KiB units)     |
+| 3Ah | CBAR         | MMU boundaries (hi=CA1, lo=BA, 4K)   |
+| 3Fh | ICR          | Internal I/O base (bits 7..6)/IOSTP  |
+
+## Built-In 1 MiB MMU
+
+At reset `CBAR=F0h`, `BBR=00h`, `CBR=00h`, mapping 0000h..FFFFh
+1:1 to physical 00000h..0FFFFh (base 64 KiB + ROM/ULA). Physical
+10000h..FFFFFh provides 960 KiB of linear RAM independent of the
+HC2000 1 GiB pager. When `PAGER_WIN` is open (port 7CFDh = 1),
+8000h..BFFFh still maps the HC2000 paged store.
+
+```asm
+    CPU Z180
+    LD A,0xC4        ; Common0 0000-3FFF, Bank 4000-BFFF
+    OUT0 (0x3A),A    ; CBAR
+    LD A,0x10        ; Bank base +64 KiB (phys 14000h)
+    OUT0 (0x39),A    ; BBR
+```
+
+## Assembling Z180 Programs
+
+- On host: `hc asm --cpu z180 prog.asm -o PROG.COM`
+- On HC2000: `HCASM PROG` (use `CPU Z180` in source; see
+  [HCASM](asm/HCASM) and `C:/src/Z180DEMO.ASM`)

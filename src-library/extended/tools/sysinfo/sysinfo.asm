@@ -673,8 +673,9 @@ ListWidth EQU 62
 ; (record bytes 7-10). STORAGE names the storage bits and CARDS the cards,
 ; each "NONE" when it has no bit set; FEATURES names bits 16-31 (the X2's
 ; frame-shown source, MAIL SEND SET, the units' math port and level store,
-; the mouse) and is left out when none is set; SIDE Z80 follows bits 11 and
-; 12. A bit this SYSINFO does not know is not printed.
+; the mouse) and is left out when none is set; CPU names a Z180 (bit 28) or
+; an eZ80 (bit 29) main processor and is left out for the Z80; SIDE Z80
+; follows bits 11 and 12. A bit this SYSINFO does not know is not printed.
 ExtLines:
     LD DE,LStorage
     CALL Print
@@ -703,6 +704,22 @@ ExtLines:
     CALL BitNames
     CALL NoneEnd
 ElNoFeatures:
+    LD A,(IdBuf+10)
+    BIT 4,A
+    JR Z,ElNotZ180
+    LD DE,LCpu
+    CALL Print
+    LD DE,MCpuZ180
+    CALL Print
+    JR ElNoCpu
+ElNotZ180:
+    BIT 5,A
+    JR Z,ElNoCpu
+    LD DE,LCpu
+    CALL Print
+    LD DE,MCpuEz80
+    CALL Print
+ElNoCpu:
     LD A,(IdBuf+8)
     BIT 3,A
     RET Z
@@ -1042,7 +1059,8 @@ FeatureNames:
     DB "X2 POINTER$"
     DB "GAME LINK$"
     DB "X2 POLISHED ULA$"
-    DB "$","$","$","$","$"
+    DB "WORLD CARD$"
+    DB "CPU Z180$","CPU EZ80$","$","$"
 
 ; The identity bank's routines (machineid.inc).
     MACHINEID_CODE
@@ -1061,6 +1079,7 @@ LLogged:   DB "LOGGED    $"
 LStorage:  DB "STORAGE   $"
 LCards:    DB "CARDS     $"
 LClock:    DB "CLOCK     $"
+LCpu:      DB "CPU       $"
 LSide:     DB "SIDE Z80  $"
 LFeatures: DB "FEATURES  $"
 MUnknown:  DB "UNKNOWN CP/M MACHINE",CHAR_CR,CHAR_LF,'$'
@@ -1099,6 +1118,8 @@ MComma:    DB ", $"
 MWrap:     DB ",",CHAR_CR,CHAR_LF,"          $"
 MNone:     DB "NONE$"
 MHost:     DB "HOST",CHAR_CR,CHAR_LF,'$'
+MCpuZ180:  DB "Z180 (HD64180)",CHAR_CR,CHAR_LF,'$'
+MCpuEz80:  DB "EZ80 (24-BIT ADL, 16M)",CHAR_CR,CHAR_LF,'$'
 MFixed16:  DB "16 COMPUTE UNITS",CHAR_CR,CHAR_LF,'$'
 MPresent:  DB "PRESENT",CHAR_CR,CHAR_LF,'$'
 

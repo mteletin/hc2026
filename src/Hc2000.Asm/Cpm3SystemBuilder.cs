@@ -94,7 +94,7 @@ public static class Cpm3SystemBuilder
             !image.AsSpan(layout.TpaEntry, 3).SequenceEqual(new byte[] { 0xc3, unchecked((byte)layout.SystemEntry), (byte)(layout.SystemEntry >> 8) }))
             throw new FormatException($"The system block must start with the page-zero entry JP {layout.SystemEntry:X4} at {layout.TpaEntry:X4}.");
         if (Symbol(buffers, "DirBufCDEF") != Symbol(bios, "BufDirCDEF")
-            || new[] { "BcbDirCDEF", "BcbDataCDEF", "AlvC", "AlvD", "AlvE", "AlvF", "AlvM" }
+            || new[] { "BcbDirCDEF", "BcbDataCDEF", "AlvC", "AlvD", "AlvE", "AlvF", "AlvM", "AlvA", "AlvB" }
                 .Any(name => Symbol(buffers, name) != Symbol(bios, name)))
             throw new FormatException("The BIOS's disk parameter headers must name the system block's buffers where they are.");
         if (layout.Cpm39) PlaceCpm39(Assemble("cpm39.sys.asm"), bios, cold, image, layout);
@@ -124,6 +124,37 @@ public static class Cpm3SystemBuilder
         var records = new byte[(shell.Length + 127) / 128 * 128];
         Array.Fill(records, (byte)0x1A);
         shell.CopyTo(records, 0);
+        return records;
+    }
+
+    /// <summary>CP/M 3.9's boot screen (cpm39.bootscr.asm, the boot screen's 3.9 variant): BOOTSCR.SYS for 3.9's C:,
+    /// which the shell loads at its cold start, assembled for the extended machine's facts.</summary>
+    public static byte[] BuildCpm39BootScreen(string repositoryRoot) =>
+        BuildCpm39Program(repositoryRoot, "cpm39.bootscr.asm", 0x3000);
+
+    /// <summary>CP/M 3.9's BOOTSCR.COM (cpm39.bootcom.asm): the boot screen's setting and SHOW, for 3.9's C:/bin.</summary>
+    public static byte[] BuildCpm39BootCommand(string repositoryRoot) =>
+        BuildCpm39Program(repositoryRoot, "cpm39.bootcom.asm", 0x0100);
+
+    private static byte[] BuildCpm39Program(string repositoryRoot, string file, int origin)
+    {
+        var path = Path.Combine(repositoryRoot, "bios", "src", "hc2000", "upgrade", file);
+        var target = LibraryTargets.Find("hc2000-v2")!;
+        var options = LibraryTargets.Options(path, target);
+        options = new AssemblerOptions
+        {
+            Fill = options.Fill, Defines = options.Defines,
+            IncludePaths = LibraryTargets.IncludePaths(Path.Combine(repositoryRoot, "src-library"), target),
+        };
+        var result = Assembler.Assemble(path, options);
+        if (!result.Success)
+            throw new FormatException($"{file}: {string.Join("; ", result.Diagnostics)}");
+        if (result.Segments.Min(segment => segment.Address) != origin)
+            throw new FormatException($"{file} must be assembled where it runs ({origin:X4}h).");
+        var image = result.ToBinary(origin);
+        var records = new byte[(image.Length + 127) / 128 * 128];
+        Array.Fill(records, (byte)0x1A);
+        image.CopyTo(records, 0);
         return records;
     }
 

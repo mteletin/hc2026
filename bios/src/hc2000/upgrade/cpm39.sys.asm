@@ -59,12 +59,13 @@ StubFull:
     LD (StubSp),SP
     LD SP,Cpm39StackTop
     LD A,C
-    CP PipeFunction
-    JP Z,StubPipeControl
     CP NoteInFunction
     JR C,StubNotPaged
-    CP LoadFunction+1
+    CP LoadFunction
     JP C,StubPageCall
+    JP Z,StubLoadCall
+    CP PipeFunction
+    JP Z,StubPipeControl
 StubNotPaged:
 ; A fresh stub state (every warm boot) has not read the pipe's mode yet.
     LD A,(StubPipeMode)
@@ -172,12 +173,16 @@ WatchChain:
     LD HL,(WatchSystemPage*256+0xFF)
     EX (SP),HL
     RET
+; On 3.9 the stop can come while the stub has a page in the window (a captured
+; character on its way into the pipe, say), and the window covers (0006)'s
+; jump at A406: the status goes straight to the stub's entry, whose page call
+; maps its own page and closes the window after it.
 WatchAbort:
     LD SP,0x0100
     LD A,(WatchWhy)
     LD E,A
     LD C,StatusFunction
-    CALL 5
+    CALL SystemEntry
     JP 0
 ; StubConSystem: for the CONOUT hook (its HL pushed, so SP + 2 is the stack it
 ; was called on), NC when that is a system stack: DRI's BDOS's or the stub's
@@ -245,6 +250,11 @@ ASSERT StubEnd == StubLowLimit
 ; The stub above the BIOS's end: the pipe's code (CP/M 2.9's bdos.pipe.inc).
 ORG Cpm39StubBase
 INCLUDE "../../../../src-library/extended/bios-upgrade/v2/bdos.pipe.inc"
+; StubLoadCall: 121, run from the page (Cpm39Load), which returns to the caller
+; itself.
+StubLoadCall:
+    CALL StubOpen
+    JP Cpm39Load
 Cpm39Stack: DEFS 32,0
 Cpm39StackTop:
 StubHighEnd:
@@ -264,5 +274,58 @@ ASSERT $ <= Cpm29Limit
 ; Call 121: the X4 card's glue for Turbo Pascal and MBASIC, placed under the
 ; TPA's top (cpm39.layout.inc's X4TpAt, X4MbAt).
 INCLUDE "../../../../src-library/extended/bios-upgrade/v2/x4load.inc"
+; Cpm39Load: call 121 on 3.9. X4Load puts the glue at X4TpAt or X4MbAt, which
+; on 3.9 are under the window (the TPA's top, A180h-A3FFh): its copy of the
+; glue lands in the page at those addresses, while its patches (in the
+; program's code, under 8000h) and (0006h) land where they belong. So the glue
+; goes on from the page to the TPA, in pieces of up to 256 bytes through
+; StubText, the window closed for each (StubMove), as the shell's note does.
+; Then the call's return: HL (0 none, 1 Turbo Pascal's glue, 2 MBASIC's) to
+; the caller, through StubReturn with the window closed.
+Cpm39Load:
+    CALL X4Load
+    LD (StubHl),HL
+    LD A,L
+    LD HL,X4TpAt
+    LD BC,X4GlueLimit-X4TpAt
+    DEC A
+    JR Z,Cpm39GlueOut
+    LD HL,X4MbAt
+    LD BC,X4GlueLimit-X4MbAt
+    DEC A
+    JR NZ,Cpm39LoadDone
+Cpm39GlueOut:
+    PUSH BC                       ; the bytes left
+    LD A,B
+    OR A
+    JR Z,Cpm39GluePiece
+    LD BC,256
+Cpm39GluePiece:
+    PUSH HL                       ; the piece's address, in the page and the TPA
+    PUSH BC                       ; its length
+    LD DE,StubText
+    LDIR
+    POP BC
+    POP DE
+    PUSH DE
+    PUSH BC
+    LD HL,StubText
+    CALL StubMove
+    POP BC
+    POP HL
+    ADD HL,BC                     ; the next piece's address
+    EX (SP),HL                    ; the bytes left, the address kept
+    OR A
+    SBC HL,BC
+    LD B,H
+    LD C,L
+    POP HL
+    LD A,B
+    OR C
+    JR NZ,Cpm39GlueOut
+Cpm39LoadDone:
+    LD HL,StubReturn
+    PUSH HL
+    JP StubClose
 PageEnd:
 ASSERT PageEnd <= X4Limit

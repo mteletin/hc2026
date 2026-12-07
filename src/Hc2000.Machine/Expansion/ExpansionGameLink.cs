@@ -43,6 +43,8 @@ public sealed class ExpansionGameLink : IPortDevice
     public const int InfoReplyBytes = 8;
     public const int FrameBundleBytes = 8 + MaxPlayers * InputBytesPerPlayer; // 40 bytes
     public const int MaxMessageBytes = 60;
+    public const int MaxRxBytes = 128;
+    public const int MaxDirectoryEntries = 16;
     public const int MaxQueuedMessages = 16;
 
     // Status bits (read from 0x559D).
@@ -68,16 +70,20 @@ public sealed class ExpansionGameLink : IPortDevice
     public const byte CmdGetAddr = 0x0a;
     public const byte CmdJoinAddr = 0x0b;
     public const byte CmdMode = 0x0c;
+    public const byte CmdSetMeta = 0x0d;
+    public const byte CmdDirList = 0x0e;
+    public const byte CmdDirEntry = 0x0f;
 
     // Row interrupt IDs under ExpansionRowInterruptSource.LinkReady (class 0xE0).
     public const ushort InterruptIdFrameReady = 0;
     public const ushort InterruptIdMessageReady = 1;
 
     private readonly ExpansionRowInterrupt? row;
-    private readonly byte[] rx = new byte[MaxMessageBytes + 2];
+    private readonly byte[] rx = new byte[MaxRxBytes];
     private readonly byte[] tx = new byte[MaxMessageBytes];
     private readonly byte[] lastBundle = new byte[FrameBundleBytes];
     private readonly Queue<GameLinkLobbyMessage> messages = new();
+    private List<GameLinkDirectoryItem> directorySnapshot = [];
 
     private bool joined;
     private byte myPlayer;
@@ -123,6 +129,12 @@ public sealed class ExpansionGameLink : IPortDevice
 
     /// <summary>Host callback raised when the guest completes JOIN_ADDR (empty = host local session, else "host:port").</summary>
     public Action<string>? OnJoinAddressRequested { get; set; }
+
+    /// <summary>Host callback raised when the guest advertises or clears hosted game metadata via SET_META (0x0D).</summary>
+    public Action<GameLinkMeta?>? OnMetaChanged { get; set; }
+
+    /// <summary>Host-supplied provider for live discovered games queried via DIR_LIST (0x0E) / DIR_ENTRY (0x0F); excluded from snapshots/checksums.</summary>
+    public Func<IReadOnlyList<GameLinkDirectoryItem>>? DirectoryProvider { get; set; }
 
     /// <summary>Host-supplied listening address shown to guests via GET_ADDR (0x0A); excluded from snapshots/checksums.</summary>
     public string LocalAddress { get; set; } = "";
@@ -336,6 +348,23 @@ public sealed class ExpansionGameLink : IPortDevice
                 txExpected = 1;
                 txCount = 0;
                 break;
+
+            case CmdSetMeta:
+                txMode = 8; // expect length 0..60: 0 clears, else [maxPlayers, game\0, map\0, name\0]
+                txExpected = 0;
+                txCount = 0;
+                break;
+
+            case CmdDirList:
+                txMode = 0;
+                StageDirectoryListReply();
+                break;
+
+            case CmdDirEntry:
+                txMode = 10; // expect 1 index byte (0..MaxDirectoryEntries-1)
+                txExpected = 1;
+                txCount = 0;
+                break;
         }
     }
 
@@ -435,6 +464,105 @@ public sealed class ExpansionGameLink : IPortDevice
                 txMode = 0;
                 InputOnlyLockstep = (value & 1) != 0;
                 break;
+
+            case 8: // SET_META length
+                if (value > MaxMessageBytes)
+                {
+                    txMode = 0;
+                    return;
+                }
+                if (value == 0)
+                {
+                    txMode = 0;
+                    OnMetaChanged?.Invoke(null);
+                    return;
+                }
+                txExpected = value;
+                txCount = 0;
+                txMode = 9;
+                break;
+
+            case 9: // SET_META payload
+                tx[txCount++] = value;
+                if (txCount >= txExpected)
+                {
+                    txMode = 0;
+                    var meta = ParseMetaPayload(tx.AsSpan(0, txExpected));
+                    OnMetaChanged?.Invoke(meta);
+                }
+                break;
+
+            case 10: // DIR_ENTRY index
+                txMode = 0;
+                StageDirectoryEntryReply(value);
+                break;
+        }
+    }
+
+    private static GameLinkMeta? ParseMetaPayload(ReadOnlySpan<byte> payload)
+    {
+        if (payload.Length < 2) return null;
+        var maxPlayers = Math.Clamp(payload[0], (byte)1, (byte)MaxPlayers);
+        var rest = payload[1..];
+        var parts = new string[3];
+        var field = 0;
+        var start = 0;
+        for (var i = 0; i <= rest.Length && field < 3; i++)
+        {
+            if (i == rest.Length || rest[i] == 0)
+            {
+                parts[field++] = i > start ? System.Text.Encoding.ASCII.GetString(rest.Slice(start, i - start)).Trim() : "";
+                start = i + 1;
+            }
+        }
+        var game = parts[0] ?? "";
+        if (string.IsNullOrWhiteSpace(game)) return null;
+        return new GameLinkMeta(game, parts[1] ?? "", parts[2] ?? "", maxPlayers);
+    }
+
+    private void StageDirectoryListReply()
+    {
+        var items = DirectoryProvider?.Invoke() ?? [];
+        directorySnapshot = items.Take(MaxDirectoryEntries).ToList();
+        rx[0] = (byte)directorySnapshot.Count;
+        rxLength = 1;
+        rxCursor = 0;
+    }
+
+    private void StageDirectoryEntryReply(byte index)
+    {
+        if (index >= directorySnapshot.Count)
+        {
+            rx[0] = 0;
+            rxLength = 1;
+            rxCursor = 0;
+            return;
+        }
+        var item = directorySnapshot[index];
+        var pos = 0;
+        rx[pos++] = (byte)(0x01 | (item.IsLocal ? 0x02 : 0x00));
+        rx[pos++] = item.Players;
+        rx[pos++] = item.MaxPlayers;
+        BinaryPrimitives.WriteUInt16LittleEndian(rx.AsSpan(pos, 2), item.PingMs);
+        pos += 2;
+        WriteAsciiField(item.Game, 16, ref pos);
+        WriteAsciiField(item.Map, 20, ref pos);
+        WriteAsciiField(item.Name, 20, ref pos);
+        WriteAsciiField(item.Address, 32, ref pos);
+        rxLength = pos;
+        rxCursor = 0;
+    }
+
+    private void WriteAsciiField(string value, int maxLen, ref int pos)
+    {
+        var bytes = System.Text.Encoding.ASCII.GetBytes(value ?? "");
+        var len = Math.Min(bytes.Length, Math.Min(maxLen, rx.Length - pos - 1));
+        if (len < 0) len = 0;
+        rx[pos++] = (byte)len;
+        if (len > 0)
+        {
+            bytes.AsSpan(0, len).CopyTo(rx.AsSpan(pos, len));
+            pos += len;
         }
     }
 
@@ -472,6 +600,7 @@ public sealed class ExpansionGameLink : IPortDevice
         Array.Clear(tx);
         Array.Clear(lastBundle);
         messages.Clear();
+        directorySnapshot.Clear();
         joined = false;
         myPlayer = 0;
         playerCount = 0;
@@ -540,6 +669,18 @@ public sealed class ExpansionGameLink : IPortDevice
 
 public sealed record GameLinkLobbyMessage(byte Sender, byte[] Payload);
 
+public sealed record GameLinkMeta(string Game, string Map, string Name, byte MaxPlayers);
+
+public sealed record GameLinkDirectoryItem(
+    string Game,
+    string Map,
+    string Name,
+    string Address,
+    byte Players,
+    byte MaxPlayers,
+    ushort PingMs,
+    bool IsLocal);
+
 internal sealed record ExpansionGameLinkState(
     bool Joined, byte MyPlayer, byte PlayerCount, byte ActiveMask, bool IsAuthority, uint FrameNumber,
     bool Waiting, bool FrameReady, bool EventChanged, bool InterruptOn, bool FrameInterruptRaised,
@@ -551,12 +692,23 @@ internal sealed record ExpansionGameLinkState(
         MyPlayer < ExpansionGameLink.MaxPlayers &&
         PlayerCount <= ExpansionGameLink.MaxPlayers &&
         LastBundle is { Length: ExpansionGameLink.FrameBundleBytes } &&
-        Rx is not null && Rx.Length <= ExpansionGameLink.MaxMessageBytes + 2 &&
+        Rx is not null && Rx.Length <= ExpansionGameLink.MaxRxBytes &&
         RxCursor <= Rx.Length &&
-        TxMode <= 7 &&
+        TxMode <= 10 &&
         Tx is not null && Tx.Length == TxCount && TxCount <= ExpansionGameLink.MaxMessageBytes &&
+        TxFits &&
         Messages is not null && Messages.Length <= ExpansionGameLink.MaxQueuedMessages &&
         Messages.All(m => m is not null && m.Payload is not null && m.Payload.Length <= ExpansionGameLink.MaxMessageBytes);
+
+    /// <summary>A payload mode (2 input, 4 message, 6 join address, 9 meta) collects 1..its buffer's bytes and has
+    /// fewer than that so far, so its next byte lands inside the 60-byte buffer; the other modes write no byte there
+    /// (their count may be what the last payload left). A peer's snapshot must not overrun the buffer.</summary>
+    private bool TxFits => TxMode switch
+    {
+        2 => TxExpected is >= 1 and <= ExpansionGameLink.InputBytesPerPlayer && TxCount < TxExpected,
+        4 or 6 or 9 => TxExpected is >= 1 and <= ExpansionGameLink.MaxMessageBytes && TxCount < TxExpected,
+        _ => true,
+    };
 
     internal bool IsPowerOn =>
         !Joined && MyPlayer == 0 && PlayerCount == 0 && ActiveMask == 0 && !IsAuthority &&

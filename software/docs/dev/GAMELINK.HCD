@@ -6,9 +6,15 @@ opens a session of one inside the App at once, so another player can join by add
 LINKARNA, in C:/prog/games, is a 2 to 4 player arena game built on it.
 
 ## In the App
-Open the Game link section in the Machine panel to see this machine's session address, join another
-machine's address, or watch the connected players, their round-trip time and who holds authority.
+Open the Game link section in the Machine panel to see this machine's session address, join a
+discovered game on the house network, enter a host:port address manually, configure known peer
+addresses, or watch the connected players, their round-trip time and who holds authority.
 The longest-connected player is the authority for late-join snapshots and automatic drift repair.
+Emulator game services find each other on the local network via automatic UDP announcements and
+through any peer addresses configured in Settings or the Game link panel.
+The session address keeps its port across restarts, so a peer saved as host:port finds this
+machine again: 41234 unless Settings say otherwise (the game-link port). When that port is taken,
+by a second machine in the same App say, the next free one of the 16 after it serves.
 
 ## Is there a game link?
 The identity record says so: capability bit 25, which is bit 1 of byte 10 (port 6A9Dh). The
@@ -16,14 +22,22 @@ The identity record says so: capability bit 25, which is bit 1 of byte 10 (port 
 
 ## The ports
 - 559Dh, control and status. Writes issue commands: 1 JOIN, 2 LEAVE, 3 INFO, 4 PUT_INPUT,
-5 GET_FRAME, 6 INT_ON, 7 INT_OFF, 8 SEND_MSG, 9 RECV_MSG, 10 GET_ADDR, 11 JOIN_ADDR and 12 MODE.
+5 GET_FRAME, 6 INT_ON, 7 INT_OFF, 8 SEND_MSG, 9 RECV_MSG, 10 GET_ADDR, 11 JOIN_ADDR, 12 MODE,
+13 SET_META, 14 DIR_LIST and 15 DIR_ENTRY.
 A read returns the status byte.
-- 579Dh, data. After JOIN, INFO, GET_FRAME, RECV_MSG or GET_ADDR, each read pops one reply byte
-(0 past the end). After PUT_INPUT, SEND_MSG or JOIN_ADDR, write the byte count first and then
-the payload bytes. GET_ADDR stages [len, ascii "host:port"] for this machine's local session;
-JOIN_ADDR takes [0] to host locally or [len, ascii "host:port"] to join a remote host. MODE takes
-one byte on 579Dh: 0 for full-machine lockstep (default) or 1 for input-only lockstep (for games
-where each player renders a private camera view from the same deterministic inputs).
+- 579Dh, data. After JOIN, INFO, GET_FRAME, RECV_MSG, GET_ADDR, DIR_LIST or DIR_ENTRY, each read
+pops one reply byte (0 past the end). After PUT_INPUT, SEND_MSG, JOIN_ADDR or SET_META, write the
+byte count first and then the payload bytes. GET_ADDR stages [len, ascii "host:port"] for this
+machine's local session; JOIN_ADDR takes [0] to host locally or [len, ascii "host:port"] to join a
+remote host. MODE takes one byte on 579Dh: 0 for full-machine lockstep (default) or 1 for
+input-only lockstep (for games where each player renders a private camera view from the same
+deterministic inputs).
+- SET_META (13) advertises a hosted game to peer emulators: write [0] to stop advertising, or
+[len, maxPlayers, game, 0, map, 0, name, 0] (ASCII, up to 60 bytes total).
+- DIR_LIST (14) snapshots the live games discovered across the house network and stages one byte
+[count (0 to 16)]. DIR_ENTRY (15) takes one index byte on 579Dh and stages [flags, players,
+maxPlayers, pingLo, pingHi, gameLen, game..., mapLen, map..., nameLen, name..., addrLen, addr...].
+Connect directly to any discovered game by passing its addr string to JOIN_ADDR (11).
 
 | status bit | means |
 |---|---|
@@ -82,5 +96,7 @@ extended HC2000:
 hc asm LINKARNA.ASM -o LINKARNA.COM --target hc2000-v2
 ```
 (its source is software/linkarna/LINKARNA.ASM in the emulator's sources), and LINKARNA.COM goes in
-C:/prog/games. See [the mouse](dev/MOUSE) for another interrupt-driven expansion row program and
-[building on the machine](cpm/BUILD) for on-machine builds.
+C:/prog/games. For reusable Z80 routines (`gamelink/1/gamelink.inc`) and building online 3D games,
+see [the game kit](game/GAMEKIT) and [your first game](game/FIRSTGAM). See [the mouse](dev/MOUSE)
+for another interrupt-driven expansion row program and [building on the machine](cpm/BUILD) for
+on-machine builds.

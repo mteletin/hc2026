@@ -1,11 +1,12 @@
 using Hc2000.Asm;
+using Hc2000.Z80;
 
 namespace Hc2000.Tools;
 
 /// <summary>The hc asm adapter: source APIs are side-effect free; only the CLI writes outputs.</summary>
 public static class AsmCommand
 {
-    public const string Usage = "usage: hc asm source.asm -o out.bin [--hex] [--lst] [--sym] [-D NAME=value] [-I dir] [--target name [--library src-library]] [--fill 0xFF]";
+    public const string Usage = "usage: hc asm source.asm -o out.bin [--hex] [--lst] [--sym] [--cpu z80|z180|ez80] [-D NAME=value] [-I dir] [--target name [--library src-library]] [--fill 0xFF]";
 
     public static int Run(string[] args, TextWriter error)
     {
@@ -13,6 +14,7 @@ public static class AsmCommand
         string? output = null;
         var hex = false; var listing = false; var symbols = false;
         byte fill = 0xFF;
+        var cpu = CpuArchitecture.Z80;
         var defines = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var includes = new List<string>();
         LibraryTarget? target = null;
@@ -41,6 +43,15 @@ public static class AsmCommand
                     case "-D": AddDefine(Value()); break;
                     case "-I": includes.Add(Path.GetFullPath(Value())); break;
                     case "--library": library = Path.GetFullPath(Value()); break;
+                    case "--cpu":
+                        cpu = Value().ToLowerInvariant() switch
+                        {
+                            "z80" => CpuArchitecture.Z80,
+                            "z180" or "hd64180" => CpuArchitecture.Z180,
+                            "ez80" => CpuArchitecture.Ez80,
+                            var other => throw new FormatException($"Unknown CPU '{other}'; expected z80, z180, or ez80.")
+                        };
+                        break;
                     case "--target":
                         var name = Value();
                         target = LibraryTargets.Find(name) ?? throw new FormatException($"Unknown target '{name}'; the targets are {LibraryTargets.Names}.");
@@ -68,7 +79,7 @@ public static class AsmCommand
                 foreach (var (name, value) in LibraryTargets.Defines(target)) defines.TryAdd(name, value);
                 includes.AddRange(LibraryTargets.IncludePaths(root, target));
             }
-            var result = Assembler.Assemble(source, new() { Fill = fill, Defines = defines, IncludePaths = includes });
+            var result = Assembler.Assemble(source, new() { Fill = fill, Cpu = cpu, Defines = defines, IncludePaths = includes });
             foreach (var diagnostic in result.Diagnostics)
                 error.WriteLine($"{diagnostic.File}({diagnostic.Line},{diagnostic.Column}): {diagnostic.Severity.ToString().ToLowerInvariant()}: {diagnostic.Message}");
             if (!result.Success) return 1;

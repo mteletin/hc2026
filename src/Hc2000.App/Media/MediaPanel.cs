@@ -320,6 +320,36 @@ public sealed class MediaPanel : StackPanel
         try { await InsertCoreAsync(path, slot); }
         finally { busy = false; UpdateControls(); }
     }
+    /// <summary>The drives as the owner holds them, through the same lane and the same wait as
+    /// <see cref="InsertLaunchDiskAsync"/>: after the periodic inspection, never beside another action.</summary>
+    internal async Task<MediaReply> InspectLaunchAsync()
+    {
+        var owner = bridge;
+        if (activePoll is { IsCompleted: false } poll) await poll;
+        if (owner is null || !ReferenceEquals(owner, bridge))
+            throw new InvalidOperationException("Media runtime disconnected.");
+        if (busy) throw new InvalidOperationException("Media action in flight; wait for it to complete.");
+        busy = true; UpdateControls();
+        try { return await RequestAsync(new(MediaAction.Inspect)); }
+        finally { busy = false; UpdateControls(); }
+    }
+
+    /// <summary>A launch action retried while another media action holds the lane (the panel's own poll, an HDD
+    /// read): it waits its turn instead of failing on a busy lane. A refusal of its own still throws.</summary>
+    internal static async Task<T> WhenFreeAsync<T>(Func<Task<T>> action, int attempts = 300)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try { return await action(); }
+            catch (InvalidOperationException ex) when (attempt < attempts
+                && (ex.Message.StartsWith("Media action in flight", StringComparison.Ordinal)
+                    || ex.Message.StartsWith("A media request is already pending", StringComparison.Ordinal)))
+            {
+                await Task.Delay(50);
+            }
+        }
+    }
+
     /// <summary>Send one command through the bridge and refuse with the lane's own wording: the reply
     /// error comes back as the thrown message, so a caller (the tape launch apply) reports it as a
     /// status line. The buttons use <see cref="RunAsync"/>, which surfaces the SAME wording in the

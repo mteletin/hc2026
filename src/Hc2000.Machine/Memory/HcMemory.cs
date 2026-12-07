@@ -115,6 +115,7 @@ public sealed partial class HcMemory : IDisposable
 
     public byte Read(ushort address)
     {
+        if (TryReadZ180Translated(address, out var z180Value)) return z180Value;
         var location = Resolve(address);
         return Store(location.Store)[location.Offset];
     }
@@ -145,6 +146,7 @@ public sealed partial class HcMemory : IDisposable
 
     public void Write(ushort address, byte value)
     {
+        if (TryWriteZ180Translated(address, value)) return;
         var location = Resolve(address);
         if (!location.Writable) return;
         if (location.Store == MemoryStore.Ram && WriteClaimedPagedByte(location.Offset, value)) return;
@@ -241,6 +243,7 @@ public sealed partial class HcMemory : IDisposable
         var p = Pages[page];
         var m = p.Mapping;
         array = Store(m.Store); offset = m.Offset; mask = m.AddressMask; writable = m.Writable;
+        if (z180Mmu is not null && !z180Mmu.IsIdentityMapped) return false;
         if (p.Subwindows.Count != 0) return false;
         if (writable && m.Store == MemoryStore.Ram)
             foreach (var c in pagedClaims)

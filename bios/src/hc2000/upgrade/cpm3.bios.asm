@@ -145,7 +145,7 @@ Seldsk:
     LD (CurrentDrive),A
     LD A,C
     CP 2
-    JP C,SelAbsent
+    JP C,SelectDrive         ; A: and B:, the floppies: their media is found at the first transfer
     CP 12
     JP Z,SelectM
     CP 6
@@ -273,7 +273,7 @@ Transfer:
     LD (Descriptor+1),A
     LD A,(CurrentDrive)
     CP 2
-    JP C,IoError
+    JP C,FloppyTransfer
     CP 12
     JP Z,MDriveTransfer
     CP 6
@@ -452,7 +452,7 @@ Move:
 ; the host clock port 709D; C=0FFH means the BDOS has set the SCB fields from
 ; SET DATE AND TIME (104). The host clock is read-only, so a set clock is kept
 ; in the volatile override record (cpm3.time-override.inc): while its flag is
-; set, C=0 returns the stored guest clock; cold BOOT clears the flag. HL and DE
+; set, C=0 returns the stored guest clock; a cold boot loads it cleared. HL and DE
 ; are restored on every exit.
 ; These placeholder SCB stores are labelled so their high-byte image offsets
 ; can be delivered to the system linker without scanning for FE opcodes.
@@ -554,7 +554,9 @@ CurrentDma:    DW 0x0080
 ; C-F are fixed 8 MiB slots. ALVs, BCBs and buffers are manually allocated
 ; in the system block (cpm3.buf.asm) at A900h, below the BDOS; directory
 ; hashing is off (HASH=FFFF, to keep the TPA; the banked BIOS hashes in bank
-; 0). A: and B: are not part of this system.
+; 0). A: and B: (the floppies) have their DPHs, CSVs and code in the BIOS's
+; upper part (after TIME_CODE_LEAN) and their ALVs in the system block, and
+; share C-F's buffers and BCBs: their sectors are 512 bytes too.
 ; Absolute addresses mirrored from cpm3.buf.asm; tests compare both images.
 BufDirCDEF  EQU BufBase+9
 BufDataCDEF EQU BufDirCDEF+512
@@ -565,12 +567,14 @@ AlvD        EQU AlvC+129
 AlvE        EQU AlvD+129
 AlvF        EQU AlvE+129
 AlvM        EQU AlvF+129
+AlvA        EQU AlvM+257
+AlvB        EQU AlvA+89
 IF SharedMBuffers
 ; CP/M 3.9: M: shares C-F's buffers and BCBs (cpm3.layout.inc).
 BcbDirM     EQU BcbDirCDEF
 BcbDataM    EQU BcbDataCDEF
 ELSE
-DirBufM     EQU AlvM+257
+DirBufM     EQU AlvB+89
 DataBufM    EQU DirBufM+128
 BcbDirM     EQU DataBufM+128
 BcbDataM    EQU BcbDirM+12
@@ -581,7 +585,7 @@ DeviceTable:
     DB "VGA   ",2,0
     DB 0
 DriveTable:
-    DW 0,0,DphC,DphD,DphE,DphF,0,0
+    DW DphA,DphB,DphC,DphD,DphE,DphF,0,0
     DW 0,0,0,0,DphM,0,0,0
 ; Each 25-byte DPH: XLT, 9 scratch bytes, media flag, then DPB, CSV, ALV,
 ; DIRBCB, DTABCB, HASH words and the HBANK byte (DRI System Guide 3.3.2).
@@ -658,7 +662,8 @@ TimeOverride: DEFS 6,0
 ASSERT TimeOverride == TimeOvFlag
 ASSERT $ <= 0xDB00
 ORG 0xDBA0
-TIME_CODE
+; The clock read and the CP/M day count only: TIME needs nothing else.
+TIME_CODE_LEAN
 
 ; A drive this BIOS does not serve itself goes to the hook the cold start
 ; installed (the tape volume drive, on the workstation): SELDSK with C = the
@@ -686,5 +691,72 @@ TransferResult:
     JP NZ,IoError
     LD A,2
     RET
+
+; A: and B:, the ROM's cpm-hc80 floppies (80 cylinders, 2 sides, 9 sectors of
+; 512 bytes; CP/M's track counts sides, T = 2C + H, and four of them are the
+; system's). Removable: CKS = 32, so the BDOS checks the directory and logs a
+; swapped disk in again. The sectors are skewed as the ROM's CP/M 2.2 writes
+; them (its table: 1,3,5,7,9,2,4,6,8), so a disk from either system reads in
+; the other.
+DphA:
+    DW FloppyXlt
+    DB 0,0,0,0,0,0,0,0,0,0
+    DW FloppyDpb,CsvA,AlvA,BcbDirCDEF,BcbDataCDEF,0xFFFF
+    DB 0
+DphB:
+    DW FloppyXlt
+    DB 0,0,0,0,0,0,0,0,0,0
+    DW FloppyDpb,CsvB,AlvB,BcbDirCDEF,BcbDataCDEF,0xFFFF
+    DB 0
+FloppyDpb:
+    DW 36
+    DB 4,15,0
+    DW 351,127
+    DB 0xC0,0
+    DW 32,4
+    DB 2,3
+FloppyXlt:
+    DB 1,3,5,7,9,2,4,6,8
+CsvA: DEFS 32,0
+CsvB: DEFS 32,0
+; The block disk port's floppy descriptor: 1, the drive (0 A:, 1 B:), the
+; cylinder, the side, the sector's ID (R), the DMA, 0. The operation is the
+; doorbell's value: 1 read, 2 write. A missing disk answers 05, a write-
+; protected one 08 (TransferResult).
+FloppyDesc: DB 1,0,0,0,0,0,0,0
+FloppyTransfer:
+    LD (FloppyDesc+1),A
+    LD HL,(CurrentTrack)
+    LD A,H
+    OR A
+    JP NZ,IoError
+    LD A,L
+    CP 160
+    JP NC,IoError
+    SRL A                    ; the cylinder, the side in carry
+    LD (FloppyDesc+2),A
+    LD A,0
+    RLA
+    LD (FloppyDesc+3),A
+    LD A,(CurrentSector)
+    LD (FloppyDesc+4),A
+    ; The whole sector below the protected BIOS, as for C-F.
+    LD HL,(CurrentDma)
+    LD (FloppyDesc+5),HL
+    LD DE,0xD101
+    OR A
+    SBC HL,DE
+    JP NC,IoError
+    LD BC,0x0081
+    LD A,FloppyDesc & 0xFF
+    OUT (C),A
+    LD BC,0x0083
+    LD A,FloppyDesc >> 8
+    OUT (C),A
+    LD BC,0x0089
+    LD A,(Descriptor+1)
+    OUT (C),A
+    IN A,(C)
+    JP TransferResult
 
 INCLUDE "cpm3.m-transfer.inc"

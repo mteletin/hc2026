@@ -68,6 +68,16 @@ public sealed class FloppyDrive
         MotorOn = on;
     }
 
+    /// <summary>A live speed switch at <paramref name="now"/> (hc2000-accelerated-clock-domains): the disk keeps its
+    /// angle, and turns at <paramref name="to"/>'s rate from there.</summary>
+    internal void Retime(long now, FdcTiming from, FdcTiming to)
+    {
+        if (!MotorOn || now < RotationOrigin || from.MasterHz == to.MasterHz) return;
+        // Where in its turn the disk is, as a fraction of from's turn, then as ticks of to's.
+        var into = (Int128)(now - RotationOrigin) * from.Rpm % ((Int128)from.MasterHz * 60);
+        RotationOrigin = Math.Max(0, now - (long)(into * to.MasterHz / ((Int128)from.MasterHz * to.Rpm)));
+    }
+
     // A 40-track medium in the 80-track mechanism spans two physical step positions.
     public int MediaCylinder => Image?.Cylinders == 40 && Profile.Cylinders == 80 ? HeadPosition / 2 : HeadPosition;
     public DiskTrack? Track(int side) => TrackAt(MediaCylinder, side);

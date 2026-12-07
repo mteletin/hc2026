@@ -730,6 +730,12 @@ public partial class MainWindow : Window
             session.HasMouse = prepared.Roms.Profile.Extended;
             session.HasGameLink = prepared.Roms.Profile.Extended;
             var appSettings = configurationStore.Load().Settings;
+            if (session.HasGameLink)
+            {
+                if (!session.HasGameLinkInstance) session.GameLinkPort = appSettings.GameLinkPort;
+                session.GameLink.SetPeerAddresses(appSettings.GameLinkPeers);
+                session.GameLink.SetLanDiscoveryEnabled(appSettings.GameLinkLanDiscovery);
+            }
             var runtime = Runtime.BasicMachineComposition.CreateWorker(prepared, session.InputQueue, bridge, snapshots,
                 audioEnabled: true, writeback: ledger, soundDump: soundDumpResolution.Path, hostGate: session.CpNetHostGate,
                 network: network, inboundHostGate: session.CpNetInboundHostGate, networkServer: networkServer,
@@ -812,6 +818,7 @@ public partial class MainWindow : Window
                 if (prepared.Roms.Profile.Name == "hc2000-v2-hdd-v1" || initialHdd.HasValue || coldVolume is not null)
                     await media.Hdd.InspectAsync();
             }
+            var launchDisks = Task.CompletedTask;
             if (ReferenceEquals(launchDiskDeferral, session))
             {
                 // The named-HDD launch draft deferred its launch A/B to this point: the cold-read
@@ -820,9 +827,12 @@ public partial class MainWindow : Window
                 // acknowledged start only: the boot call's own generation checks bound it, and
                 // every failure/skip path cancels the deferral before it could fire elsewhere.
                 launchDiskDeferral = null;
-                _ = ApplyLaunchDisksAsync(media, session);
+                launchDisks = ApplyLaunchDisksAsync(media, session);
             }
-            else if (session.StartingConfiguration is null) _ = ApplyLaunchDisksAsync(media, session);
+            else if (session.StartingConfiguration is null) launchDisks = ApplyLaunchDisksAsync(media, session);
+            // After whatever the start itself put in A: and B: (the configured disks, the launch ones): the machine's
+            // own blanks in the drives still empty (hc2000-blank-floppies).
+            _ = InsertMachineBlanksAsync(media, session, launchDisks, prepared.Roms.Profile.Name, ownerGeneration);
             // Catalog argv boots a StartingConfiguration too. Consume tape actions on the first
             // successful start, not only the legacy unconfigured path, and never replay on a new machine.
             if (!launchTapeApplied)
@@ -918,6 +928,45 @@ public partial class MainWindow : Window
         media.StoredDescriptorFor = session.StartingConfiguration is { } slotConfiguration
             ? slot => (slot == Media.DiskSlot.A ? slotConfiguration.DiskA : slotConfiguration.DiskB)?.Descriptor.ToDescriptor()
             : null;
+    }
+
+    /// <summary>hc2000-blank-floppies: on a machine that boots CP/M from C:, each of A: and B: still empty once the
+    /// start has put in what it was given gets the machine's own blank (<see cref="Media.MachineBlankFloppies"/>),
+    /// made on the first start and kept, inserted through the same media lane as any disk (so the Media panel shows
+    /// it, and swaps or ejects it) and written back to its file: what is copied there is there at the next start.
+    /// A saved machine without floppies gets them the same way. The classic machines, which boot what A: holds,
+    /// get none.</summary>
+    private async Task InsertMachineBlanksAsync(Media.MediaPanel media, Workspace.MachineSession session, Task before,
+        string profile, long ownerGeneration)
+    {
+        try
+        {
+            await before;
+            if (closing || session.Closed || ownerGeneration != session.RuntimeGeneration
+                || session.StartingConfiguration is not { } configuration || !Hc2000.Machine.MachineProfile.BootsCpmFromC(profile)
+                || !ReferenceEquals(CurrentSession, session) || session.MediaBridge is not { } bridge
+                || session.WritebackHost is not { } host)
+                return;
+            var configDirectory = Path.GetDirectoryName(Path.GetFullPath(configurationStore.FilePath))!;
+            var inspected = await Media.MediaPanel.WhenFreeAsync(media.InspectLaunchAsync);
+            if (!ReferenceEquals(session.MediaBridge, bridge)) return;
+            foreach (var slot in new[] { Media.DiskSlot.A, Media.DiskSlot.B })
+            {
+                if ((slot == Media.DiskSlot.A ? inspected.A : inspected.B).Present) continue;
+                if (closing || session.Closed || ownerGeneration != session.RuntimeGeneration || !ReferenceEquals(CurrentSession, session))
+                    return;
+                var path = await Task.Run(() => Media.MachineBlankFloppies.Ensure(configDirectory, configuration.Id, slot));
+                if (path is null) return;
+                host.WritebackAlways(path);
+                await Media.MediaPanel.WhenFreeAsync(async () => { await media.InsertLaunchDiskAsync(path, slot); return true; });
+            }
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.StartLog.Write(configurationStore.FilePath, "Blank floppies: " + ex.GetBaseException().Message);
+            if (!closing && ReferenceEquals(CurrentSession, session))
+                this.FindControl<TextBlock>("StatusLine")!.Text = "Blank floppies: " + ex.GetBaseException().Message;
+        }
     }
 
     private async Task ApplyLaunchDisksAsync(Media.MediaPanel media, Workspace.MachineSession session)
@@ -1941,6 +1990,7 @@ public partial class MainWindow : Window
         };
         settings.BorderSaved += ApplyBorder;
         settings.ScaleSaved += scale => this.FindControl<Runtime.AspectRatioViewport>("ScreenViewport")!.RequestedScale = scale;
+        settings.GameLinkSettingsSaved += ApplyGameLinkSettings;
         settings.ShowDialog(this);
     }
 

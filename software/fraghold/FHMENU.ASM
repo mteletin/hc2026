@@ -1511,17 +1511,66 @@ mdhr_v_draw:
     LD C,A
     JP m_text
 
-; --- Screen 5: Join Match by Address ---
+; --- Screen 5: Join Match (Live Directory + Manual Address) ---
 m_draw_join:
     LD HL,str_hdr_join
     CALL m_draw_header
-    LD HL,20
+    ; Top panel: discovered live games (x=12, y=26, w=296, h=86)
+    LD HL,12
     LD (m_bx),HL
-    LD HL,34
+    LD HL,26
     LD (m_by),HL
-    LD HL,280
+    LD HL,296
     LD (m_bw),HL
-    LD HL,140
+    LD HL,86
+    LD (m_bh),HL
+    LD D,MC_PANEL
+    LD E,MC_BDR
+    CALL m_box
+    LD A,1
+    LD (m_scale),A
+    LD A,MC_PANEL
+    LD (m_paper),A
+    LD HL,str_join_live
+    LD DE,18
+    LD B,30
+    LD C,MC_CYAN
+    CALL m_text
+    LD A,(m_dir_cnt)
+    OR A
+    JR NZ,mdj_list
+    LD HL,str_join_scan
+    LD DE,18
+    LD B,54
+    LD C,MC_MUTED
+    CALL m_text
+    LD HL,str_join_hint1
+    LD DE,18
+    LD B,68
+    LD C,MC_MUTED
+    CALL m_text
+    JR mdj_manual
+mdj_list:
+    LD B,0
+mdj_row_lp:
+    PUSH BC
+    LD A,B
+    CALL m_draw_dir_row
+    POP BC
+    INC B
+    LD A,(m_dir_cnt)
+    CP B
+    JR Z,mdj_manual
+    JR NC,mdj_row_lp
+mdj_manual:
+    ; Middle panel: manual host:port fallback (x=12, y=116, w=296, h=42)
+    LD HL,12
+    LD (m_bx),HL
+    LD HL,116
+    LD (m_by),HL
+    LD HL,296
+    LD (m_bw),HL
+    LD HL,42
     LD (m_bh),HL
     LD D,MC_PANEL
     LD E,MC_BDR
@@ -1531,35 +1580,44 @@ m_draw_join:
     LD A,MC_PANEL
     LD (m_paper),A
     LD HL,str_join_prompt
-    LD DE,32
-    LD B,46
-    LD C,MC_TEXT
+    LD DE,18
+    LD B,120
+    LD C,MC_MUTED
     CALL m_text
-    ; Address input box (x=32, y=62, w=256, h=24)
-    LD HL,32
+    ; Address input box (x=18, y=132, w=284, h=20)
+    LD HL,18
     LD (m_bx),HL
-    LD HL,62
+    LD HL,132
     LD (m_by),HL
-    LD HL,256
+    LD HL,284
     LD (m_bw),HL
-    LD HL,24
+    LD HL,20
     LD (m_bh),HL
     LD D,MC_BG
+    LD E,MC_BDR
+    LD A,(m_join_addr)
+    OR A
+    JR NZ,mdj_ab_hi
+    LD A,(m_dir_cnt)
+    OR A
+    JR NZ,mdj_ab_draw
+mdj_ab_hi:
     LD E,MC_GOLD
+mdj_ab_draw:
     CALL m_box
-    LD A,2
+    LD A,1
     LD (m_scale),A
     LD A,MC_BG
     LD (m_paper),A
     LD HL,m_join_addr
-    LD DE,40
-    LD B,67
+    LD DE,24
+    LD B,138
     LD C,MC_WHITE
     CALL m_text
-    ; Live connection status
+    ; Live connection status bar (y=166)
     LD A,1
     LD (m_scale),A
-    LD A,MC_PANEL
+    LD A,MC_BG
     LD (m_paper),A
     LD A,(m_gl_status)
     AND 2
@@ -1578,18 +1636,8 @@ mdj_conn:
     LD HL,str_join_ok
     LD C,MC_GREEN
 mdj_st_draw:
-    LD DE,32
-    LD B,104
-    CALL m_text
-    LD HL,str_join_hint1
-    LD DE,32
-    LD B,130
-    LD C,MC_MUTED
-    CALL m_text
-    LD HL,str_join_hint2
-    LD DE,32
-    LD B,144
-    LD C,MC_MUTED
+    LD DE,16
+    LD B,166
     CALL m_text
     ; Bottom buttons: 0=CONNECT (x=20, y=186, w=164, h=26), 1=BACK (x=196, y=186, w=104, h=26)
     LD HL,20
@@ -1654,6 +1702,129 @@ mdj_b_box:
     LD B,191
     LD A,(m_ink)
     LD C,A
+    JP m_text
+
+; Draw one discovered game row A (0..3) inside live games panel.
+m_draw_dir_row:
+    LD (m_tmp),A
+    ; y = 42 + A*16
+    ADD A,A
+    ADD A,A
+    ADD A,A
+    ADD A,A
+    ADD A,42
+    LD L,A
+    LD H,0
+    LD (m_by),HL
+    LD HL,16
+    LD (m_bx),HL
+    LD HL,288
+    LD (m_bw),HL
+    LD HL,14
+    LD (m_bh),HL
+    LD A,(m_sel)
+    OR A
+    JR NZ,mddr_norm
+    LD A,(m_join_addr)
+    OR A
+    JR NZ,mddr_norm
+    LD A,(m_tmp)
+    LD HL,m_dir_sel
+    CP (HL)
+    JR Z,mddr_hi
+mddr_norm:
+    LD D,MC_BTN
+    LD E,MC_BDR
+    LD A,MC_BTN
+    LD (m_paper),A
+    LD A,MC_WHITE
+    LD (m_ink),A
+    JR mddr_box
+mddr_hi:
+    LD D,MC_SELBG
+    LD E,MC_GOLD
+    LD A,MC_SELBG
+    LD (m_paper),A
+    LD A,MC_GOLD
+    LD (m_ink),A
+mddr_box:
+    CALL m_box
+    LD A,1
+    LD (m_scale),A
+    ; Compute IX = m_dir_buf + m_tmp * 64
+    LD A,(m_tmp)
+    CALL m_dir_slot_ix
+    ; Name at x=20
+    PUSH IX
+    POP HL
+    LD DE,4
+    ADD HL,DE
+    LD DE,20
+    LD A,(m_by)
+    ADD A,3
+    LD B,A
+    LD A,(m_ink)
+    LD C,A
+    CALL m_text
+    ; Map at x=104
+    PUSH IX
+    POP HL
+    LD DE,18
+    ADD HL,DE
+    LD DE,104
+    LD A,(m_by)
+    ADD A,3
+    LD B,A
+    LD C,MC_MUTED
+    CALL m_text
+    ; Players "P/M" at x=196
+    LD A,(IX+0)
+    ADD A,'0'
+    LD (m_numbuf),A
+    LD A,'/'
+    LD (m_numbuf+1),A
+    LD A,(IX+1)
+    ADD A,'0'
+    LD (m_numbuf+2),A
+    XOR A
+    LD (m_numbuf+3),A
+    LD HL,m_numbuf
+    LD DE,196
+    LD A,(m_by)
+    ADD A,3
+    LD B,A
+    LD C,MC_CYAN
+    CALL m_text
+    ; Ping "NNMS" at x=228 (clamp to 255 for compact 8-bit display)
+    LD A,(IX+3)
+    OR A
+    JR Z,mddr_p8
+    LD A,255
+    JR mddr_pfmt
+mddr_p8:
+    LD A,(IX+2)
+mddr_pfmt:
+    CALL m_u8_str
+    ; Append "MS" to m_numbuf
+    LD HL,m_numbuf
+mddr_pscan:
+    LD A,(HL)
+    OR A
+    JR Z,mddr_pms
+    INC HL
+    JR mddr_pscan
+mddr_pms:
+    LD (HL),'M'
+    INC HL
+    LD (HL),'S'
+    INC HL
+    LD (HL),0
+    LD HL,m_numbuf
+    LD DE,228
+    LD A,(m_by)
+    ADD A,3
+    LD B,A
+    LD C,MC_GREEN
     JP m_text
 
 ; --- Screen 3: Options ---
@@ -2184,11 +2355,13 @@ mokh_name_num:
 mokh_name_bs:
     LD HL,m_match_name
     CALL m_str_bs
+    CALL m_host_advertise
     JP mok_dirty
 mokh_name_add:
     LD HL,m_match_name
     LD B,14
     CALL m_str_append
+    CALL m_host_advertise
     JP mok_dirty
 mokh_nav:
     LD A,C
@@ -2233,6 +2406,7 @@ mokh_left:
     DEC A                     ; maps host rows 1..5 -> sp_adjust 0..4
     LD B,-1
     CALL m_sp_adjust
+    CALL m_host_advertise
     JP mok_dirty
 mokh_right:
     LD A,(m_sel)
@@ -2243,6 +2417,7 @@ mokh_right:
     DEC A
     LD B,1
     CALL m_sp_adjust
+    CALL m_host_advertise
     JP mok_dirty
 mokh_enter:
     LD A,(m_sel)
@@ -2255,6 +2430,7 @@ mokh_enter:
     DEC A
     LD B,1
     CALL m_sp_adjust
+    CALL m_host_advertise
     JP mok_dirty
 mokh_back:
     CALL m_net_leave_menu
@@ -2268,15 +2444,15 @@ mokh_back:
 mok_join:
     LD A,C
     CP 0x1B
-    JR Z,mokj_back
+    JP Z,mokj_back
     CP 0x07
-    JR Z,mokj_back
+    JP Z,mokj_back
     CP 0x0D
-    JR Z,mokj_enter
+    JP Z,mokj_enter
     CP 0x08
-    JR Z,mokj_bs
+    JP Z,mokj_bs
     CP 0x7F
-    JR Z,mokj_bs
+    JP Z,mokj_bs
     ; Printable host:port characters: 0-9, '.', ':', '-', A-Z
     CP '.'
     JR Z,mokj_add
@@ -2295,15 +2471,45 @@ mok_join:
 mokj_nav:
     LD A,C
     CP 0x05
-    JR Z,mokj_tog
+    JR Z,mokj_up
     CP 0x0B
-    JR Z,mokj_tog
+    JR Z,mokj_up
     CP 0x18
-    JR Z,mokj_tog
+    JR Z,mokj_dn
     CP 0x0A
-    JR Z,mokj_tog
+    JR Z,mokj_dn
     XOR A
     RET
+mokj_up:
+    LD A,(m_dir_cnt)
+    OR A
+    JR Z,mokj_tog
+    LD B,A
+    LD A,(m_dir_sel)
+    OR A
+    JR NZ,mokj_u1
+    LD A,B
+mokj_u1:
+    DEC A
+    LD (m_dir_sel),A
+    XOR A
+    LD (m_sel),A
+    JP mok_dirty
+mokj_dn:
+    LD A,(m_dir_cnt)
+    OR A
+    JR Z,mokj_tog
+    LD B,A
+    LD A,(m_dir_sel)
+    INC A
+    CP B
+    JR C,mokj_d1
+    XOR A
+mokj_d1:
+    LD (m_dir_sel),A
+    XOR A
+    LD (m_sel),A
+    JP mok_dirty
 mokj_tog:
     LD A,(m_sel)
     XOR 1
@@ -2312,17 +2518,21 @@ mokj_tog:
 mokj_bs:
     LD HL,m_join_addr
     CALL m_str_bs
+    XOR A
+    LD (m_sel),A
     JP mok_dirty
 mokj_add:
     LD HL,m_join_addr
     LD B,26
     CALL m_str_append
+    XOR A
+    LD (m_sel),A
     JP mok_dirty
 mokj_enter:
     LD A,(m_sel)
     CP 1
     JR Z,mokj_back
-    CALL m_join_connect
+    CALL m_join_connect_sel
     JP mok_dirty
 mokj_back:
     CALL m_net_leave_menu
@@ -2893,10 +3103,53 @@ momh_got:
     LD B,-1
 momh_adj:
     CALL m_sp_adjust
+    CALL m_host_advertise
     JP mok_dirty
 
 ; --- Join Match mouse hit-test ---
 mom_join:
+    ; Check live discovered rows (y = 42 + i*16, h=14, i < m_dir_cnt)
+    LD A,(m_my)
+    CP 42
+    JR C,momj_btns
+    CP 106
+    JR NC,momj_btns
+    SUB 42
+    LD B,A
+    AND 15
+    CP 14
+    JR NC,momj_btns
+    LD A,B
+    RRCA
+    RRCA
+    RRCA
+    RRCA
+    AND 3
+    LD B,A
+    LD A,(m_dir_cnt)
+    CP B
+    JR Z,momj_btns
+    JR C,momj_btns
+    LD A,B
+    LD HL,m_dir_sel
+    CP (HL)
+    JR Z,momj_row_same
+    LD (HL),A
+    XOR A
+    LD (m_sel),A
+    LD A,1
+    LD (m_dirty),A
+momj_row_same:
+    LD A,(m_click)
+    OR A
+    RET Z
+    ; Click on discovered game row -> select and connect immediately!
+    XOR A
+    LD (m_join_addr),A
+    LD (m_sel),A
+    CALL m_join_connect_sel
+    JP mok_dirty
+momj_btns:
     LD A,(m_my)
     CP 186
     JP C,mom_none
@@ -2919,7 +3172,7 @@ momj_conn_btn:
     LD A,(m_click)
     OR A
     RET Z
-    CALL m_join_connect
+    CALL m_join_connect_sel
     JP mok_dirty
 
 ; --- Options mouse hit-test ---
@@ -3067,13 +3320,16 @@ str_ply_lbl:    DB "PLAYERS:",0
 str_host_you:   DB "(YOU ARE HOST)",0
 str_hl_name:    DB "MATCH NAME",0
 tab_host_lbl:   DW str_hl_name, str_sp_arena, str_sp_bots, str_sp_diff, str_sp_frags, str_sp_time
-str_join_prompt: DB "HOST ADDRESS (HOST:PORT):",0
-str_join_idle:  DB "TYPE ADDRESS AND PRESS ENTER",0
+str_join_live:  DB "LIVE GAMES ON NETWORK:",0
+str_join_scan:  DB "SEARCHING NETWORK FOR GAMES...",0
+str_join_prompt: DB "OR TYPE HOST ADDRESS (HOST:PORT):",0
+str_join_idle:  DB "SELECT A LIVE GAME OR TYPE HOST:PORT",0
 str_join_wait:  DB "CONNECTING TO HOST...",0
 str_join_ok:    DB "CONNECTED - WAITING FOR HOST TO START",0
-str_join_hint1: DB "TIP: HOST SCREEN SHOWS ITS ADDRESS.",0
+str_join_hint1: DB "START HOST ON ANOTHER EMULATOR OR TYPE BELOW.",0
 str_join_hint2: DB "USE BACKSPACE TO EDIT, ESC TO GO BACK.",0
 str_connect:    DB "CONNECT",0
+str_game_id:    DB "FRAGHOLD",0
 
 str_keys_hdr:   DB "CONTROLS:",0
 str_keys_1:     DB "WASD: MOVE    SPACE: JUMP    C/CTRL: CROUCH",0
@@ -3254,7 +3510,7 @@ meh_end:
     LD (m_screen),A
     LD A,1                    ; start highlight on ARENA row
     LD (m_sel),A
-    RET
+    JP m_host_advertise
 
 m_enter_join:
     LD BC,GL_CTRL
@@ -3266,6 +3522,11 @@ m_enter_join:
     XOR A
     LD (m_join_sent),A
     LD (m_gl_status),A
+    LD (m_dir_cnt),A
+    LD (m_dir_sel),A
+    LD (m_dir_tick),A
+    LD HL,0xFFFF
+    LD (m_dir_sig),HL
     LD A,0xFF
     LD (m_gl_prev_cnt),A
     LD (m_gl_prev_st),A
@@ -3273,7 +3534,26 @@ m_enter_join:
     LD (m_screen),A
     XOR A
     LD (m_sel),A
-    RET
+    JP m_dir_refresh
+
+; Connect to manual address if typed, otherwise selected live discovered game.
+m_join_connect_sel:
+    LD A,(m_join_addr)
+    OR A
+    JR NZ,m_join_connect
+    LD A,(m_dir_cnt)
+    OR A
+    RET Z
+    LD A,(m_dir_sel)
+    CALL m_dir_slot_ix
+    PUSH IX
+    POP HL
+    LD DE,32
+    ADD HL,DE
+    LD DE,m_join_addr
+    LD B,31
+    CALL m_copy_z_cap
+    JR m_join_connect
 
 m_join_connect:
     ; Compute length of m_join_addr
@@ -3311,12 +3591,289 @@ mjc_tx:
 
 m_net_leave_menu:
     LD BC,GL_CTRL
+    LD A,13                   ; CmdSetMeta (clear advertisement)
+    OUT (C),A
+    LD BC,GL_DATA
+    XOR A
+    OUT (C),A
+    LD BC,GL_CTRL
     LD A,2                    ; CmdLeave
     OUT (C),A
     XOR A
     LD (m_join_sent),A
     LD (m_gl_status),A
     LD (CFG_NET),A
+    RET
+
+; Advertise this hosted FRAGHOLD match via CmdSetMeta (13):
+; [maxPlayers=4, "FRAGHOLD", 0, arenaName, 0, m_match_name, 0]
+m_host_advertise:
+    LD DE,m_msgbuf
+    LD A,4
+    LD (DE),A
+    INC DE
+    LD HL,str_game_id
+    LD B,12
+    CALL m_copy_z_cap
+    PUSH DE
+    LD A,(fh_map)
+    DEC A
+    LD HL,tab_arena_name
+    CALL m_tab_ptr
+    POP DE
+    LD B,18
+    CALL m_copy_z_cap
+    LD HL,m_match_name
+    LD B,16
+    CALL m_copy_z_cap
+    ; Total length = DE - m_msgbuf (capped at 60)
+    EX DE,HL
+    LD DE,m_msgbuf
+    OR A
+    SBC HL,DE
+    LD A,L
+    CP 61
+    JR C,mha_len
+    LD A,60
+mha_len:
+    OR A
+    RET Z
+    LD D,A
+    LD BC,GL_CTRL
+    LD A,13                   ; CmdSetMeta
+    OUT (C),A
+    LD BC,GL_DATA
+    LD A,D
+    OUT (C),A
+    LD HL,m_msgbuf
+mha_tx:
+    LD A,(HL)
+    OUT (C),A
+    INC HL
+    DEC D
+    JR NZ,mha_tx
+    RET
+
+; Copy NUL-terminated string from HL into DE, max B bytes, always writing NUL.
+; Advances DE past the NUL byte.
+m_copy_z_cap:
+    LD A,(HL)
+    OR A
+    JR Z,mcz_end
+    LD (DE),A
+    INC HL
+    INC DE
+    DJNZ m_copy_z_cap
+mcz_end:
+    XOR A
+    LD (DE),A
+    INC DE
+    RET
+
+; Compute IX = m_dir_buf + A * 64 (A = 0..3).
+m_dir_slot_ix:
+    LD L,A
+    LD H,0
+    ADD HL,HL
+    ADD HL,HL
+    ADD HL,HL
+    ADD HL,HL
+    ADD HL,HL
+    ADD HL,HL
+    LD DE,m_dir_buf
+    ADD HL,DE
+    PUSH HL
+    POP IX
+    RET
+
+; Read length-prefixed ASCII string from GL_DATA into HL (max B chars + NUL),
+; draining any excess bytes past B from GL_DATA.
+m_gl_read_str:
+    PUSH BC
+    LD BC,GL_DATA
+    IN A,(C)
+    POP BC
+    LD D,A                    ; D = remaining wire bytes
+    LD E,B                    ; E = remaining dest capacity
+mgrs_lp:
+    LD A,D
+    OR A
+    JR Z,mgrs_done
+    PUSH BC
+    LD BC,GL_DATA
+    IN A,(C)
+    POP BC
+    DEC D
+    LD C,A
+    LD A,E
+    OR A
+    JR Z,mgrs_lp              ; dest full, drain wire byte
+    LD (HL),C
+    INC HL
+    DEC E
+    JR mgrs_lp
+mgrs_done:
+    LD (HL),0
+    RET
+
+; Compare NUL-terminated strings at HL and DE; Z if equal.
+m_streq:
+    LD A,(DE)
+    CP (HL)
+    RET NZ
+    OR A
+    RET Z
+    INC HL
+    INC DE
+    JR m_streq
+
+; Refresh live FRAGHOLD games from ExpansionGameLink directory (CmdDirList/CmdDirEntry).
+m_dir_refresh:
+    LD BC,GL_CTRL
+    LD A,14                   ; CmdDirList
+    OUT (C),A
+    LD BC,GL_DATA
+    IN A,(C)
+    LD (m_dir_tot),A
+    XOR A
+    LD (m_dir_cnt),A
+    LD (m_dir_idx),A
+mdr_loop:
+    LD A,(m_dir_cnt)
+    CP 4
+    JP NC,mdr_finish
+    LD HL,m_dir_tot
+    LD A,(m_dir_idx)
+    CP (HL)
+    JP NC,mdr_finish
+    ; Query entry index A via CmdDirEntry (15)
+    LD BC,GL_CTRL
+    LD A,15
+    OUT (C),A
+    LD BC,GL_DATA
+    LD A,(m_dir_idx)
+    OUT (C),A
+    IN A,(C)                  ; flags
+    BIT 0,A
+    JP Z,mdr_next
+    IN A,(C)
+    LD (m_dir_tmp+0),A        ; players
+    IN A,(C)
+    LD (m_dir_tmp+1),A        ; maxPlayers
+    IN A,(C)
+    LD (m_dir_tmp+2),A        ; pingLo
+    IN A,(C)
+    LD (m_dir_tmp+3),A        ; pingHi
+    ; Read game id into m_msgbuf and check == "FRAGHOLD"
+    LD HL,m_msgbuf
+    LD B,16
+    CALL m_gl_read_str
+    LD HL,m_msgbuf
+    LD DE,str_game_id
+    CALL m_streq
+    JP NZ,mdr_next
+    ; Store into slot m_dir_cnt
+    LD A,(m_dir_cnt)
+    CALL m_dir_slot_ix
+    LD A,(m_dir_tmp+0)
+    LD (IX+0),A
+    LD A,(m_dir_tmp+1)
+    LD (IX+1),A
+    LD A,(m_dir_tmp+2)
+    LD (IX+2),A
+    LD A,(m_dir_tmp+3)
+    LD (IX+3),A
+    ; Map -> IX+18 (max 13)
+    PUSH IX
+    POP HL
+    LD DE,18
+    ADD HL,DE
+    LD B,13
+    CALL m_gl_read_str
+    ; Name -> IX+4 (max 13)
+    PUSH IX
+    POP HL
+    LD DE,4
+    ADD HL,DE
+    LD B,13
+    CALL m_gl_read_str
+    LD A,(IX+4)
+    OR A
+    JR NZ,mdr_has_name
+    PUSH IX
+    POP DE
+    INC DE
+    INC DE
+    INC DE
+    INC DE
+    LD HL,str_game_id
+    LD B,13
+    CALL m_copy_z_cap
+mdr_has_name:
+    ; Addr -> IX+32 (max 31)
+    PUSH IX
+    POP HL
+    LD DE,32
+    ADD HL,DE
+    LD B,31
+    CALL m_gl_read_str
+    LD HL,m_dir_cnt
+    INC (HL)
+mdr_next:
+    LD HL,m_dir_idx
+    INC (HL)
+    JP mdr_loop
+mdr_finish:
+    ; Clamp m_dir_sel
+    LD A,(m_dir_cnt)
+    OR A
+    JR NZ,mdr_clamp
+    LD (m_dir_sel),A
+    JR mdr_sig
+mdr_clamp:
+    LD B,A
+    LD A,(m_dir_sel)
+    CP B
+    JR C,mdr_sig
+    LD A,B
+    DEC A
+    LD (m_dir_sel),A
+mdr_sig:
+    ; Compute 16-bit signature over (m_dir_cnt, active slots) to trigger redraw only on change
+    LD A,(m_dir_cnt)
+    LD L,A
+    LD H,0
+    OR A
+    JR Z,mdr_sig_cmp
+    LD B,A                    ; B = slot count
+    LD DE,m_dir_buf
+mdr_sig_slot:
+    PUSH BC
+    LD B,64
+mdr_sig_b:
+    LD A,(DE)
+    INC DE
+    ADD A,L
+    LD L,A
+    JR NC,mdr_sig_nc
+    INC H
+mdr_sig_nc:
+    LD A,H
+    XOR L
+    LD H,A
+    DJNZ mdr_sig_b
+    POP BC
+    DJNZ mdr_sig_slot
+mdr_sig_cmp:
+    LD DE,(m_dir_sig)
+    OR A
+    PUSH HL
+    SBC HL,DE
+    POP HL
+    RET Z
+    LD (m_dir_sig),HL
+    LD A,1
+    LD (m_dirty),A
     RET
 
 m_host_start:
@@ -3439,6 +3996,16 @@ mnp_chk_msg:
     LD A,(m_screen)
     CP MS_JOIN
     JP NZ,mnp_stay
+    ; Periodically refresh live directory while not yet connected on Join screen
+    LD A,(m_gl_status)
+    AND 2
+    JR NZ,mnp_chk_pkt
+    LD HL,m_dir_tick
+    INC (HL)
+    LD A,(HL)
+    AND 15
+    CALL Z,m_dir_refresh
+mnp_chk_pkt:
     LD A,(m_gl_status)
     AND 4                     ; MSG_READY?
     JP Z,mnp_stay
@@ -3554,12 +4121,44 @@ m_gl_mask:      DB 0
 m_gl_prev_cnt:  DB 0xFF
 m_gl_prev_st:   DB 0xFF
 m_join_sent:    DB 0
+m_dir_cnt:      DB 0
+m_dir_sel:      DB 0
+m_dir_tot:      DB 0
+m_dir_idx:      DB 0
+m_dir_tick:     DB 0
+m_dir_sig:      DW 0xFFFF
+m_dir_tmp:      DS 4,0
+m_dir_buf:      DS 256,0
 m_match_name:   DB "FRAGHOLD",0,0,0,0,0,0,0,0
 m_host_addr:    DS 34,0
 m_join_addr:    DS 34,0
 m_msgbuf:       DS 64,0
 fh_said_nolevel: DB "FRAGHOLD: no arena here (GREYKEEP.W3D ... CROSSWAY.W3D).",13,10,'$'
 fh_said_machine: DB "FRAGHOLD needs the full workstation.",13,10,'$'
+fh_said_busy:    DB "FRAGHOLD: a side process holds a compute unit; stop it first (PS, KILL).",13,10,'$'
+fh_said_tpa:     DB "FRAGHOLD needs the TPA up to C9FF (CP/M 2.9's full workstation).",13,10,'$'
+
+; fh_checks: FRAGHOLD's start (fh_start jumps here, on the shell's stack;
+; here, not there, so the units' job image stays below 8000h). Back to the
+; shell, saying why, when the system's BDOS entry (0006) is below STACK (the
+; engine's RAM and the stack, C000h-C9FFh, would overwrite the system; CP/M
+; 3.9's TPA ends at A3FFh), when this is not the full workstation, or when a
+; side process holds a compute unit (the engine takes all sixteen); else on
+; to fh_started on STACK.
+fh_checks:
+    LD HL,(6)
+    LD DE,STACK
+    OR A
+    SBC HL,DE
+    LD DE,fh_said_tpa
+    JP C,fh_say
+    LD SP,STACK
+    CALL e3d_probe
+    JP C,fh_not_here
+    CALL e3d_units_free
+    LD DE,fh_said_busy
+    JP C,fh_say
+    JP fh_started
 m_cfg_fcb:      DB 0,"FRAGHOLDCFG",0,0,0,0
                 DS 20,0
 m_cfg_buf:      DS 128,0

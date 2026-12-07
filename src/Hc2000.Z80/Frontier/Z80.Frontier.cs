@@ -14,6 +14,11 @@ public sealed partial class Z80
     private bool frontierActive, frontierPrepared, frontierImmediate, frontierRefresh, frontierRetired, frontierOpcodePresent;
     private FrontierReturnKind frontierReturnKind;
     private ushort? frontierCallTarget;
+    private ushort z180FrontierStartPc;
+    private long z180FrontierStartT;
+    private byte z180InternalReadVal;
+    private bool z180InternalReadReady;
+    private byte z180InternalIntVector;
 
     private enum FrontierStage : ushort
     {
@@ -30,9 +35,13 @@ public sealed partial class Z80
         BaseRestartDone, BaseLoadSp, CbBegin, CbRead, CbIdle, CbWritten,
         EdInput, EdInputDone, EdOutputDone, EdAdd16, EdAddress, EdAddressLow,
         EdAddressHigh, EdAddressWriteHigh, EdAddressDone, EdReturn, EdSpecial,
-        EdNibbleRead, EdNibbleIdle, EdNibbleDone, BlockRead, BlockWrite, BlockTransferDone,
+        EdNibbleRead, EdNibbleIdle, EdNibbleDone,
+        EdZ180In0Imm, EdZ180In0Val, EdZ180Out0Imm, EdZ180TstMem, EdZ180TstImm,
+        EdZ180TstIoImm, EdZ180TstIoVal, EdZ180OtimRead, EdZ180OtimDone, Z180TrapDone,
+        BlockRead, BlockWrite, BlockTransferDone,
         BlockCompareDone, BlockInputBegin, BlockInputValue, BlockInputDone, BlockOutputBegin,
-        BlockOutputRead, BlockOutputDone, BlockRepeatDone
+        BlockOutputRead, BlockOutputDone, BlockRepeatDone,
+        Ez80Nmi, Ez80IntAck, Ez80Sleep, Ez80Halt, Ez80Bank0Fetch, Ez80AdlStep, Ez80IoComplete
     }
 
     private byte[] FT => frontierTemps ??= new byte[32];
@@ -56,13 +65,14 @@ public sealed partial class Z80
     /// <summary>True when the next instruction's first effect has been peeked (prepared) but nothing of it is committed:
     /// an ordinary M1 fetch, no interrupt or NMI acceptance and no HALT cycle. Such a frontier can be discarded and
     /// begun again later with the same result, because BeginFrontier reads the state and changes none of it.</summary>
-    public bool FrontierUnstarted => frontierActive && frontierPrepared && frontierStage == FrontierStage.Fetch &&
-        frontierFamily == PrefixFamily.Base && !frontierOpcodePresent && FT[22] == 0 && !Halted;
+    public bool FrontierUnstarted => frontierActive && frontierPrepared && !Halted && (
+        (ez80 is not null && !ez80.Sleeping && frontierStage is FrontierStage.Ez80Bank0Fetch or FrontierStage.Ez80AdlStep) ||
+        (ez80 is null && frontierStage == FrontierStage.Fetch && frontierFamily == PrefixFamily.Base && !frontierOpcodePresent && FT[22] == 0));
 
     /// <summary>True when the CPU is halted in a steady state: its next effect is an ordinary halt cycle (no interrupt or
     /// NMI being accepted, no EI delay, nothing of an instruction committed, Q and the LD A,I/R flag settled), so a run of
     /// halt cycles changes nothing but the T-states and the refresh register.</summary>
-    public bool SteadyHalt => Halted && !nmiPending && eiDelay == 0 && R.Q == 0 && !lastLdAiOrR &&
+    public bool SteadyHalt => Halted && z180 is null && ez80 is null && !nmiPending && eiDelay == 0 && R.Q == 0 && !lastLdAiOrR &&
         (!frontierActive || (frontierPrepared && frontierStage == FrontierStage.Retire && FT[22] == 0 && FT[31] == 1));
 
     /// <summary>Commits <paramref name="cycles"/> halt cycles at once (4 T-states and one refresh each) and leaves the
@@ -121,6 +131,7 @@ public sealed partial class Z80
             if (FT[22] != 0)
             {
                 Halted = false;
+                if (z180 is not null) z180.Sleeping = false;
                 if (FT[22] == 1) { nmiPending = false; R.IFF2 = R.IFF1; R.IFF1 = false; }
                 else
                 {
@@ -137,6 +148,11 @@ public sealed partial class Z80
         TStates = frontierEffect.AtCpuTState;
         if (frontierRefresh) R.R = (byte)((R.R & 0x80) | ((R.R + 1) & 0x7f));
         if (frontierImmediate) R.PC = unchecked((ushort)(R.PC + 1));
+        if (z180InternalReadReady)
+        {
+            z180InternalReadReady = false;
+            readValue = z180InternalReadVal;
+        }
         DispatchFrontier(frontierStage, readValue);
         return new(frontierRetired) { ReturnKind = frontierReturnKind, CallTarget = frontierCallTarget };
     }
@@ -148,20 +164,37 @@ public sealed partial class Z80
         frontierFamily = PrefixFamily.Base;
         frontierOpcode = 0;
         frontierOpcodePresent = false;
+        z180FrontierStartPc = R.PC;
+        z180FrontierStartT = TStates;
         Array.Clear(FT);
+        if (ez80 is not null)
+        {
+            BeginEz80Frontier();
+            return;
+        }
         FT[31] = 1;
         if (nmiPending)
         {
             FT[22] = 1;
             ScheduleFrontier(FrontierEffectKind.Internal, 5, R.PC, FrontierStage.InterruptBegin, refresh: true);
         }
-        else if (IntLine && R.IFF1 && eiDelay == 0)
+        else if (IntLine && (z180 is null || z180.Ite0) && R.IFF1 && eiDelay == 0)
         {
             FT[22] = 2;
             ScheduleFrontier(FrontierEffectKind.InterruptAck, 7, 0, FrontierStage.InterruptBegin, refresh: true);
         }
+        else if (z180 is not null && R.IFF1 && eiDelay == 0 && z180.TryTakeInternalInterrupt(out var z180Vec))
+        {
+            FT[22] = 3;
+            z180InternalIntVector = z180Vec;
+            ScheduleFrontier(FrontierEffectKind.Internal, 4, R.PC, FrontierStage.InterruptBegin, refresh: true);
+        }
+        else if (z180 is { Sleeping: true })
+        {
+            ScheduleFrontier(FrontierEffectKind.Internal, 3, R.PC, FrontierStage.Retire);
+        }
         else ScheduleFrontier(Halted ? FrontierEffectKind.MemoryRead : FrontierEffectKind.M1Read,
-            4, R.PC, Halted ? FrontierStage.Retire : FrontierStage.Fetch,
+            z180 is not null ? 3 : 4, R.PC, Halted ? FrontierStage.Retire : FrontierStage.Fetch,
             immediate: !Halted, refresh: true, instructionStart: !Halted);
     }
 
@@ -179,7 +212,7 @@ public sealed partial class Z80
     private void FWrite(ushort address, byte value, FrontierStage next) => ScheduleFrontier(FrontierEffectKind.MemoryWrite, 3, address, next, value);
     private void FImmediate(FrontierStage next) => ScheduleFrontier(FrontierEffectKind.MemoryRead, 3, R.PC, next, immediate: true);
     private void FIdle(ushort address, int duration, FrontierStage next) => ScheduleFrontier(FrontierEffectKind.Internal, duration, address, next);
-    private void FFetch(FrontierStage next) => ScheduleFrontier(FrontierEffectKind.M1Read, 4, R.PC, next, immediate: true, refresh: true);
+    private void FFetch(FrontierStage next) => ScheduleFrontier(FrontierEffectKind.M1Read, z180 is not null ? 3 : 4, R.PC, next, immediate: true, refresh: true);
     private void FReadWord(FrontierStage next) { SetTempWord(17, (ushort)next); FImmediate(FrontierStage.WordLow); }
     private void FPop(FrontierStage next) { SetTempWord(17, (ushort)next); FRead(R.SP, FrontierStage.PopLow); }
     private void FPush(ushort word, FrontierStage next)
@@ -198,28 +231,64 @@ public sealed partial class Z80
     private void FInput(ushort port, FrontierStage next)
     {
         FPort = port;
+        if (z180 is { } state && state.IsInternalIoPort(port))
+        {
+            z180InternalReadVal = state.ReadInternal(port);
+            z180InternalReadReady = true;
+            ScheduleFrontier(FrontierEffectKind.Internal, 1, port, next);
+            return;
+        }
         ScheduleFrontier(FrontierEffectKind.PortRead, 1, port, next);
     }
-    private void FOutput(ushort port, byte value, FrontierStage next)
+    private void FOutput(ushort port, byte value, FrontierStage next, bool isLegacyOutN = false)
     {
         FPort = port;
+        if (z180 is { } state && state.IsInternalIoPort(port, isLegacyOutN))
+        {
+            state.WriteInternal(port, value, bus);
+            ScheduleFrontier(FrontierEffectKind.Internal, 1, port, next);
+            return;
+        }
         ScheduleFrontier(FrontierEffectKind.PortWrite, 1, port, next, value);
     }
     private void RetireFrontier(FrontierReturnKind returnKind = FrontierReturnKind.None)
     {
         if (FT[22] == 0 && eiDelay > 0) eiDelay--;
+        if (z180 is { } state)
+        {
+            var delta = checked((int)(TStates - z180FrontierStartT));
+            state.TickTimers(delta);
+        }
         frontierReturnKind = returnKind;
         frontierRetired = true;
         frontierActive = frontierPrepared = false;
         frontierStage = FrontierStage.None;
     }
 
+    private void TriggerFrontierZ180Trap(bool ufo)
+    {
+        z180!.LatchTrap(ufo);
+        R.IFF2 = R.IFF1;
+        R.IFF1 = false;
+        FPush(z180FrontierStartPc, FrontierStage.Z180TrapDone);
+    }
+
     private void DispatchFrontier(FrontierStage stage, byte value = 0)
     {
+        if (ez80 is not null)
+        {
+            DispatchEz80Frontier(stage, value);
+            return;
+        }
         switch (stage)
         {
             case FrontierStage.Retire: RetireFrontier(); break;
             case FrontierStage.Fetch:
+                if (z180 is not null && FIndexed && value is not 0xCB && !Z180Timings.IndexLegal[value])
+                {
+                    TriggerFrontierZ180Trap(ufo: false);
+                    break;
+                }
                 if (value is 0xdd or 0xfd)
                 {
                     FT[0] = 0;
@@ -239,11 +308,21 @@ public sealed partial class Z80
                 FImmediate(FrontierStage.IndexedCbOpcode);
                 break;
             case FrontierStage.IndexedCbOpcode:
+                if (z180 is not null && !Z180Timings.IndexCbLegal[value])
+                {
+                    TriggerFrontierZ180Trap(ufo: true);
+                    break;
+                }
                 frontierOpcode = value;
                 frontierOpcodePresent = true;
                 FIdle(unchecked((ushort)(R.PC - 1)), 2, FrontierStage.CbBegin);
                 break;
             case FrontierStage.CbFetch:
+                if (z180 is not null && Z180Timings.Cb[value] == 0)
+                {
+                    TriggerFrontierZ180Trap(ufo: false);
+                    break;
+                }
                 frontierOpcode = value;
                 frontierOpcodePresent = true;
                 FAddress = R.HL;
@@ -279,13 +358,14 @@ public sealed partial class Z80
                 break;
             case FrontierStage.InterruptBegin:
                 if (FT[22] == 1) { FPush(R.PC, FrontierStage.InterruptDone); break; }
+                if (FT[22] == 3) { FT[15] = z180InternalIntVector; FPush(R.PC, FrontierStage.InterruptVectorLow); break; }
                 FT[15] = value;
                 if (R.IM == 0 && (value & 0xc7) != 0xc7)
                     throw new NotSupportedException("IM 0 supports RST bus instructions only.");
                 FPush(R.PC, FrontierStage.InterruptVectorLow);
                 break;
             case FrontierStage.InterruptVectorLow:
-                if (R.IM == 2)
+                if (FT[22] == 3 || R.IM == 2)
                 {
                     FAddress = (ushort)((R.I << 8) | FT[15]);
                     FRead(FAddress, FrontierStage.InterruptVectorHigh);

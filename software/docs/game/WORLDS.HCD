@@ -1,0 +1,118 @@
+# Worlds and levels (hc world)
+
+The 3D engine loads compiled .W3D binary files built on a PC by
+`hc world` (see [Building](cpm/BUILD)). Two formats are
+supported: simple box-room worlds (W3D v1) and Quake-style brush
+levels (W3D v2).
+
+## Building with hc world
+```
+hc world arena.world -o ARENA.W3D
+hc world level.map   -o LEVEL.W3D
+hc world game.sounds -o GAME.SND
+```
+
+Place the compiled .W3D file in the same CP/M folder as your
+.COM binary (for example C:/prog/games) so your game can open it
+with standard BDOS 15/20 reads.
+
+## W3D v1: box-room .world files
+Use W3D v1 when you want a compact, fast, human-written world
+that fits completely in main Z80 RAM (E3D_THINGS EQU 0). A .world
+file is plain text, one statement per line, with `#` comments:
+
+```
+# Colours: name red green blue (0..255)
+colour brick   176  78  58
+colour mortar  118 110 102
+colour stone   112 118 126
+colour tile     78  86  96
+colour slate    68  74  86
+
+# Procedural 32x32 textures (up to 8 per world)
+texture walls  bricks brick mortar
+texture tiles  checks stone tile 8
+
+eye 128
+
+# Rooms: x0..x1, z0..z1, y floor..ceiling
+# Faces take <colour> or <colour>:<texture>
+room hall x 0 1024 z 0 768 y 0 256 floor stone:tiles
+  ceiling slate south brick:walls north brick:walls
+  west brick:walls east brick:walls
+
+# Door between two touching rooms along shared wall
+door hall court 320 448 y 0 192
+
+start hall 256 384 yaw 64
+```
+
+(Note: each `room` statement is written on one line in a .world
+file; see C:/src/TAG3D.WLD for a complete working example.)
+
+### Texture generators in .world
+| form | parameters |
+|---|---|
+| bricks | <brick-colour> <mortar-colour> |
+| checks | <colour1> <colour2> [tile-size] |
+| stripes | <colour1> <colour2> [stripe-size] |
+| rows | <ch>=<colour> ... followed by 32 lines of 32 chars |
+
+Each texture is 32x32 texels (8 world units per texel, repeating
+every 256 world units). When the compute units run below 28 MHz
+or E3D_OPT_FLAT is set, each face falls back to its flat colour.
+
+### W3D v1 limits and axes
+| limit | value |
+|---|---|
+| coordinate range | x, z in 0..4095; y in 0..1023 |
+| body margin | E3D_MARGIN = 32 units from walls |
+| rooms (cells) | at most 64 |
+| vertices / corners | at most 255 / 16 per face |
+| colours / textures | at most 255 / 8 (32x32 each) |
+| max size (no tex) | E3D_WORLD_MAX = 0x2C00 (11 KiB) |
+| max file (8 tex) | E3D_FILE_MAX = 19,457 bytes |
+
+Axes: +X is east (yaw 64), +Z is north (yaw 0), +Y is up. Doors
+must lie on a shared wall between two touching rooms and be wide
+enough for a player (more than 2 * E3D_MARGIN = 64 units wide).
+
+## W3D v2: Quake-style .map levels
+Use W3D v2 when you want angled walls, stairs, ramps, bridges,
+lightmaps, arbitrary convex portals, or sprite things. A .map
+file uses standard Quake brush syntax (axes in .map are Quake's
+X east, Y north, Z up; `hc world` converts to engine Y-up):
+
+- Put PNG textures (`NAME.png`) in the same folder as the `.map`.
+- `worldspawn` holds structural brushes, `"light"` ambient level,
+  and optional `"colours"` / `"pictures"` lists for sprite games.
+- `func_detail` holds stairs, pillars and rails that collide and
+  draw without splitting portal cells.
+- Point entities: `info_player_start`, `info_player_deathmatch`,
+  `light`, and game pickups/triggers (see [FRAGHOLD](game/FRAGHOLD)).
+
+### Loading a W3D v2 level in Z80 code
+A W3D v2 file has two parts: a compact main part (cells, brushes,
+planes, palette) and a large store image (textures, lightmaps,
+cell draw lists) streamed to the X5 4 MiB level store. Open the
+file with BDOS 15 and call `e3d_level` before `e3d_init`:
+
+```
+    ; FCB opened at record 0
+    LD DE,FCB
+    LD HL,world_area
+    LD BC,E3D_RAM-world_area
+    CALL e3d_level       ; HL = main part, DE = length
+    JP C,load_failed
+    LD B,16
+    LD C,5               ; 140 MHz
+    XOR A
+    CALL e3d_init
+```
+
+`e3d_level` reads the main part into HL and streams the store
+image into the level store via `e3d_store`, using the remaining
+room in BC (up to 4 KiB) as its read buffer.
+
+See [3D engine reference](game/ENGINE3D) and
+[Your first game](game/FIRSTGAM).

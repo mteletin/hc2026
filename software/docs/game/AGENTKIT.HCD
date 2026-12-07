@@ -1,0 +1,104 @@
+# Building a game with an AI agent
+
+This guide is written directly for an AI coding agent building an
+online 3D game for the HC2000. Everything needed is public,
+self-contained and deterministic; do not read emulator source or
+touch private E3D_P_* symbols.
+
+## 1. Where everything lives
+| asset | on PC (repo or hc) | on workstation |
+|---|---|---|
+| shared includes | src-library/shared/ | D:/lib/shared |
+| 8.3 name map | generated on build | D:/lib/NAMES.TXT |
+| kit docs | software/docs/game/ | D:/docs/game |
+| hardware docs | software/docs/dev/ | D:/docs/dev |
+| starter game | software/tag3d/ | C:/src/TAG3D.ASM |
+| arena shooter | software/fraghold/ | C:/prog/games |
+
+The four public kit headers:
+- `targets.inc` -- machine facts (`hc asm --target hc2000-v2`).
+- `e3d/e3d.inc` -- 3D engine v1 (`E3D_CODE` macro).
+- `gamelink/gamelink.inc` -- lockstep multiplayer (`GAMELINK_CODE`).
+- `clock/clock.inc` -- X3/frame clock deadlines (`CLOCK_CODE`).
+
+## 2. Build commands
+On a PC with `hc`:
+```
+hc world MYGAME.WORLD -o MYGAME.W3D
+hc asm MYGAME.ASM -o MYGAME.COM --target hc2000-v2
+```
+For a Quake-style W3D v2 level (with `*.png` textures in the same
+folder as the `.map`):
+```
+hc world MYMAP.MAP -o MYMAP.W3D
+```
+Copy `.COM` and `.W3D` into the same CP/M folder (such as drive
+B: on a host folder, or `C:/prog/games`) and run from that folder.
+
+## 3. Workstation memory map
+| address | use |
+|---|---|
+| 0x005C..0x007F | CP/M default FCB (command args) |
+| 0x0080..0x00FF | CP/M command tail and default DMA |
+| 0x0100..0x75FF | program code, data, world buffer |
+| 0x7600..0x7DFF | E3D_RAM (2 KiB, 256-byte aligned) |
+| 0x7E00..0x7FFF | program stack (STACK = E3D_RAM+0xA00) |
+
+Keep `E3D_RAM` and the stack below 0x8000, outside the paged RAM
+window (0x8000..0xBFFF), so the game runs on CP/M 2.9 and on CP/M
+3.9, whose TPA ends at 0xA3FF; the engine needs E3D_RAM at 0x5B00
+or above. Assert `world_area + MAX_WORLD < E3D_RAM` at assembly
+time so an oversized program fails immediately at build time.
+
+## 4. Architecture rules (mandatory)
+Follow these five rules so your game works at every CPU speed
+(3.5 MHz to 280 MHz) and stays in sync across 2-4 players:
+
+1. **Online by default**: call `gl_mode` with `GL_MODE_INPUT`
+   (1), then `gl_join` (or `gl_join_addr` if given `host:port`),
+   then `gl_int_on`. Solo play automatically runs as a 1-player
+   session and accepts remote joiners with zero extra code.
+2. **Deterministic simulation**: integer math only. Every machine
+   reads the same 40-byte `gl_step` bundle and steps active
+   players in ascending slot order 0..3. Never mix local player
+   state into shared world logic before `gl_step`.
+3. **Separate view from simulation**: after stepping all slots,
+   copy `players[myPlayer]` into `E3D_CAMX/Y/Z/YAW/PITCH/CELL`
+   and call `e3d_frame`. Read `gl_info` whenever `GL_ST_CHANGED`
+   is set in `gl_status` to keep `myPlayer` current.
+4. **Clock-based timing**: pace ticks with `clock/1` (`clock_set`
+   and `clock_pause`) or X3 master clock ticks (17,734 ticks/ms),
+   never by counting instructions or poll loops. Bots think once
+   per simulation tick, never once per rendered frame.
+5. **Clean shutdown**: on EDIT (`CapsShift+1`) or disconnect
+   (`gl_step` CF = 1), call `gl_leave` and `e3d_leave` before
+   `JP 0` so X2 video mode and IM 2 interrupts are restored.
+
+## 5. Choosing W3D v1 vs W3D v2
+| need | choose |
+|---|---|
+| quick boxes + doors prototype | W3D v1 (.world) |
+| stairs, ramps, lightmaps, sprites, HUD | W3D v2 (.map) |
+
+Start with W3D v1 (`E3D_THINGS EQU 0`, modeled on C:/src/TAG3D.ASM)
+to prove your game loop and multiplayer sync first. Upgrade to
+W3D v2 (`E3D_THINGS EQU 1`, `e3d_level`, `e3d_frame_begin` /
+`e3d_frame_end`, `E3D_THINGP`, `E3D_HUD`) when you need sprites,
+weapons, slopes or lightmaps (see [FRAGHOLD](game/FRAGHOLD)).
+
+## 6. Verification checklist for an agent
+Before declaring a game ready, verify all six items:
+- `hc world` compiles the world with zero errors.
+- `hc asm --target hc2000-v2` assembles cleanly with zero errors.
+- Runs solo on the full workstation: `E3D_STATE == 1`, frames
+  increment (`E3D_FRAMES`), EDIT returns cleanly to `C:/>`.
+- Runs online across 2 booted workstations connected through
+  GameLinkServer: `playerCount == 2`, both machines render
+  frames, and both hold identical `(x, z, yaw, cell)` for slots
+  0 and 1 after distinct movement inputs.
+- Pacing holds steady at both 140 MHz and 280 MHz.
+- Source uses only public `e3d/1`, `gamelink/1`, `clock/1` and
+  `targets.inc` symbols.
+
+See [The game kit](game/GAMEKIT), [3D engine](game/ENGINE3D),
+[Worlds](game/WORLDS) and [Your first game](game/FIRSTGAM).

@@ -57,6 +57,8 @@ ProcTablePage   EQU 960           ; the process table; the 16 output pages follo
 ;   896-959     the X3's sample pages: programs fill them and the card plays
 ;               them (X3.HCD); nothing reserves them, so the card may DMA them
 ;   960-976     the side processes' table and output (ProcTablePage, reserved)
+;   1024-1279   the level store: the world card's pages in it while it holds
+;               it (WorldAssetPage, WorldPoolPage)
 ;   4000h up    a running program's own while it runs (HCASM's and FM5's
 ;               below). Nothing reserves these: they are plain paged RAM the
 ;               main maps. Two programs' ranges may share pages (FM5's copy
@@ -64,6 +66,20 @@ ProcTablePage   EQU 960           ; the process table; the 16 output pages follo
 ;               one program runs at a time and neither keeps them past its
 ;               end; one program's own ranges never share a page, and none
 ;               of them meets the system's or the machine's.
+; The 3D engine's level store (1024-1279; ExpansionArena's store), which a
+; program fills with STORE WRITE and its units show: one program's at a time.
+; The world card (hc2000-open-world) writes its own pages there only while it
+; holds the store: a world command takes it (WORLD's INIT_ASSETS, HOST, JOIN);
+; LEAVE, a reset, and any other program's STORE WRITE or STORE GATHER give it
+; up, and its session ends with it. Its pages: store pages 0-2 (the directory,
+; the colormap, the sky) and the pool its chunks stream into (store pages
+; 16-207). PagedStoreLayoutTests holds the card's numbers to these.
+LevelStorePage  EQU 1024
+LevelStorePages EQU 256
+WorldAssetPage  EQU LevelStorePage
+WorldAssetPages EQU 3
+WorldPoolPage   EQU LevelStorePage+16
+WorldPoolPages  EQU 192
 X3SamplePage    EQU 896
 X3SamplePages   EQU 64
 ProcPages       EQU 17            ; the table and one output page per side Z80
@@ -71,13 +87,23 @@ HcasmSymPage    EQU 0x4000        ; HCASM: the symbols, HcasmPages pages
 HcasmOutPage    EQU 0x4010        ; HCASM: the program it writes
 HcasmMapPage    EQU 0x4020        ; HCASM: its copy of the library's NAMES.TXT
 HcasmPages      EQU 4
-; FM5 (Turbo Pascal, software/fm) cannot include this file: its source has the
-; same numbers (FM5A.PAS: pmove's 16384, dirpage; FM5B.PAS: the copy's cap),
-; and PagedStoreLayoutTests holds the two together.
+; FM5 and READ (Turbo Pascal, software/fm and software/read) cannot include
+; this file: their sources have the same numbers (FM5A.PAS: pmove's 16384,
+; dirpage, idxpage; FM5B.PAS: the copy's cap; READA.PAS: linepage), and
+; PagedStoreLayoutTests holds them together.
 Fm5CopyPage     EQU 0x4000        ; FM5: the copy store, a file read whole, 128 records a page
 Fm5CopyPages    EQU 251           ; 32000 records and a last read's 15 more
 Fm5DirPage      EQU 0x4200        ; FM5: each panel's directory, one page each
 Fm5DirPages     EQU 2
+Fm5IdxPage      EQU 0x4202        ; FM5: each panel's order, and the selection
+Fm5IdxPages     EQU 1
+; READ (Turbo Pascal, software/read) likewise: READA.PAS's linepage.
+ReadLinePage    EQU 0x4203        ; READ: each display line's offset, column, flags and code mark
+ReadLinePages   EQU 1
+; WEB (src-library/applications/web) on a machine with paged RAM: its element,
+; image, history and link tables (web.asm's WebTab*, 9 KiB of the page).
+WebTabPage      EQU 0x4204
+WebTabPages     EQU 1
 
 ; The BIOS's CONOUT goes through the stub's hook while CP/M 2.9 runs: the boot
 ; hook points the jump at 0xD30C there, and the hook goes on to the vector.

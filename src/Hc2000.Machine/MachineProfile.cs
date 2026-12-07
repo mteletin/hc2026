@@ -2,6 +2,7 @@ using Hc2000.Machine.Expansion;
 using Hc2000.Machine.Memory;
 using Hc2000.Machine.Timing;
 using Hc2000.Machine.Video;
+using Hc2000.Z80;
 
 namespace Hc2000.Machine;
 
@@ -55,6 +56,8 @@ public sealed record MachineProfile
         // The main CPU clock choice is a machine setting, not a hardware identity; a `with` copy
         // that loses it would silently run the adopted machine at the faithful clock.
         MainCpuTarget = other.MainCpuTarget;
+        MainCpuArchitecture = other.MainCpuArchitecture;
+        SideCpuArchitecture = other.SideCpuArchitecture;
         ExpansionDriverCount = other.ExpansionDriverCount;
         // Every `with` copy goes through this constructor. A later choice must be copied here or
         // the copy silently loses it (the cpnet cold-adoption copy lost CpNet, and Validate then
@@ -85,6 +88,10 @@ public sealed record MachineProfile
     /// interrupt cadence stay on the unchanged master clock. Never composes with the legacy
     /// cpu.turbo multiplier: a non-faithful target requires it to be 1.</summary>
     public MainCpuSpeed MainCpuTarget { get; init; } = MainCpuSpeed.Faithful;
+    /// <summary>Main CPU architecture (Z80 default, or Z180 on extended profiles; locked to Z80 on faithful hc2000-v1/v2).</summary>
+    public CpuArchitecture MainCpuArchitecture { get; init; } = CpuArchitecture.Z80;
+    /// <summary>Optional side compute-unit CPU architecture on extended profiles (Z80 default, or Z180).</summary>
+    public CpuArchitecture SideCpuArchitecture { get; init; } = CpuArchitecture.Z80;
 
     /// <summary>The profiles of the extended machine: those that compose the expansion (side Z80s, the X cards, CP/NET).
     /// Their main CPU starts at 140 MHz when the user left the clock on <see cref="MainCpuSpeedInfo.Auto"/>
@@ -106,6 +113,12 @@ public sealed record MachineProfile
     /// <summary>The CP/M 3 workstations: the workstation's hardware on the CP/M 3 C:-boot ROM map, with or without the
     /// CP/NET card.</summary>
     public static bool IsCpm3Workstation(string? profileName) => profileName is Cpm3WorkstationName or Cpm3CpNetName;
+
+    /// <summary>The machines whose ROM boots CP/M from C: (hc2000-direct-c-boot, the CP/M 3 tiles and the workstations):
+    /// their A: and B: are floppy drives CP/M uses beside the hard disk, never what the ROM boots from, so a blank there
+    /// changes nothing at power-on. The classic machines start in BASIC and boot whatever A: holds.</summary>
+    public static bool BootsCpmFromC(string? profileName) => profileName is "hc2000-v2-hdd-cboot-v1" or "hc2000-v2-hdd-cpm3-v1"
+        or "hc2000-v2-banked-cpm3-v1" || IsFullWorkstation(profileName);
 
     /// <summary>The extended profiles that start CP/M from their own drives: the workstations, CP/NET and the HDD guest
     /// preset. The main CPU's auto setting runs these at 140 MHz; the two BASIC expansion machines start in the ROM's
@@ -443,6 +456,10 @@ public sealed record MachineProfile
         if (Name is not ("hc2000-v1" or "hc2000-v2"))
             throw new ArgumentException("Unknown profile ID (case-sensitive).", nameof(Name));
         // Faithful identities never upgrade: the device is profile-gated and has no implicit enable.
+        if (MainCpuArchitecture != CpuArchitecture.Z80)
+            throw new ArgumentException($"The faithful {Name} profile requires the NMOS Z80 CPU.", nameof(MainCpuArchitecture));
+        if (SideCpuArchitecture != CpuArchitecture.Z80)
+            throw new ArgumentException($"The faithful {Name} profile has no side CPUs.", nameof(SideCpuArchitecture));
         if (BlockDisk is not null)
             throw new ArgumentException($"The faithful {Name} profile never carries the block-disk device; use hc2000-v2-blockport-v1.", nameof(BlockDisk));
         if (Memory is { RamBanks: not null })

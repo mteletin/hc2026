@@ -16,12 +16,18 @@ public sealed class DisassemblyResult
 
 public sealed class Disassembler
 {
-    private readonly InstructionDecoder decoder = new(new Opcodes());
+    private readonly InstructionDecoder decoder;
+
+    public Disassembler() : this(CpuArchitecture.Z80, false) { }
+
+    public Disassembler(CpuArchitecture architecture, bool adlMode = false) =>
+        decoder = new(new Opcodes(architecture), architecture == CpuArchitecture.Ez80 && adlMode);
 
     public DisassemblyResult Disassemble(byte[] binary, int origin, ControlFile? control = null, ExecutionMap? map = null, string? mapConfig = null)
     {
         ArgumentNullException.ThrowIfNull(binary);
-        if (origin < 0 || origin > 65535 || binary.Length > 65536 - origin) throw new ArgumentOutOfRangeException(nameof(origin));
+        var limit = decoder.Architecture == CpuArchitecture.Ez80 ? 0x1000000 : 65536;
+        if (origin < 0 || origin >= limit || binary.Length > limit - origin) throw new ArgumentOutOfRangeException(nameof(origin));
         return new Analysis(decoder, (byte[])binary.Clone(), origin, control ?? ControlFile.Parse(""), map, mapConfig).Run();
     }
 
@@ -71,8 +77,9 @@ public sealed class Disassembler
                 logical[i] = phase is null ? address : phase.Value + address - phase.Start;
                 if (!physical.TryAdd(logical[i], i)) Error(phase?.Line ?? 0, $"Ambiguous logical address {logical[i]:X4}");
             }
+            var addrMask = decoder.Architecture == CpuArchitecture.Ez80 ? 0xFFFFFF : 65535;
             for (var i = bytes.Length - 1; i >= 0; i--)
-                contiguous[i] = 1 + (i + 1 < bytes.Length && logical[i + 1] == ((logical[i] + 1) & 65535) ? contiguous[i + 1] : 0);
+                contiguous[i] = 1 + (i + 1 < bytes.Length && logical[i + 1] == ((logical[i] + 1) & addrMask) ? contiguous[i + 1] : 0);
             // Read explicit symbols first; table-derived automatic labels must never win by line order.
             foreach (var directive in control.Directives)
             {
@@ -204,10 +211,13 @@ public sealed class Disassembler
         private int Value(DecodedInstruction instruction, OperandSlot slot)
         {
             var i = instruction.OperandOffset(slot);
+            var addrMask = decoder.Architecture == CpuArchitecture.Ez80 ? 0xFFFFFF : 65535;
             return slot.Kind switch
             {
-                OperandKind.WordLE => bytes[i] | bytes[i + 1] << 8,
-                OperandKind.Relative => (instruction.Address + instruction.Length + (sbyte)bytes[i]) & 65535,
+                OperandKind.WordLE => instruction.LongWordOperand
+                    ? (bytes[i] | (bytes[i + 1] << 8) | (bytes[i + 2] << 16))
+                    : (bytes[i] | (bytes[i + 1] << 8)),
+                OperandKind.Relative => (instruction.Address + instruction.Length + (sbyte)bytes[i]) & addrMask,
                 OperandKind.Displacement => (sbyte)bytes[i],
                 _ => bytes[i]
             };
@@ -260,7 +270,8 @@ public sealed class Disassembler
                 }
                 if (pattern is "RET" or "RETI" or "RETN" or "HALT" || pattern.StartsWith("JP (", StringComparison.Ordinal)
                     || pattern is "JP nn" or "JR e") return;
-                if (next >= bytes.Length || logical[next] != ((instruction.Address + next - i) & 65535)) return;
+                var addrMask = decoder.Architecture == CpuArchitecture.Ez80 ? 0xFFFFFF : 65535;
+                if (next >= bytes.Length || logical[next] != ((instruction.Address + next - i) & addrMask)) return;
                 i = next;
             }
         }
@@ -288,22 +299,30 @@ public sealed class Disassembler
         private string Format(DecodedInstruction instruction)
         {
             var pattern = instruction.Entry!.Pattern;
+            if (instruction.Ez80Suffix is { } suffix)
+            {
+                var space = pattern.IndexOf(' ');
+                pattern = space < 0 ? pattern + suffix : pattern[..space] + suffix + pattern[space..];
+            }
             foreach (var slot in instruction.Entry.Operands.OrderByDescending(s => s.PatternToken.Length))
             {
                 var value = Value(instruction, slot); string operand;
-                var branch = pattern.StartsWith("JP ", StringComparison.Ordinal) || pattern.StartsWith("CALL ", StringComparison.Ordinal) || slot.Kind == OperandKind.Relative;
+                var branch = pattern.StartsWith("JP", StringComparison.Ordinal) && pattern.Contains(' ')
+                    || pattern.StartsWith("CALL", StringComparison.Ordinal) && pattern.Contains(' ')
+                    || slot.Kind == OperandKind.Relative;
                 if (branch && slot.Kind is OperandKind.WordLE or OperandKind.Relative) operand = Label(value);
                 else if (slot.Kind == OperandKind.WordLE && equs.TryGetValue(value, out var equ))
                 {
                     operand = equ;
-                    if (pattern.Contains("(nn)", StringComparison.Ordinal)) Reference(equ + (pattern.StartsWith("LD (", StringComparison.Ordinal) ? " [write]" : " [read]"), instruction.Address);
+                    if (pattern.Contains("(nn)", StringComparison.Ordinal)) Reference(equ + (pattern.StartsWith("LD", StringComparison.Ordinal) && pattern.Contains(" (", StringComparison.Ordinal) ? " [write]" : " [read]"), instruction.Address);
                 }
                 else if (slot.Kind == OperandKind.Byte && (pattern.StartsWith("IN ", StringComparison.Ordinal) || pattern.StartsWith("OUT ", StringComparison.Ordinal)) && ports.TryGetValue(value, out var port))
                 { operand = port; Reference(port + " [port]", instruction.Address); }
                 else operand = slot.Kind switch
                 {
                     OperandKind.Displacement => value < 0 ? value.ToString(CultureInfo.InvariantCulture) : "+" + value.ToString(CultureInfo.InvariantCulture),
-                    OperandKind.WordLE or OperandKind.Relative => $"0x{value:X4}",
+                    OperandKind.WordLE => instruction.LongWordOperand ? $"0x{value:X6}" : $"0x{value:X4}",
+                    OperandKind.Relative => decoder.AdlMode ? $"0x{value:X6}" : $"0x{value:X4}",
                     _ => $"0x{value:X2}"
                 };
                 pattern = slot.Kind == OperandKind.Displacement ? pattern.Replace("+d", operand, StringComparison.Ordinal)

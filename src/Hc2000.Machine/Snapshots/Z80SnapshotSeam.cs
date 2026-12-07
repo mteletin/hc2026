@@ -16,7 +16,9 @@ public sealed class Z80SnapshotSeam(Cpu cpu) : ICpuSnapshotSeam
         return new(r.AF, r.BC, r.DE, r.HL, r.IX, r.IY, r.SP, r.PC,
             r.AFShadow, r.BCShadow, r.DEShadow, r.HLShadow, r.WZ, r.I, r.R, r.Q,
             r.IFF1, r.IFF2, cpu.Halted, cpu.IntLine, cpu.NmiPendingState,
-            cpu.LdAirPending, cpu.NmosLdAirInterruptBug, r.IM, (byte)cpu.EiDelayRaw, cpu.TStates);
+            cpu.LdAirPending, cpu.NmosLdAirInterruptBug, r.IM, (byte)cpu.EiDelayRaw, cpu.TStates,
+            cpu.Z180?.CaptureSnapshot(),
+            cpu.Ez80?.CaptureSnapshot());
     }
 
     public void Restore(CpuLogicalState s)
@@ -36,5 +38,7 @@ public sealed class Z80SnapshotSeam(Cpu cpu) : ICpuSnapshotSeam
         cpu.NmiPendingState = s.NmiPending; cpu.LdAirPending = s.LastLdAiOrR;
         cpu.NmosLdAirInterruptBug = s.NmosLdAirInterruptBug;
         cpu.EiDelayRaw = s.EiDelay; cpu.TStates = s.TStates;
+        if (cpu.Z180 is not null && s.Z180 is not null) cpu.Z180.RestoreSnapshot(s.Z180);
+        if (cpu.Ez80 is not null && s.Ez80 is not null) cpu.Ez80.RestoreSnapshot(s.Ez80);
     }
 }

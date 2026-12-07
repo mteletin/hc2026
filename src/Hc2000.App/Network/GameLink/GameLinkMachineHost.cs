@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
+using Hc2000.App.Network.World;
 using Hc2000.Machine;
 using Hc2000.Machine.Expansion;
 using LiveMachine = Hc2000.Machine.Machine;
@@ -16,11 +17,15 @@ namespace Hc2000.App.Network.GameLink;
 public sealed class GameLinkHost : IAsyncDisposable, IDisposable
 {
     private readonly GameLinkServer localServer;
+    private readonly GameDirectoryService directory;
+    private readonly WorldMachineHost world;
     private readonly ConcurrentQueue<Action<LiveMachine>> pendingActions = new();
+    private readonly object pendingInputGate = new();
     private readonly string playerName;
     private GameLinkClient? client;
     private LiveMachine? boundMachine;
     private Action<byte[]>? externalSnapshotRestorer;
+    private (uint Frame, byte[] Input)? pendingInitialInput;
     private uint lastDeliveredFrame;
     private uint lastChecksumFrame;
     private ulong lastChecksum;
@@ -29,24 +34,68 @@ public sealed class GameLinkHost : IAsyncDisposable, IDisposable
     private bool disposed;
 
     public GameLinkServer LocalServer => localServer;
+    public GameDirectoryService Directory => directory;
+    public WorldMachineHost World => world;
     public string LocalAddress => localServer.AddressText;
     public GameLinkClient? Client => client;
     public bool IsConnected => client?.Connected == true;
     public bool IsHostingLocally { get; private set; }
     public string StatusText { get; private set; } = "Ready (online by default when a game opens the link)";
     public IReadOnlyList<GameLinkPlayerInfo> Players => client?.Players ?? [];
+    public IReadOnlyList<GameDirectoryEntry> DiscoveredGames => directory.GetDiscoveredGames();
     public byte AuthoritySlot => client?.AuthoritySlot ?? 0xff;
     public byte LocalSlot => client?.Slot ?? 0xff;
 
     public event Action? StateChanged;
+    public event Action? DirectoryChanged;
 
-    public GameLinkHost(string playerName = "Player", IPAddress? bindAddress = null, int port = 0, int inputDelayFrames = 2, int checksumIntervalFrames = 5)
+    public GameLinkHost(
+        string playerName = "Player",
+        IPAddress? bindAddress = null,
+        int port = 0,
+        int inputDelayFrames = 2,
+        int checksumIntervalFrames = 5,
+        GameDirectoryOptions? directoryOptions = null)
     {
         this.playerName = playerName;
-        localServer = new GameLinkServer(bindAddress, port, inputDelayFrames, checksumIntervalFrames);
-        localServer.Start();
+        localServer = StartServer(bindAddress, port, inputDelayFrames, checksumIntervalFrames);
+        directory = new GameDirectoryService(localServer, directoryOptions);
+        world = new WorldMachineHost(localServer, directory, playerName);
+        directory.DirectoryChanged += () => DirectoryChanged?.Invoke();
         localServer.SessionChanged += _ => StateChanged?.Invoke();
+        world.StateChanged += () => StateChanged?.Invoke();
     }
+
+    /// <summary>The service on <paramref name="port"/>, so peers that saved this machine's address find it after a
+    /// restart; when that port is taken (another machine in this App, another program), the next free of the 16 after
+    /// it, then any free port. Port 0 asks for any free port at once.</summary>
+    private static GameLinkServer StartServer(IPAddress? bindAddress, int port, int inputDelayFrames, int checksumIntervalFrames)
+    {
+        const int Fallbacks = 16;
+        for (var attempt = 0; port != 0 && attempt <= Fallbacks && port + attempt <= IPEndPoint.MaxPort; attempt++)
+        {
+            var server = new GameLinkServer(bindAddress, port + attempt, inputDelayFrames, checksumIntervalFrames);
+            try
+            {
+                server.Start();
+                return server;
+            }
+            catch (System.Net.Sockets.SocketException)
+            {
+                server.Dispose();
+            }
+        }
+        var any = new GameLinkServer(bindAddress, 0, inputDelayFrames, checksumIntervalFrames);
+        any.Start();
+        return any;
+    }
+
+    public void SetPeerAddresses(IEnumerable<string>? peers) => directory.SetPeerAddresses(peers);
+    public IReadOnlyList<string> GetPeerAddresses() => directory.GetConfiguredPeers();
+    public void SetLanDiscoveryEnabled(bool enabled) => directory.SetLanDiscoveryEnabled(enabled);
+    public void SetHostedGame(string game, string map, string name, byte maxPlayers = GameLinkProtocol.MaxPlayers)
+        => directory.SetHostedGame(game, map, name, maxPlayers);
+    public void ClearHostedGame() => directory.ClearHostedGame();
 
     /// <summary>Binds a live machine's ExpansionGameLink and HostClockPort to this host controller.
     /// <paramref name="snapshotRestorer"/> replaces an already-running machine with a fresh cold machine loaded
@@ -54,6 +103,9 @@ public sealed class GameLinkHost : IAsyncDisposable, IDisposable
     public void BindMachine(LiveMachine machine, Action<byte[]>? snapshotRestorer = null)
     {
         ArgumentNullException.ThrowIfNull(machine);
+        // Another machine (a reset, a loaded snapshot) runs no game yet: what the one before advertised goes, and the
+        // game puts its own meta back when it hosts again.
+        if (boundMachine is not null && !ReferenceEquals(boundMachine, machine)) directory.ClearHostedGame();
         boundMachine = machine;
         if (snapshotRestorer is not null) externalSnapshotRestorer = snapshotRestorer;
         if (machine.GameLink is { } link)
@@ -91,12 +143,21 @@ public sealed class GameLinkHost : IAsyncDisposable, IDisposable
             link.OnLeaveRequested = () =>
             {
                 onlineByDefaultTriggered = false;
+                lock (pendingInputGate) pendingInitialInput = null;
                 _ = Task.Run(() => LeaveAsync());
             };
             link.OnInputSubmitted = (frame, inputBytes) =>
             {
-                var c = client;
-                if (c is null || !c.Connected) return;
+                GameLinkClient? c;
+                lock (pendingInputGate)
+                {
+                    c = client;
+                    if (c is null || !c.Connected)
+                    {
+                        pendingInitialInput = (frame, inputBytes);
+                        return;
+                    }
+                }
                 var sendChecksum = !link.InputOnlyLockstep && hasLastChecksum && (frame % (uint)localServer.ChecksumIntervalFrames == 0);
                 _ = c.SendInputAsync(frame, inputBytes, GameLinkProtocol.SpeedUnchanged, sendChecksum, lastChecksumFrame, lastChecksum);
             };
@@ -106,15 +167,27 @@ public sealed class GameLinkHost : IAsyncDisposable, IDisposable
                 if (c is not null && c.Connected)
                     _ = c.SendLobbyMessageAsync(payload);
             };
+            link.OnMetaChanged = meta =>
+            {
+                if (meta is null) directory.ClearHostedGame();
+                else directory.SetHostedGame(meta.Game, meta.Map, meta.Name, meta.MaxPlayers);
+            };
+            link.DirectoryProvider = () => directory.GetDiscoveredGames()
+                .Select(e => new GameLinkDirectoryItem(e.Game, e.Map, e.Name, e.Address, e.Players, e.MaxPlayers, e.PingMs, e.IsLocal))
+                .ToArray();
         }
         UpdateMachineClock(machine);
+        world.BindMachine(machine);
     }
 
     /// <summary>Starts or attaches to this App's own in-process session (online by default).</summary>
     public async Task<GameLinkWelcome> JoinLocalSessionAsync(CancellationToken ct = default)
     {
+        var connectHost = localServer.ListenEndPoint.Address.Equals(IPAddress.Any) || localServer.ListenEndPoint.Address.Equals(IPAddress.IPv6Any)
+            ? "127.0.0.1"
+            : localServer.ListenEndPoint.Address.ToString();
         IsHostingLocally = true;
-        return await JoinAsync(localServer.ListenEndPoint.Address.ToString(), localServer.ListenEndPoint.Port, ct).ConfigureAwait(false);
+        return await JoinCoreAsync(connectHost, localServer.ListenEndPoint.Port, clearHosted: false, ct).ConfigureAwait(false);
     }
 
     /// <summary>Joins a session at host:port (either another App's in-process service or a headless server).</summary>
@@ -123,12 +196,15 @@ public sealed class GameLinkHost : IAsyncDisposable, IDisposable
         if (!TryParseAddress(address, out var host, out var port))
             throw new ArgumentException($"Invalid game-link address '{address}'. Expected host:port.", nameof(address));
         IsHostingLocally = false;
-        return await JoinAsync(host, port, ct).ConfigureAwait(false);
+        return await JoinCoreAsync(host, port, clearHosted: true, ct).ConfigureAwait(false);
     }
 
-    public async Task<GameLinkWelcome> JoinAsync(string host, int port, CancellationToken ct = default)
+    public Task<GameLinkWelcome> JoinAsync(string host, int port, CancellationToken ct = default) =>
+        JoinCoreAsync(host, port, clearHosted: true, ct);
+
+    private async Task<GameLinkWelcome> JoinCoreAsync(string host, int port, bool clearHosted, CancellationToken ct = default)
     {
-        await LeaveAsync(ct).ConfigureAwait(false);
+        await LeaveInternalAsync(clearHosted, ct).ConfigureAwait(false);
         var c = new GameLinkClient();
         c.SessionUpdated += update =>
         {
@@ -202,19 +278,34 @@ public sealed class GameLinkHost : IAsyncDisposable, IDisposable
         };
 
         var welcome = await c.ConnectAsync(host, port, playerName, ct: ct).ConfigureAwait(false);
-        client = c;
+        (uint Frame, byte[] Input)? queuedInput;
+        lock (pendingInputGate)
+        {
+            client = c;
+            queuedInput = pendingInitialInput;
+            pendingInitialInput = null;
+        }
         StatusText = $"Connected to {c.RemoteAddress} · Slot {c.Slot + 1} · {welcome.PlayerCount} player(s)" + (c.IsAuthority ? " · Authority" : "");
         pendingActions.Enqueue(m =>
         {
             m.GameLink?.UpdateSession(true, welcome.Slot, welcome.PlayerCount, welcome.ActiveMask, c.IsAuthority, welcome.CurrentFrame);
             UpdateMachineClock(m);
         });
+        if (queuedInput is { } pending)
+        {
+            await c.SendInputAsync(welcome.CurrentFrame, pending.Input, GameLinkProtocol.SpeedUnchanged, false, 0, 0, ct).ConfigureAwait(false);
+        }
         StateChanged?.Invoke();
         return welcome;
     }
 
-    public async Task LeaveAsync(CancellationToken ct = default)
+    public Task LeaveAsync(CancellationToken ct = default) =>
+        LeaveInternalAsync(clearHosted: true, ct);
+
+    private async Task LeaveInternalAsync(bool clearHosted, CancellationToken ct = default)
     {
+        if (clearHosted)
+            directory.ClearHostedGame();
         if (client is { } old)
         {
             client = null;
@@ -222,7 +313,8 @@ public sealed class GameLinkHost : IAsyncDisposable, IDisposable
             await old.DisposeAsync().ConfigureAwait(false);
         }
         onlineByDefaultTriggered = false;
-        IsHostingLocally = false;
+        if (clearHosted)
+            IsHostingLocally = false;
         pendingActions.Enqueue(m =>
         {
             if (m.HostClock is not null) m.HostClock.SessionTimeOverride = null;
@@ -236,6 +328,7 @@ public sealed class GameLinkHost : IAsyncDisposable, IDisposable
     {
         while (pendingActions.TryDequeue(out var action))
             action(machine);
+        world.PumpMachineBoundary(machine);
     }
 
     private void UpdateMachineClock(LiveMachine machine)
@@ -271,6 +364,8 @@ public sealed class GameLinkHost : IAsyncDisposable, IDisposable
     {
         if (disposed) return;
         disposed = true;
+        await world.DisposeAsync().ConfigureAwait(false);
+        await directory.DisposeAsync().ConfigureAwait(false);
         if (client is not null)
         {
             await client.DisposeAsync().ConfigureAwait(false);

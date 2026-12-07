@@ -206,7 +206,7 @@ public sealed partial class Z80
                 break;
             case FrontierStage.BasePortImmediate:
                 FT[3] = value;
-                if (FY == 2) FOutput((ushort)((R.A << 8) | value), R.A, FrontierStage.BasePortValue);
+                if (FY == 2) FOutput((ushort)((R.A << 8) | value), R.A, FrontierStage.BasePortValue, isLegacyOutN: true);
                 else FInput((ushort)((R.A << 8) | value), FrontierStage.BasePortValue);
                 break;
             case FrontierStage.BasePortValue:

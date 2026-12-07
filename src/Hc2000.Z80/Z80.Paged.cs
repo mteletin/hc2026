@@ -42,6 +42,8 @@ public sealed partial class Z80
         var pages = pagedMemory ?? throw new InvalidOperationException("Attach the pages first.");
         if (frontierActive || fastMemory is not null || m1Bus is not null || !fastNoContend)
             throw new InvalidOperationException("A paged run needs an uncontended, non-observing bus.");
+        if (z180 is not null) return RunPagedZ180(pages, tStatesLimit, maxInstructions, ownPort);
+        if (ez80 is not null) return RunPagedEz80(pages, tStatesLimit, maxInstructions, ownPort);
         if (Halted || nmiPending || IntLine) return 0;
 
         var count = 0;

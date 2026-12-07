@@ -45,8 +45,15 @@ internal sealed class MachineSession
     public bool HasMouse { get; set; }
     /// <summary>The machine has the expansion-row game link device.</summary>
     public bool HasGameLink { get; set; }
-    /// <summary>In-process game link host (always-on TCP server + client) for this machine.</summary>
-    public Network.GameLink.GameLinkHost GameLink => gameLink ??= new();
+    /// <summary>True once this session's in-process game link host has been created.</summary>
+    public bool HasGameLinkInstance => gameLink is not null;
+    /// <summary>The game link's TCP port (settings' gameLinkPort), taken when <see cref="GameLink"/> is first made.</summary>
+    public int GameLinkPort { get; set; } = Settings.AppSettings.DefaultGameLinkPort;
+    /// <summary>In-process game link host (always-on TCP server + directory + client) for this machine.</summary>
+    public Network.GameLink.GameLinkHost GameLink => gameLink ??= new(
+        bindAddress: System.Net.IPAddress.Any,
+        port: GameLinkPort,
+        directoryOptions: new(EnableLanDiscovery: true));
     private Network.GameLink.GameLinkHost? gameLink;
     public bool GatewayLogKept { get; set; }
     /// <summary>The drive share of this machine's open SSH session, when it names one (hc2000-remote-drive-mount).</summary>

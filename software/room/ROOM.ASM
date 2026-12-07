@@ -33,7 +33,7 @@
 ; ===========================================================================
 
     INCLUDE "targets.inc"
-E3D_RAM   EQU 0xC000      ; the engine's 2 KB, under the TPA's end (0xC9FF)
+E3D_RAM   EQU 0x5B00      ; the engine's 2 KB right after the program, below 8000h (CP/M 3.9's TPA ends at A3FFh)
 E3D_THINGS EQU 0          ; the units draw no things (and keep their own pixels)
     INCLUDE "e3d/e3d.inc"
 
@@ -50,11 +50,19 @@ CFG_MOUSE:  DB 4          ; a turn is 1024 counts
 
 FCB       EQU 0x005C      ; the command line's first name, parsed by the CCP
 FCB2NAME  EQU 0x006D      ; and its second
-STACK     EQU E3D_RAM_END+512 ; 512 bytes just above the engine's RAM, to the TPA's end
-TOP       EQU E3D_RAM     ; the worlds end below the engine's RAM
-    ASSERT STACK <= 0xCA00
+STACK     EQU E3D_RAM_END+512 ; 512 bytes just above the engine's RAM
+world_area EQU STACK      ; the worlds, from above the stack up to the system's BDOS entry (top, from (0006))
 
 start:
+    ; The engine's RAM and the stack reach up to STACK-1, the worlds from there
+    ; up to the system's BDOS entry (0006): CP/M 2.9's TPA ends at C9FF, 3.9's
+    ; at A3FF. Asked on the shell's stack.
+    LD HL,(6)
+    LD (top),HL
+    LD DE,STACK
+    OR A
+    SBC HL,DE
+    JP C,no_tpa
     LD SP,STACK
     CALL e3d_probe
     JP C,no_card
@@ -119,8 +127,15 @@ refused:
     CP E3D_ERR_MACHINE
     LD DE,msg_no_card
     JR Z,say
+    CP E3D_ERR_BUSY
+    LD DE,msg_busy
+    JR Z,say
     LD DE,msg_refused
     JR say
+no_tpa:
+    LD DE,msg_no_tpa
+    LD C,9
+    JP 5                  ; on the shell's stack: back to it
 no_card:
     LD DE,msg_no_card
     JR say
@@ -163,7 +178,7 @@ switch_go:
 
 ; load_named: the world file named at HL (8 + 3 characters, the type taken
 ; as W3D; a blank name ROOM) into DE. HL = where it is, DE = its length (its
-; header's); CF = 1 when it is missing, not a world or past TOP.
+; header's); CF = 1 when it is missing, not a world or past the top.
 load_named:
     PUSH DE
     PUSH HL
@@ -217,11 +232,11 @@ ln_name:
     LD (fcb_own+32),A     ; from its first record again
     PUSH HL
     EX DE,HL
-    LD HL,TOP
+    LD HL,(top)
     OR A
     SBC HL,DE
     LD B,H
-    LD C,L                ; the room up to TOP
+    LD C,L                ; the room up to the top
     POP HL
     LD DE,fcb_own
     JP e3d_level          ; HL, DE and CF as ours
@@ -243,13 +258,13 @@ ln_record:
     LD DE,128
     ADD HL,DE
     PUSH HL
-    LD DE,TOP
+    LD DE,(top)
     OR A
     SBC HL,DE
     POP HL
     JR C,ln_record
     POP HL
-    SCF                   ; past TOP
+    SCF                   ; past the top
     RET
 ln_read:
     EX DE,HL
@@ -286,6 +301,10 @@ msg_not_world:
     DB "ROOM: THAT FILE IS NOT A WORLD THE ENGINE CAN LOAD.",13,10,'$'
 msg_refused:
     DB "ROOM: THE EXPANSION REFUSED A REQUEST; BACK TO CP/M.",13,10,'$'
+msg_busy:
+    DB "ROOM: A SIDE PROCESS HOLDS A COMPUTE UNIT; STOP IT FIRST (PS, KILL).",13,10,'$'
+msg_no_tpa:
+    DB "ROOM: NEEDS THE TPA UP TO 64FF.",13,10,'$'
 
 world1:   DW 0
 len1:     DW 0
@@ -296,7 +315,8 @@ nprev:    DB 0
 levels:   DB 0
 name2:    DS 11,' '
 fcb_own:  DS 36,0
+top:      DW 0            ; where the worlds end: the system's BDOS entry (0006)
 
     E3D_CODE
-world_area:
-    ASSERT world_area < TOP
+prog_end:
+    ASSERT prog_end <= E3D_RAM

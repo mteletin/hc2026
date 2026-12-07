@@ -19,7 +19,78 @@ public enum GameLinkMessageType : byte
     Ping = 0x09,
     Pong = 0x0a,
     Leave = 0x0b,
+    DirectoryQuery = 0x0c,
+    DirectoryReply = 0x0d,
+    DirectoryGoodbye = 0x0e,
+    WorldHello = 0x40,
+    WorldWelcome = 0x41,
+    WorldChunkRequest = 0x42,
+    WorldChunkData = 0x43,
+    WorldPoseUpdate = 0x44,
+    WorldPlayersSnapshot = 0x45,
+    WorldBlockEdit = 0x46,
+    WorldBlockBroadcast = 0x47,
+    WorldLeave = 0x48,
 }
+
+public sealed record GameHostMetadata(string Game, string Map, string Name, byte MaxPlayers = GameLinkProtocol.MaxPlayers)
+{
+    public bool IsEmpty => string.IsNullOrWhiteSpace(Game);
+
+    public static GameHostMetadata Normalize(string? game, string? map, string? name, byte maxPlayers = GameLinkProtocol.MaxPlayers)
+    {
+        var g = Clean(game, 16);
+        var m = Clean(map, 20);
+        var n = Clean(name, 20);
+        var max = Math.Clamp(maxPlayers, (byte)1, (byte)8);
+        return new(g, m, n, max);
+    }
+
+    private static string Clean(string? value, int maxLen)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return "";
+        var trimmed = value.Trim();
+        var sb = new StringBuilder(Math.Min(trimmed.Length, maxLen));
+        foreach (var ch in trimmed)
+        {
+            if (sb.Length >= maxLen) break;
+            if (ch >= 0x20 && ch <= 0x7e) sb.Append(ch);
+        }
+        return sb.ToString().Trim();
+    }
+}
+
+public sealed record GameDirectoryWireListing(
+    string ServiceId,
+    string Address,
+    string Game,
+    string Map,
+    string Name,
+    byte Players,
+    byte MaxPlayers,
+    uint AgeMs);
+
+public sealed record GameDirectoryQuery(
+    string ServiceId,
+    string ListenAddress,
+    long ProbeTicks,
+    GameDirectoryWireListing? Hosted,
+    IReadOnlyList<string> KnownPeers);
+
+public sealed record GameDirectoryReply(
+    string ServiceId,
+    string ListenAddress,
+    long EchoedProbeTicks,
+    IReadOnlyList<GameDirectoryWireListing> Listings,
+    IReadOnlyList<string> KnownPeers);
+
+public sealed record GameDirectoryGoodbye(string ServiceId, string ListenAddress);
+
+public sealed record GameDirectoryLanPacket(
+    bool IsGoodbye,
+    string ServiceId,
+    ushort ListenPort,
+    GameDirectoryWireListing? Hosted);
 
 public enum GameLinkSnapshotReason : byte
 {
@@ -367,6 +438,194 @@ public static class GameLinkProtocol
     {
         if (data.Length < 8) throw new InvalidDataException("PingPong truncated.");
         return BinaryPrimitives.ReadInt64LittleEndian(data);
+    }
+
+    private static readonly byte[] LanMagic = [(byte)'H', (byte)'C', (byte)'G', (byte)'D'];
+    public const int MaxDirectoryWireListings = 32;
+    public const int MaxDirectoryWirePeers = 64;
+
+    private static void WriteShortString(MemoryStream ms, string value, int maxLen = 64)
+    {
+        var bytes = Encoding.UTF8.GetBytes(value ?? "");
+        if (bytes.Length > maxLen) bytes = bytes[..maxLen];
+        ms.WriteByte((byte)bytes.Length);
+        ms.Write(bytes);
+    }
+
+    private static string ReadShortString(ReadOnlySpan<byte> data, ref int pos, int maxLen = 64)
+    {
+        if (pos >= data.Length) throw new InvalidDataException("Directory string length truncated.");
+        var len = data[pos++];
+        if (len > maxLen || pos + len > data.Length) throw new InvalidDataException("Directory string truncated.");
+        var s = Encoding.UTF8.GetString(data.Slice(pos, len));
+        pos += len;
+        return s;
+    }
+
+    private static void WriteWireListing(MemoryStream ms, GameDirectoryWireListing l)
+    {
+        WriteShortString(ms, l.ServiceId, 32);
+        WriteShortString(ms, l.Address, 64);
+        WriteShortString(ms, l.Game, 16);
+        WriteShortString(ms, l.Map, 20);
+        WriteShortString(ms, l.Name, 20);
+        ms.WriteByte(l.Players);
+        ms.WriteByte(l.MaxPlayers);
+        Span<byte> age = stackalloc byte[4];
+        BinaryPrimitives.WriteUInt32LittleEndian(age, l.AgeMs);
+        ms.Write(age);
+    }
+
+    private static GameDirectoryWireListing ReadWireListing(ReadOnlySpan<byte> data, ref int pos)
+    {
+        var sid = ReadShortString(data, ref pos, 32);
+        var addr = ReadShortString(data, ref pos, 64);
+        var game = ReadShortString(data, ref pos, 16);
+        var map = ReadShortString(data, ref pos, 20);
+        var name = ReadShortString(data, ref pos, 20);
+        if (pos + 6 > data.Length) throw new InvalidDataException("Directory listing truncated.");
+        var players = data[pos++];
+        var maxPlayers = data[pos++];
+        var ageMs = BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(pos, 4));
+        pos += 4;
+        return new(sid, addr, game, map, name, players, maxPlayers, ageMs);
+    }
+
+    public static byte[] EncodeDirectoryQuery(GameDirectoryQuery q)
+    {
+        using var ms = new MemoryStream();
+        ms.WriteByte(ProtocolVersion);
+        WriteShortString(ms, q.ServiceId, 32);
+        WriteShortString(ms, q.ListenAddress, 64);
+        Span<byte> ticks = stackalloc byte[8];
+        BinaryPrimitives.WriteInt64LittleEndian(ticks, q.ProbeTicks);
+        ms.Write(ticks);
+        ms.WriteByte(q.Hosted is not null ? (byte)1 : (byte)0);
+        if (q.Hosted is not null) WriteWireListing(ms, q.Hosted);
+        var peerCount = Math.Min(q.KnownPeers.Count, MaxDirectoryWirePeers);
+        ms.WriteByte((byte)peerCount);
+        for (var i = 0; i < peerCount; i++) WriteShortString(ms, q.KnownPeers[i], 64);
+        return ms.ToArray();
+    }
+
+    public static GameDirectoryQuery DecodeDirectoryQuery(ReadOnlySpan<byte> data)
+    {
+        if (data.Length < 12) throw new InvalidDataException("DirectoryQuery truncated.");
+        var pos = 0;
+        var version = data[pos++];
+        if (version != ProtocolVersion) throw new InvalidDataException($"Unsupported directory version {version}.");
+        var sid = ReadShortString(data, ref pos, 32);
+        var addr = ReadShortString(data, ref pos, 64);
+        if (pos + 9 > data.Length) throw new InvalidDataException("DirectoryQuery header truncated.");
+        var probeTicks = BinaryPrimitives.ReadInt64LittleEndian(data.Slice(pos, 8));
+        pos += 8;
+        var hasHosted = data[pos++] != 0;
+        GameDirectoryWireListing? hosted = hasHosted ? ReadWireListing(data, ref pos) : null;
+        if (pos >= data.Length) throw new InvalidDataException("DirectoryQuery peers count truncated.");
+        var peerCount = Math.Min((int)data[pos++], MaxDirectoryWirePeers);
+        var peers = new List<string>(peerCount);
+        for (var i = 0; i < peerCount; i++) peers.Add(ReadShortString(data, ref pos, 64));
+        return new(sid, addr, probeTicks, hosted, peers);
+    }
+
+    public static byte[] EncodeDirectoryReply(GameDirectoryReply r)
+    {
+        using var ms = new MemoryStream();
+        ms.WriteByte(ProtocolVersion);
+        WriteShortString(ms, r.ServiceId, 32);
+        WriteShortString(ms, r.ListenAddress, 64);
+        Span<byte> ticks = stackalloc byte[8];
+        BinaryPrimitives.WriteInt64LittleEndian(ticks, r.EchoedProbeTicks);
+        ms.Write(ticks);
+        var listCount = Math.Min(r.Listings.Count, MaxDirectoryWireListings);
+        ms.WriteByte((byte)listCount);
+        for (var i = 0; i < listCount; i++) WriteWireListing(ms, r.Listings[i]);
+        var peerCount = Math.Min(r.KnownPeers.Count, MaxDirectoryWirePeers);
+        ms.WriteByte((byte)peerCount);
+        for (var i = 0; i < peerCount; i++) WriteShortString(ms, r.KnownPeers[i], 64);
+        return ms.ToArray();
+    }
+
+    public static GameDirectoryReply DecodeDirectoryReply(ReadOnlySpan<byte> data)
+    {
+        if (data.Length < 12) throw new InvalidDataException("DirectoryReply truncated.");
+        var pos = 0;
+        var version = data[pos++];
+        if (version != ProtocolVersion) throw new InvalidDataException($"Unsupported directory version {version}.");
+        var sid = ReadShortString(data, ref pos, 32);
+        var addr = ReadShortString(data, ref pos, 64);
+        if (pos + 9 > data.Length) throw new InvalidDataException("DirectoryReply header truncated.");
+        var echoedTicks = BinaryPrimitives.ReadInt64LittleEndian(data.Slice(pos, 8));
+        pos += 8;
+        var listCount = Math.Min((int)data[pos++], MaxDirectoryWireListings);
+        var listings = new List<GameDirectoryWireListing>(listCount);
+        for (var i = 0; i < listCount; i++) listings.Add(ReadWireListing(data, ref pos));
+        if (pos >= data.Length) throw new InvalidDataException("DirectoryReply peer count truncated.");
+        var peerCount = Math.Min((int)data[pos++], MaxDirectoryWirePeers);
+        var peers = new List<string>(peerCount);
+        for (var i = 0; i < peerCount; i++) peers.Add(ReadShortString(data, ref pos, 64));
+        return new(sid, addr, echoedTicks, listings, peers);
+    }
+
+    public static byte[] EncodeDirectoryGoodbye(GameDirectoryGoodbye g)
+    {
+        using var ms = new MemoryStream();
+        ms.WriteByte(ProtocolVersion);
+        WriteShortString(ms, g.ServiceId, 32);
+        WriteShortString(ms, g.ListenAddress, 64);
+        return ms.ToArray();
+    }
+
+    public static GameDirectoryGoodbye DecodeDirectoryGoodbye(ReadOnlySpan<byte> data)
+    {
+        if (data.Length < 3) throw new InvalidDataException("DirectoryGoodbye truncated.");
+        var pos = 0;
+        var version = data[pos++];
+        if (version != ProtocolVersion) throw new InvalidDataException($"Unsupported directory version {version}.");
+        var sid = ReadShortString(data, ref pos, 32);
+        var addr = ReadShortString(data, ref pos, 64);
+        return new(sid, addr);
+    }
+
+    public static byte[] EncodeLanPacket(GameDirectoryLanPacket pkt)
+    {
+        using var ms = new MemoryStream();
+        ms.Write(LanMagic);
+        ms.WriteByte(ProtocolVersion);
+        ms.WriteByte(pkt.IsGoodbye ? (byte)2 : (byte)1);
+        WriteShortString(ms, pkt.ServiceId, 32);
+        Span<byte> port = stackalloc byte[2];
+        BinaryPrimitives.WriteUInt16LittleEndian(port, pkt.ListenPort);
+        ms.Write(port);
+        ms.WriteByte(pkt.Hosted is not null ? (byte)1 : (byte)0);
+        if (pkt.Hosted is not null) WriteWireListing(ms, pkt.Hosted);
+        return ms.ToArray();
+    }
+
+    public static bool TryDecodeLanPacket(ReadOnlySpan<byte> data, out GameDirectoryLanPacket? packet)
+    {
+        packet = null;
+        if (data.Length < 10) return false;
+        if (!data[..4].SequenceEqual(LanMagic)) return false;
+        if (data[4] != ProtocolVersion) return false;
+        var kind = data[5];
+        if (kind is not (1 or 2)) return false;
+        try
+        {
+            var pos = 6;
+            var sid = ReadShortString(data, ref pos, 32);
+            if (pos + 3 > data.Length) return false;
+            var listenPort = BinaryPrimitives.ReadUInt16LittleEndian(data.Slice(pos, 2));
+            pos += 2;
+            var hasHosted = data[pos++] != 0;
+            GameDirectoryWireListing? hosted = hasHosted ? ReadWireListing(data, ref pos) : null;
+            packet = new(kind == 2, sid, listenPort, hosted);
+            return true;
+        }
+        catch (InvalidDataException)
+        {
+            return false;
+        }
     }
 
     /// <summary>Captures a live machine snapshot through the normal Machine.Save(Stream) path and compresses it

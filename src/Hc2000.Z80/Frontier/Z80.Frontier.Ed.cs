@@ -4,6 +4,36 @@ public sealed partial class Z80
 {
     private void BeginEdFrontier()
     {
+        if (z180 is not null)
+        {
+            if (Z180Timings.Ed[frontierOpcode] == 0) { TriggerFrontierZ180Trap(ufo: false); return; }
+            if (FX == 0)
+            {
+                if (FZ == 0) { FImmediate(FrontierStage.EdZ180In0Imm); return; }
+                if (FZ == 1) { FImmediate(FrontierStage.EdZ180Out0Imm); return; }
+                // FZ == 4: TST r / TST (HL)
+                if (FY == 6) { FRead(R.HL, FrontierStage.EdZ180TstMem); return; }
+                Flags(Sz53P((byte)(R.A & ReadReg(FY, PrefixFamily.Base))) | Half);
+                RetireFrontier();
+                return;
+            }
+            switch (frontierOpcode)
+            {
+                case 0x4C: R.BC = (ushort)(R.B * R.C); FIdle(FIR, 11, FrontierStage.Retire); return;
+                case 0x5C: R.DE = (ushort)(R.D * R.E); FIdle(FIR, 11, FrontierStage.Retire); return;
+                case 0x6C: R.HL = (ushort)(R.H * R.L); FIdle(FIR, 11, FrontierStage.Retire); return;
+                case 0x7C: R.SP = (ushort)((R.SP >> 8) * (R.SP & 0xFF)); FIdle(FIR, 11, FrontierStage.Retire); return;
+                case 0x64: FImmediate(FrontierStage.EdZ180TstImm); return;
+                case 0x74: FImmediate(FrontierStage.EdZ180TstIoImm); return;
+                case 0x76: z180.Sleeping = true; FIdle(FIR, 2, FrontierStage.Retire); return;
+                case 0x83:
+                case 0x8B:
+                case 0x93:
+                case 0x9B:
+                    FRead(R.HL, FrontierStage.EdZ180OtimRead);
+                    return;
+            }
+        }
         if (opcodes[DecodeExecutionKey(PrefixFamily.ED, frontierOpcode)].Pattern == "NOP") { RetireFrontier(); return; }
         if (FX == 1)
         {
@@ -129,6 +159,59 @@ public sealed partial class Z80
             case FrontierStage.EdNibbleDone:
                 R.WZ = unchecked((ushort)(R.HL + 1));
                 Flags((R.F & Carry) | Sz53P(R.A));
+                RetireFrontier();
+                break;
+            case FrontierStage.EdZ180In0Imm:
+                FInput(value, FrontierStage.EdZ180In0Val);
+                break;
+            case FrontierStage.EdZ180In0Val:
+                if (FY != 6) WriteReg(FY, PrefixFamily.Base, value);
+                Flags((R.F & Carry) | Sz53P(value));
+                FIdle(FPort, 2, FrontierStage.Retire);
+                break;
+            case FrontierStage.EdZ180Out0Imm:
+                FOutput(value, ReadReg(FY, PrefixFamily.Base), FrontierStage.EdOutputDone);
+                break;
+            case FrontierStage.EdZ180TstMem:
+                Flags(Sz53P((byte)(R.A & value)) | Half);
+                RetireFrontier();
+                break;
+            case FrontierStage.EdZ180TstImm:
+                Flags(Sz53P((byte)(R.A & value)) | Half);
+                RetireFrontier();
+                break;
+            case FrontierStage.EdZ180TstIoImm:
+                FT[1] = value;
+                FInput(R.C, FrontierStage.EdZ180TstIoVal);
+                break;
+            case FrontierStage.EdZ180TstIoVal:
+                Flags(Sz53P((byte)(value & FT[1])) | Half);
+                FIdle(FPort, 2, FrontierStage.Retire);
+                break;
+            case FrontierStage.EdZ180OtimRead:
+                FT[14] = value;
+                FOutput(R.C, value, FrontierStage.EdZ180OtimDone);
+                break;
+            case FrontierStage.EdZ180OtimDone:
+            {
+                var dir = (frontierOpcode & 8) == 0 ? 1 : -1;
+                R.HL = unchecked((ushort)(R.HL + dir));
+                R.C = unchecked((byte)(R.C + dir));
+                R.B = unchecked((byte)(R.B - 1));
+                var repeat = (frontierOpcode & 0x10) != 0 && R.B != 0;
+                Flags(Sz53(R.B) | Subtract | ((FT[14] + R.L) > 255 ? Half | Carry : 0) | (Sz53P(((FT[14] + R.L) & 7) ^ R.B) & Parity));
+                if (repeat)
+                {
+                    R.PC = unchecked((ushort)(R.PC - 2));
+                    R.WZ = unchecked((ushort)(R.PC + 1));
+                    FIdle(FPort, 4, FrontierStage.Retire);
+                }
+                else FIdle(FPort, 2, FrontierStage.Retire);
+                break;
+            }
+            case FrontierStage.Z180TrapDone:
+                R.PC = R.WZ = 0x0000;
+                R.Q = 0;
                 RetireFrontier();
                 break;
             default: throw new InvalidOperationException("Invalid ED continuation.");

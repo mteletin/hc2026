@@ -62,6 +62,9 @@ RsxOnlySet      EQU 0x02
 RsxOnlyClear    EQU 0xFD
 ColdBootFlag    EQU 0x01        ; ccpflag3: the CCP ran since the cold boot
 DiskResetFlag   EQU 0x20        ; ccpflag2: ^C at the prompt asks for a disk reset
+; ccpflag2 bits 7 and 5 (CCP3.ASM's ccp10): the CCP is at its prompt. GET's, PUT's
+; and SUBMIT's RSXs tell the CCP's console calls from a program's by them.
+CcpCallingFlags EQU 0xA0
 
 ; Cpm3CcpInit: what CCP3.ASM's start does before its first prompt. Returns C =
 ; user * 16 + drive for the folder shell; Cpm3Pending when a command chained
@@ -193,6 +196,18 @@ Cpm3KeepUser:
     LD (Cpm3Pending),A
     RET
 
+; Cpm3CcpActive: the CCP is at its prompt (CCP3's setccpflg, before each
+; prompt): ccpflag2's CcpCallingFlags on. The folder shell's FolderPublish
+; calls it under FolderCpm3, at its start and at each prompt; Cpm3Launch turns
+; them off. Clobbers A and HL.
+Cpm3CcpActive:
+    LD HL,(Cpm3ScbAddr)
+    LD L,ScbCcpFlag2
+    LD A,(HL)
+    OR CcpCallingFlags
+    LD (HL),A
+    RET
+
 ; Cpm3NextLine: the folder shell's batch line (folders.ccp-folders.inc,
 ; FolderBatchLine): a chained command once, into CcpInput and echoed after the
 ; prompt; Z then, else NZ.
@@ -242,6 +257,13 @@ Cpm3NextEnd:
 ; the removable media vectors and the program's return code cleared; then BDOS
 ; 59, through the loader, loads the program over this CCP and returns into it.
 Cpm3Launch:
+; The program, not the CCP, calls the BDOS from here on (CCP3's resetccpflg):
+; GET feeds it, PUT takes its output, SUBMIT keeps its lines for the shell.
+    LD HL,(Cpm3ScbAddr)
+    LD L,ScbCcpFlag2
+    LD A,(HL)
+    AND 0xFF-CcpCallingFlags
+    LD (HL),A
 ; A COM with RSXs (GENCOM's: its first byte is a RET) is DRI's loader's to load;
 ; a plain one this shell loads itself, so the X4 card's glue (call 121) goes in
 ; once it is there. The first record shows which (into Cpm3First).

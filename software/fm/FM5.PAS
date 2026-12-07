@@ -2,9 +2,10 @@
  (fm3.pas) and the house FM2 made for the machine as it is now: every drive
  and its named folders, up to 1024 files a panel in paged RAM, the console's
  own size (80 x 30 on the VGA, 64 x 24 on the ROM screen), the PC keyboard.
- Built as FM.COM in C:/bin. Parts: FM5A.PAS, FM5B.PAS and this main program
- (the house Turbo Pascal 1.0).}
+ Built as FM.COM in C:/bin. Parts: PAGED.PAS (software/paged, shared with
+ READ), FM5A.PAS, FM5B.PAS and this main program (the house Turbo Pascal 1.0).}
 {$C-}
+{$I PAGED.PAS}
 {$I FM5A.PAS}
 {$I FM5B.PAS}
 
@@ -91,7 +92,7 @@ procedure runcom;
 {the program under the cursor, run in its folder}
 var s:tip1;
 begin
-s:=copy(fname(cd,idx[cd][cur[cd]]),3,12);s:=copy(s,1,pos('.',s)-1);
+s:=copy(fname(cd,gidx(cd,cur[cd])),3,12);s:=copy(s,1,pos('.',s)-1);
 cm:='';
 dialog(4,'Run '+s);
 if editline(2,40,'Parameters: ',cm) then begin
@@ -105,10 +106,10 @@ procedure openent;
 var n,u,g:integer;
 begin
 if cnt[cd]>0 then begin
-  n:=idx[cd][cur[cd]];pent(cd,n,false);
+  n:=gidx(cd,cur[cd]);pent(cd,n,false);
   if ent[0]<>0 then begin
     u:=usr[cd];usr[cd]:=ent[1];readp(cd);
-    for g:=1 to cnt[cd] do begin pent(cd,idx[cd][g],false);
+    for g:=1 to cnt[cd] do begin pent(cd,gidx(cd,g),false);
       if (ent[0]=1)and(ent[1]=u) then cur[cd]:=g;end;
     top[cd]:=((cur[cd]-1) div nrow-ncol+1)*nrow;if top[cd]<0 then top[cd]:=0;
     drawpanel(cd);status;
@@ -124,10 +125,11 @@ end;
 end;
 
 procedure markcur;
+var e:integer;
 begin
 if cnt[cd]>0 then begin
-  pent(cd,idx[cd][cur[cd]],false);
-  if ent[0]=0 then mk[cd][idx[cd][cur[cd]]]:=not mk[cd][idx[cd][cur[cd]]];
+  e:=gidx(cd,cur[cd]);pent(cd,e,false);
+  if ent[0]=0 then smk(cd,e,not gmk(cd,e));
   drawfoot(cd);
   if cur[cd]<cnt[cd] then moveto(cd,cur[cd]+1) else begin drawent(cd,cur[cd]);status;end;
 end;
@@ -136,8 +138,9 @@ end;
 procedure markall;
 var n:integer;b:boolean;
 begin
-b:=false;for n:=1 to cnt[cd] do if mk[cd][n] then b:=true;
-for n:=1 to cnt[cd] do begin pent(cd,n,false);mk[cd][n]:=(ent[0]=0)and not b;end;
+b:=nmk[cd]>0;nmk[cd]:=0;
+for n:=1 to cnt[cd] do begin
+  pent(cd,n,false);ent[14]:=ord((ent[0]=0)and not b);pent(cd,n,true);nmk[cd]:=nmk[cd]+ent[14];end;
 drawlist(cd);drawfoot(cd);status;
 end;
 

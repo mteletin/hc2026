@@ -223,14 +223,26 @@ G_LOSN     EQU GV+102         ; u16 a line's samples left
 G_LOSTOT   EQU GV+104         ; u16 its samples in all
 G_MXF      EQU GV+106         ; mouse turn remainder in sixteenths (0..15)
 G_MYF      EQU GV+107         ; mouse look remainder in sixteenths (0..15)
+G_VLOS     EQU GV+108         ; a shot's line of sight: the player it was drawn to
+                              ; (0xFF none yet), then 0xFF hidden or 0 seen
+G_TRIED    EQU GV+110         ; 8 bytes: each bot's look round, whom it found hidden
+                              ; (a bit a player; 0 no round going on)
+G_LOSLEFT  EQU GV+118         ; lines of sight the look rounds may still draw this tick
+G_TRY      EQU GV+119         ; the round being looked at: G_TRIED's byte
 G_RLO      EQU GV+120         ; a rise's search
 G_RHI      EQU GV+121
 G_HUDY     EQU GV+122         ; HUD scratch
 G_GLYPH    EQU GV+124         ; 20 bytes: a DrawGlyph frame
 G_NUM      EQU GV+144         ; 8 bytes: a number as text
+G_KEPT     EQU G_NUM          ; 7 bytes: fh_los's kept point (x, y, z) and whether
+                              ; one is kept (the HUD writes its numbers as it draws,
+                              ; never during a tick)
 G_SEEN     EQU GV+152         ; a bot's enemy candidate
 G_SEEND    EQU GV+153         ; s16 its distance
 G_TALLY    EQU GV+155         ; 16 bytes: the scoreboard's order
+G_BLD      EQU G_TALLY        ; 8 x u16: a bot's look round, each player's key (the
+                              ; scoreboard's order is worked out as the HUD draws it,
+                              ; never during a tick)
 G_LOSX     EQU GV+176         ; 9 bytes an axis of a line: where, the whole step, the rest, its sign, the error
 G_LOSY     EQU GV+185
 G_LOSZ     EQU GV+194
@@ -277,9 +289,8 @@ GL_CTRL     EQU 0x559D            ; game link control/status port
 GL_DATA     EQU 0x579D            ; game link data port
 
 fh_start:
-    LD SP,STACK
-    CALL e3d_probe
-    JP C,fh_not_here
+    JP fh_checks          ; the TPA, STACK, the machine, the units (FHMENU.ASM); then on here
+fh_started:
     CALL fh_cfg_load      ; load saved choices from FRAGHOLD.CFG if present
     CALL fh_options       ; command tail overrides saved config
     LD A,(CFG_MAP)
@@ -387,6 +398,12 @@ fh_net_leave:
     LD A,(CFG_NET)
     OR A
     RET Z
+    LD BC,GL_CTRL
+    LD A,13               ; CmdSetMeta (clear advertisement)
+    OUT (C),A
+    LD BC,GL_DATA
+    XOR A
+    OUT (C),A
     LD BC,GL_CTRL
     LD A,7                ; CmdIntOff
     OUT (C),A
@@ -935,6 +952,8 @@ fh_tick:
     LD (G_TICK),HL
     XOR A
     LD (G_PLANNED),A
+    LD A,BOT_LOS
+    LD (G_LOSLEFT),A
     LD A,(G_OVER)
     OR A
     JP NZ,fh_tk_over

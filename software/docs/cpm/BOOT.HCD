@@ -5,6 +5,10 @@ a drawing of the HC2000 and the machine, part by part. Then the console moves to
 CP/M names itself there: CP/M 2.9 (2.2 COMPATIBLE). A warm boot (^C at the prompt, or a program that
 ends) does not show it.
 
+On the CP/M 3 workstation the boot screen is CP/M 3.9's: the same drawing and parts, titled HC2000
+CP/M 3.9 (3.1 COMPATIBLE), its CP/M line 3.9, COMPATIBLE WITH 3.1. BOOTSCR is in C:/sbin and its
+setting in C:/etc there too.
+
 A key pauses the boot screen, so it can be read at your own pace: the report and the bar stop, and
 under the report it says PAUSED - PRESS A KEY TO GO ON. The next key goes on from where it stopped.
 The boot screen ends only when its ten seconds have passed, not counting a pause.

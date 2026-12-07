@@ -7,18 +7,24 @@ type tip1=string[20];
 
 const maxe    :integer=1024;   {entries a panel holds: '..', the folders, the files}
       dirpage :integer=16896;  {paged RAM page of panel 0's directory ($4200); panel 1's is the next}
+      idxpage :integer=16898;  {paged RAM page ($4202) of each panel's order and of the selection:
+                                idx of panel p at p*2048 (1024 words), sel at 4096 (1024 words). In
+                                paged RAM, as the directories are (an entry's mark is its byte 14
+                                there), so that FM fits under CP/M 3.9's TPA top}
 
 var sw,sh,pw,ncol,nrow,cw  :integer;  {screen, panel width, name columns and rows a panel, column width}
     oncard                 :boolean;  {the console is the X2 card}
     attr0                  :integer;  {the console's attribute when FM started}
     drv,usr,cnt,top,cur    :array[0..1]of integer;
-    idx                    :array[0..1]of array[1..1024]of integer;
-    mk                     :array[0..1]of array[1..1024]of boolean;
+    nmk                    :array[0..1]of integer;  {the marked entries of each panel}
     fn                     :array[0..1]of array[0..15]of tipf;
     hascfg                 :array[0..1]of boolean;  {the panel's drive has FOLDERS.CFG}
-    ent                    :array[0..15]of byte;  {one directory entry: kind, user, name 11, flags}
+    ent                    :array[0..15]of byte;  {one directory entry: kind, user, name 11, flags, mark}
     buf                    :array[0..2047]of byte;
     dirb                   :array[0..127]of byte;
+    sfcb                   :array[0..35]of byte;  {the directory search's FCB: page zero's at
+                                                   $5C is the window routines' bounce, which the
+                                                   entries the search finds pass through}
     pdv                    :array[1..16]of integer;
     npd,hd,hu,cd,i,k       :integer;
     hs                     :tip1;
@@ -30,7 +36,6 @@ var sw,sh,pw,ncol,nrow,cw  :integer;  {screen, panel width, name columns and row
     nfo                    :array[0..1]of integer;  {folders (and '..') at the head of each panel}
     full                   :array[0..1]of boolean;  {the folder holds more files than the panel shows}
     dx,dy,dw               :integer;                {the dialog's frame}
-    sel                    :array[1..1024]of integer;
     nsel                   :integer;
     outer,quit             :boolean;                {a batch FM was started from; Q pressed}
 
@@ -76,13 +81,6 @@ inline($3a/$81/$00/$47/$0e/$9d/$ed/$78/$32/$80/$00);
 idb:=mem[$80];
 end;
 
-function gate:integer;
-{what the paged RAM gate reads: $40 when it is there and closed}
-begin
-inline($01/$fd/$7c/$ed/$78/$32/$80/$00);
-gate:=mem[$80];
-end;
-
 procedure pmove(n,cnt:integer;sto:boolean);
 {cnt records (16 at most) of the copy store from record n on, from buf to
  the store or from it to buf (FM2's routine). The store is paged RAM from
@@ -98,7 +96,7 @@ mem[$52]:=(n mod 2)*128;mem[$53]:=$80+(n mod 128) div 2;
 mem[$54]:=ord(sto);
 p:=addr(buf);mem[$55]:=p and 255;mem[$56]:=((p-(p and 255)) div 256) and 255;
 mem[$59]:=cnt*2;
-inline($ed/$57/$f5/$f3);
+inline($ed/$57/$f5/$ed/$57/$f5/$f3);
 inline($01/$fd/$7e/$ed/$78/$32/$57/$00/$06/$7d/$ed/$78/$32/$58/$00);
 inline($3a/$54/$00/$b7/$28/$0b);
 inline($2a/$55/$00/$11/$5c/$00/$01/$40/$00/$ed/$b0);
@@ -112,7 +110,7 @@ inline($2a/$55/$00/$11/$40/$00/$19/$22/$55/$00);
 inline($2a/$52/$00/$19/$22/$52/$00);
 inline($21/$59/$00/$35/$20/$9b);
 inline($3a/$57/$00/$01/$fd/$7e/$ed/$79/$3a/$58/$00/$06/$7d/$ed/$79);
-inline($c1/$cb/$51/$28/$01/$fb);
+inline($c1/$d1/$79/$b3/$cb/$57/$28/$01/$fb);
 end;
 
 procedure pent(p,n:integer;sto:boolean);
@@ -124,16 +122,42 @@ if sto then for a:=0 to 15 do mem[$5c+a]:=ent[a];
 a:=dirpage+p;mem[$50]:=a mod 256;mem[$51]:=a div 256;
 a:=(n-1)*16;mem[$52]:=a mod 256;mem[$53]:=$80+a div 256;
 mem[$54]:=ord(sto);
-inline($ed/$57/$f5/$f3);
+inline($ed/$57/$f5/$ed/$57/$f5/$f3);
 inline($01/$fd/$7e/$ed/$78/$32/$57/$00/$06/$7d/$ed/$78/$32/$58/$00);
 inline($2a/$50/$00/$01/$fd/$7e/$ed/$69/$06/$7d/$ed/$61/$06/$7c/$3e/$01/$ed/$79);
 inline($ed/$5b/$52/$00/$21/$5c/$00/$3a/$54/$00/$b7/$20/$01/$eb);
 inline($01/$10/$00/$ed/$b0);
 inline($01/$fd/$7c/$af/$ed/$79);
 inline($3a/$57/$00/$01/$fd/$7e/$ed/$79/$3a/$58/$00/$06/$7d/$ed/$79);
-inline($c1/$cb/$51/$28/$01/$fb);
+inline($c1/$d1/$79/$b3/$cb/$57/$28/$01/$fb);
 if not sto then for a:=0 to 15 do ent[a]:=mem[$5c+a];
 end;
+
+procedure pidx(a,n:integer;sto:boolean);
+{n bytes (16 at most) at byte a of the index page, to or from page zero at $5C}
+begin pbytes(idxpage,a,n,sto);end;
+
+{idx[p][n]: the entry at place n of panel p's order}
+function gidx(p,n:integer):integer;
+begin pidx(p*2048+n*2-2,2,false);gidx:=mem[$5c]+mem[$5d]*256;end;
+procedure sidx(p,n,v:integer);
+begin mem[$5c]:=v mod 256;mem[$5d]:=v div 256;pidx(p*2048+n*2-2,2,true);end;
+
+{entry e of panel p is marked: its byte 14 in the directory page}
+function gmk(p,e:integer):boolean;
+begin pbytes(dirpage+p,e*16-2,1,false);gmk:=mem[$5c]<>0;end;
+procedure smk(p,e:integer;v:boolean);
+begin
+if gmk(p,e)<>v then begin
+  if v then nmk[p]:=nmk[p]+1 else nmk[p]:=nmk[p]-1;
+  mem[$5c]:=ord(v);pbytes(dirpage+p,e*16-2,1,true);end;
+end;
+
+{sel[n]: the n-th entry of the selection}
+function gsel(n:integer):integer;
+begin pidx(4094+n*2,2,false);gsel:=mem[$5c]+mem[$5d]*256;end;
+procedure ssel(n,v:integer);
+begin mem[$5c]:=v mod 256;mem[$5d]:=v div 256;pidx(4094+n*2,2,true);end;
 
 procedure adddrv(d:integer);
 var g:integer;b:boolean;
@@ -144,17 +168,23 @@ end;
 
 procedure drives;
 {the drives this machine has, from its identity record: A: and B:, the hard
- disks from C: and the M: drive; and whether it has paged RAM}
-var g,s:integer;id:array[0..15]of integer;
+ disks from C: and the M: drive; and whether it has paged RAM. Under CP/M 3
+ (BDOS 12 from 30h on) BDOS errors come back to FM instead of ending it, and
+ a hard disk the BIOS does not have (no disk in its slot) is left out}
+var g,s,v:integer;id:array[0..15]of integer;
 begin
+v:=bdos(12);if v>=$30 then bdos(45,255);
 npd:=0;adddrv(0);adddrv(1);pgd:=false;
 s:=0;for g:=0 to 15 do begin id[g]:=idb(g);if g<15 then s:=s+id[g];end;
 if (id[0]=72)and(id[1]=67)and(id[2]=50)and(id[3]=75)and(id[15]=s mod 256)
 then begin
-  if (id[7] and 1)<>0 then for g:=1 to id[11] do adddrv(1+g);
+  if (id[7] and 1)<>0 then for g:=1 to id[11] do
+    if v<$30 then adddrv(1+g)
+    else begin bdos(14,1+g);if bdos(25)=1+g then adddrv(1+g);end;
   if (id[7] and 4)<>0 then adddrv(12);
   pgd:=gate=$40;
 end;
+if v>=$30 then bdos(14,hd);
 adddrv(hd);
 end;
 
@@ -283,7 +313,7 @@ begin
 t:=dirpage+p;mem[$50]:=t mod 256;mem[$51]:=t div 256;
 t:=(a-1)*16;mem[$52]:=t mod 256;mem[$53]:=$80+t div 256;
 t:=(b-1)*16;mem[$54]:=t mod 256;mem[$55]:=$80+t div 256;
-inline($ed/$57/$f5/$f3);
+inline($ed/$57/$f5/$ed/$57/$f5/$f3);
 inline($01/$fd/$7e/$ed/$78/$32/$57/$00/$06/$7d/$ed/$78/$32/$58/$00);
 inline($2a/$50/$00/$01/$fd/$7e/$ed/$69/$06/$7d/$ed/$61/$06/$7c/$3e/$01/$ed/$79);
 {HL=a, DE=b; kinds differ: a after b when its kind is lower (2 '..', 1
@@ -293,32 +323,39 @@ inline($23/$13/$06/$0b/$23/$13/$1a/$4f/$7e/$b9/$20/$05/$10/$f6/$af/$18/$04);
 inline($3e/$00/$3f/$17/$32/$56/$00);
 inline($01/$fd/$7c/$af/$ed/$79);
 inline($3a/$57/$00/$01/$fd/$7e/$ed/$79/$3a/$58/$00/$06/$7d/$ed/$79);
-inline($c1/$cb/$51/$28/$01/$fb);
+inline($c1/$d1/$79/$b3/$cb/$57/$28/$01/$fb);
 pgt:=mem[$56]<>0;
 end;
 
 procedure sortp(p:integer);
-{shell sort of idx, entries compared in place by pgt}
-var gap,a,b,t:integer;done:boolean;
+{shell sort of panel p's order, done in buf, the copy buffer (free while a
+ panel is read: its 2048 bytes hold the 1024 places), with the entries
+ compared in place by pgt; the order comes in from the index page and goes
+ back there, 16 bytes at a time}
+var gap,a,b,t,n:integer;done:boolean;w:array[1..1024]of integer absolute buf;
 begin
+n:=(cnt[p]*2+15) div 16;
+for a:=0 to n-1 do begin
+  pidx(p*2048+a*16,16,false);for b:=0 to 15 do buf[a*16+b]:=mem[$5c+b];end;
 gap:=cnt[p] div 2;
 while gap>0 do begin
   for a:=gap+1 to cnt[p] do begin
     b:=a;done:=false;
     while (b>gap)and not done do begin
-      if pgt(p,idx[p][b-gap],idx[p][b]) then begin
-        t:=idx[p][b];idx[p][b]:=idx[p][b-gap];idx[p][b-gap]:=t;b:=b-gap;end
+      if pgt(p,w[b-gap],w[b]) then begin
+        t:=w[b];w[b]:=w[b-gap];w[b-gap]:=t;b:=b-gap;end
       else done:=true;
     end;
   end;
   gap:=gap div 2;
 end;
+for a:=0 to n-1 do begin
+  for b:=0 to 15 do mem[$5c+b]:=buf[a*16+b];pidx(p*2048+a*16,16,true);end;
 end;
 
 procedure addent(p:integer);
 begin
-if cnt[p]<maxe then begin cnt[p]:=cnt[p]+1;pent(p,cnt[p],true);idx[p][cnt[p]]:=cnt[p];
-  mk[p][cnt[p]]:=false;end;
+if cnt[p]<maxe then begin cnt[p]:=cnt[p]+1;pent(p,cnt[p],true);sidx(p,cnt[p],cnt[p]);end;
 end;
 
 procedure usedusers(var used:uarr);
@@ -336,7 +373,7 @@ end;
 procedure readp(p:integer);
 var g,r,e,u:integer;cfg,scanned:boolean;s,nm:tipf;used:uarr;
 begin
-cnt[p]:=0;top[p]:=0;cur[p]:=1;
+cnt[p]:=0;nmk[p]:=0;top[p]:=0;cur[p]:=1;
 {a floppy may have been changed: only A: and B: are reset (BDOS 37); a reset
  of every drive would read each hard disk's whole directory again}
 if drv[p]<2 then bdos(37,1+drv[p]);
@@ -360,11 +397,11 @@ for u:=0 to 15 do
   end;
 nfo[p]:=cnt[p];
 user(usr[p]);
-mem[$5c]:=0;
-for g:=1 to 11 do mem[$5c+g]:=ord('?');
-for g:=12 to 35 do mem[$5c+g]:=0;
+sfcb[0]:=0;
+for g:=1 to 11 do sfcb[g]:=ord('?');
+for g:=12 to 35 do sfcb[g]:=0;
 bdos(26,addr(dirb));
-r:=bdos(17,$5c);
+r:=bdos(17,addr(sfcb));
 while (r<4)and(cnt[p]<maxe) do begin
   e:=r*32;
   for g:=0 to 15 do ent[g]:=0;

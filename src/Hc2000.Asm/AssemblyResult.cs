@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using Hc2000.Z80;
 
 namespace Hc2000.Asm;
 
@@ -12,6 +13,7 @@ public sealed record BinaryOutput(string Path, int Start, int Length);
 public sealed class AssemblerOptions
 {
     public byte Fill { get; init; } = 0xFF;
+    public CpuArchitecture Cpu { get; init; } = CpuArchitecture.Z80;
     public IReadOnlyDictionary<string, int> Defines { get; init; } = new Dictionary<string, int>();
     public IReadOnlyList<string> IncludePaths { get; init; } = [];
 }
@@ -25,13 +27,14 @@ public sealed class AssemblyResult
     public IReadOnlyList<BinaryOutput> Outputs { get; internal init; } = [];
     public bool Success => Diagnostics.All(d => d.Severity != DiagnosticSeverity.Error);
     public byte Fill { get; internal init; } = 0xFF;
+    public int MaxAddressSpace { get; internal init; } = 65536;
 
     /// <summary>Flatten physical segments, filling un-emitted addresses. Words are little endian.</summary>
     public byte[] ToBinary(int? start = null, int? length = null)
     {
         var first = start ?? (Segments.Count == 0 ? 0 : Segments.Min(s => s.Address));
         var size = length ?? (Segments.Count == 0 ? 0 : Segments.Max(s => s.Address + s.Bytes.Length) - first);
-        if (first < 0 || size < 0 || (long)first + size > 65536) throw new ArgumentOutOfRangeException(nameof(length));
+        if (first < 0 || size < 0 || (long)first + size > MaxAddressSpace) throw new ArgumentOutOfRangeException(nameof(length));
         var bytes = new byte[size];
         Array.Fill(bytes, Fill);
         foreach (var segment in Segments)

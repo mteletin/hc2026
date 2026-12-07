@@ -1,0 +1,55 @@
+# WORLD
+
+WORLD is a multiplayer open-world exploration and building game
+for the full workstation. Run `WORLD` from C:/prog/games to open
+the start menu, or start straight into a world:
+```
+WORLD
+WORLD HOST 48433230
+WORLD JOIN 192.0.2.20:41234
+```
+
+## Start menu and discovering worlds
+At the menu you see this machine's world server address and any
+live worlds discovered on the house network through the game
+directory (see [the game link](dev/GAMELINK)):
+- **H**: host a world on this emulator's built-in world server.
+  Other emulators discover it automatically.
+- **1 to 9**: join a discovered world directly.
+- **J**: type a host:port address manually.
+- **R**: refresh the discovered worlds list.
+- **Q**: quit to CP/M.
+
+## Exploring, digging and building
+The world is generated deterministically from its seed with
+mountains, rivers, sandy coasts, forests and walk-in caves.
+Chunks stream smoothly in the background via
+[the world card](dev/WORLDCRD) with no loading screens; any
+chunk still in flight renders cleanly as horizon fog.
+
+| key / input | action |
+|---|---|
+| W / S (or Q) | walk forward / backward |
+| A / D (or Z / X) | strafe left / right |
+| O / P or mouse X | turn left / right |
+| U / J or mouse Y | look up / down |
+| Space | jump (or ascend in fly mode) |
+| C | descend in fly mode |
+| F | toggle walk / fly mode |
+| E or left click | dig / destroy targeted block |
+| B, Enter, right click | place selected block |
+| 1 to 9 or wheel | pick block material |
+| Edit (Caps+1) | leave world and return to CP/M |
+
+## Multiplayer and persistence
+All players connect to the host's authoritative world server.
+Other explorers appear in the 3D scene in distinct colours, and
+every block built or destroyed propagates immediately to all
+players and is saved on the hosting machine between restarts.
+
+## Where the source is
+C:/src/WORLD.ASM uses the shared 3D engine world mode in
+D:/lib/shared (e3d/e3d.world.inc). Rebuild with:
+```
+hc asm WORLD.ASM -o WORLD.COM --target hc2000-v2
+```

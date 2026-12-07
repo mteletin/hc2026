@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "guestSourceCommit": "b34c5804890e940f704c5bc16620f1010273ee81",
-  "privateSourceSha256": "dd202f49699d7b752e9fcd2c0a909c2567dbaef685d43de3acf6d42264c67740",
+  "guestSourceCommit": "810739b644e94565d272bb1fce3674868317a9ca",
+  "privateSourceSha256": "877e2adef9dc7cf791906affe6165ecabf7945438ca782a371cbe96ebd8623c9",
   "groups": {
     "utilities": [
       {
@@ -12,12 +12,12 @@
       {
         "path": "HC2000-UTIL-8M.DSK",
         "bytes": 8388608,
-        "sha256": "58fc9394477ec4400e0789b991bfae83014934abc276473ab89856f305eddea3"
+        "sha256": "e5ad3294c9eb1a1a1f1487ae590f45d439ca900345d827f980bbaeeaef89b9fe"
       },
       {
         "path": "HC2000-UTIL.DSK",
         "bytes": 778496,
-        "sha256": "199362d7520b6c85035a52922e7da6192920573eca5a842f79744ff6995d1bcc"
+        "sha256": "baef71c998e3838f05886185d36dce0f27d7916c118ca12d1cdcc5475c0b0c55"
       },
       {
         "path": "m-v1-source-fit.txt",
@@ -136,8 +136,8 @@
       },
       {
         "path": "utilities-content/SYSINFO.COM",
-        "bytes": 2771,
-        "sha256": "0a00969f32e6667dc7d07f03854b0ce43bc5e90b515546013863e80d1d6ab45e"
+        "bytes": 2887,
+        "sha256": "9d615d0d8546dcef37524a061aa1c7db90af5f18a7740d627314de0935a6ce92"
       },
       {
         "path": "utilities-content/TAPEINIT.COM",
@@ -167,7 +167,7 @@
       {
         "path": "utilities-manifest.json",
         "bytes": 21496,
-        "sha256": "76a1461d286944153480129e45fde96e94341311e0a5bb22e21b879d5ce24695"
+        "sha256": "f41017ee1ec13aa0a648d3190a414906a53aa0d61e56497eaae21f6466ff8b12"
       }
     ],
     "cpnet": [
@@ -186,24 +186,24 @@
       {
         "path": "workstation-manifest.json",
         "bytes": 927,
-        "sha256": "993869ca9864949534c9a481a34a20396ddf78bbcf27ed9c024653e4f39964a1"
+        "sha256": "4592e9a0f8f465518c20edc7e6a9332f0e9ed38002098fb3f9e28c4bef71b0ec"
       }
     ],
     "cpm3": [
       {
         "path": "HC2000-CPM3-BANKED-C.DSK",
         "bytes": 8388608,
-        "sha256": "f2c4f38275eb82032a83f4043956302dbcca1efa8a64c134eaeb8db6d44343b3"
+        "sha256": "9483f746fca8325819f47ce5bc58b3ec699f3ef6be497053a7ceee7bf8257302"
       },
       {
         "path": "HC2000-CPM3-C.DSK",
         "bytes": 8388608,
-        "sha256": "ed70dc46a321e7d3a3dbd3ffa7022470a844fb80b464519155b53d9691e5f2ac"
+        "sha256": "00e1a61f753fa3780b8b159199f15fb6fbc07f2042437199521dde519d4014f9"
       },
       {
         "path": "HC2000-CPM39-C.DSK",
         "bytes": 8388608,
-        "sha256": "0119543bd127edf57e17044a706cc3b7d01bd17e6502db32a57c3489e02c2a44"
+        "sha256": "825deed1bc6358b08f45b5d744a36030c8fcbd72e233e0f2185345e4064fde37"
       }
     ]
   }

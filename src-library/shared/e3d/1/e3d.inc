@@ -150,6 +150,7 @@ E3D_OPT_NOSHARE  EQU 128  ; each of a level's units works out the whole frame's 
 E3D_ERR_MACHINE  EQU 1    ; not the full workstation
 E3D_ERR_WORLD    EQU 2    ; not a W3D v1 world or a v2 level's main part, or too big for the units
 E3D_ERR_REFUSED  EQU 3    ; the expansion refused a request (E3D_FAILOP, E3D_FAILCODE)
+E3D_ERR_BUSY     EQU 4    ; a side process holds a compute unit (E3D_FAILCODE: the unit); nothing was taken
 
 E3D_MARGIN       EQU 32       ; how close the eye comes to a wall (hc world checks rooms and doors by it)
 E3D_WORLD_MAX    EQU 0x2C00   ; the largest world, its textures apart
@@ -229,4 +230,6 @@ e3d_sine_table:
 E3D_SINE EQU e3d_sine_table
     ENDIF
     INCLUDE "e3d.job2.asm"
+    INCLUDE "e3d.start.asm"
+    INCLUDE "e3d.units.asm"
     ENDM

@@ -56,7 +56,13 @@ ENDIF
 ; A SUBMIT batch the warm boot kept (FolderWarm), else one SUBMIT may have
 ; just left here: the first prompt looks for it (FolderBatchLine).
     CALL FolderPublish
-IF FolderCpm3 == 0
+IF FolderCpm3
+; CP/M 3.9: nothing stays across the warm boot, so the batch a program may
+; have just left is looked for here (TPE's run, FMMAIN's), as after a program
+; on 2.9.
+    LD A,(4)
+    LD (FolderSubAt),A
+ELSE
     LD HL,(FolderBatchStash)
     LD A,L
     CPL
@@ -432,8 +438,9 @@ IF FolderCpm3
 ; CP/M 3.9 (hc2000-cpm39): the shell is CP/M 3's transient CCP and nothing of
 ; it stays. Its FOLD header is at the TPA's top (the cold start's tape area),
 ; the time limit's handler in the common stub; CP/M 3's BDOS finds files in
-; user 0 itself, and the BOOT block loads the shell at every warm boot. No
-; SUBMIT batch of CP/M 2.2's kind: CP/M 3's SUBMIT feeds BDOS 10 itself.
+; user 0 itself, and the BOOT block loads the shell at every warm boot.
+; CP/M 3's SUBMIT feeds BDOS 10 itself; a $$$.SUB a program leaves, as on
+; CP/M 2.2, is read at the first prompt after it (FolderBatchLine).
 FolderSubAt: DB 0xFF
 ELSE
 ASSERT CcpEnd <= FolderTop

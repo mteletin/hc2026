@@ -58,3 +58,4 @@ CAP_UNIT_CYCLES      EQU 0x0017   ; bit 23: unit-cycles
 CAP_X2_CURSOR        EQU 0x0018   ; bit 24: x2-cursor
 CAP_GAME_LINK        EQU 0x0019   ; bit 25: game-link
 CAP_X2_POLISHED_ULA  EQU 0x001A   ; bit 26: x2-polished-ula
+CAP_WORLD_CARD       EQU 0x001B   ; bit 27: world-card

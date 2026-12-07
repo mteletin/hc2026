@@ -1,0 +1,131 @@
+# Your first online 3D game (TAG3D)
+
+This guide walks through building a complete online 3D game,
+TAG3D, using only the public game kit interfaces: targets.inc,
+e3d/1, gamelink/1 and clock/1. The finished files ship on the
+workstation at C:/prog/games/TAG3D.COM, C:/prog/games/TAG3D.W3D,
+C:/src/TAG3D.ASM and C:/src/TAG3D.WLD.
+
+## Step 1: describe the 3D world
+Write a two-room textured W3D v1 world (see [Worlds](game/WORLDS))
+with a wide doorway joining `hall` and `court`:
+```
+colour brick   176  78  58
+colour mortar  118 110 102
+colour stone   112 118 126
+colour tile     78  86  96
+colour slate    68  74  86
+
+texture walls  bricks brick mortar
+texture tiles  checks stone tile 8
+eye 128
+
+room hall  x 0    1024 z 0   768 y 0 256 ...
+room court x 1024 1792 z 128 640 y 0 256 ...
+door hall court 320 448 y 0 192
+start hall 256 384 yaw 64
+```
+Compile the world on a PC with `hc world`:
+```
+hc world TAG3D.WORLD -o TAG3D.W3D
+```
+`hc world` reports 2 rooms, 1 door, 22 corners, 18 faces and
+2,488 bytes.
+
+## Step 2: include only the public kit headers
+Start your Z80 source with the four shared includes and reserve
+2 KiB for the 3D engine at 0x7600, below the paged RAM window, so
+TAG3D runs on CP/M 2.9 and on CP/M 3.9:
+```
+    INCLUDE "targets.inc"
+E3D_RAM    EQU 0x7600
+E3D_THINGS EQU 0
+    INCLUDE "e3d/e3d.inc"
+    INCLUDE "gamelink/gamelink.inc"
+    INCLUDE "clock/clock.inc"
+```
+Expand `E3D_CODE`, `GAMELINK_CODE` and `CLOCK_CODE` once after
+your own routines, and place `world_area` after your data, below
+`E3D_RAM`. Put your stack at `E3D_RAM_END + 512` (0x8000), and
+check (0x0006) against it before the stack moves there.
+
+## Step 3: probe, load the world and start online
+At startup:
+1. Call `e3d_probe` and `gl_probe` so the program fails cleanly
+   on an original HC2000 without the workstation cards.
+2. Parse any optional `host:port` from the CP/M command tail at
+   0x0080.
+3. Open `TAG3D.W3D` with BDOS 15, read 128-byte records with
+   BDOS 26/20 into `world_area`, reset DMA to 0x0080, and take
+   the exact W3D v1 byte length from header word `world_area+12`
+   (since CP/M pads files to 128-byte records).
+4. Start the 3D engine (16 units, 140 MHz textured):
+```
+    LD HL,world_area
+    LD DE,(tag_world_len)
+    LD B,16
+    LD C,5
+    XOR A
+    CALL e3d_init
+```
+5. Switch the game link to input-only lockstep (`GL_MODE_INPUT`,
+   1) so each machine renders its own first-person view, then
+   join (online by default with `gl_join`, or a remote host via
+   `gl_join_addr` + waiting for `GL_ST_JOINED`), and call
+   `gl_int_on`:
+```
+    LD A,GL_MODE_INPUT
+    CALL gl_mode
+    LD HL,tag_info
+    CALL gl_join
+    LD A,(tag_info+GL_INFO_ME)
+    LD (tag_me),A
+    CALL gl_int_on
+```
+
+## Step 4: the deterministic lockstep + render loop
+Every tick follows the same five steps:
+1. Start a 20 ms clock deadline (`clock_set`) so solo play runs
+   at the same speed on 3.5 MHz, 140 MHz and 280 MHz machines.
+2. Scan local keys (Q/W forward, A/S back, O/P turn, Z/X strafe,
+   EDIT quit) into a 4-byte record `tag_in`.
+3. Call `gl_step` (`HL = tag_in`, `A = 4`, `DE = tag_bundle`).
+   It commits your input, sleeps in HALT until the ordered 40-byte
+   bundle arrives, and reads all 4 player slots.
+4. Loop slots 0 to 3 in order. For each active bit in
+   `tag_bundle + GL_FR_MASK`, load that player's `(x, z, yaw,
+   cell)` into `E3D_CAMX/Z/YAW/CELL`, apply their bundle input
+   using `e3d_turn`, `e3d_walk` and `e3d_strafe`, and save the
+   updated coordinates back to that player's slot. Check tag
+   distance (within 64 units on X and Z) to pass "IT".
+5. Copy your own slot `tag_me` into `E3D_CAMX/Z/YAW/CELL`, call
+   `e3d_frame`, and wait for the 20 ms deadline via `clock_pause`.
+
+On EDIT (or disconnect), always call `gl_leave` and `e3d_leave`
+before `JP 0`.
+
+## Step 5: assemble and run online
+On a PC (see [Building](cpm/BUILD)):
+```
+hc asm TAG3D.ASM -o TAG3D.COM --target hc2000-v2
+```
+On the full workstation itself (using D:/lib/shared):
+```
+cd C:/prog/games
+TAG3D
+```
+### Playing online with two emulators
+1. Player 1 runs `TAG3D HOST` in `C:/prog/games` (or `TAG3D`
+   alone to start playing immediately in a session of one).
+   `TAG3D HOST` prints the in-process game-link address (for
+   example `HOST 127.0.0.1:41234`) and waits for Player 2.
+2. Player 2 joins from the Game Link panel or runs:
+```
+TAG3D 127.0.0.1:41234
+```
+Both machines enter the 3D arena together at frame 0, receive
+identical 40-byte frame bundles, step both players through the
+doorway between `hall` and `court` in exact lockstep, and render
+each player's own first-person 3D view.
+
+See [The game kit](game/GAMEKIT) and [AI agent guide](game/AGENTKIT).

@@ -3,6 +3,10 @@ using System.Buffers.Binary;
 namespace Hc2000.Asm;
 
 /// <summary>Prepares the opt-in CP/M 3 reset media with the linked system, pinned CCP, and dated directory support.</summary>
+/// <summary>A file for <see cref="Cpm3BootVolume.Build"/>'s <c>files</c>: its 8.3 name, bytes, user area, and whether it is
+/// a system file.</summary>
+public sealed record Cpm3VolumeFile(string Name, byte[] Bytes, int User, bool System = false);
+
 public static class Cpm3BootVolume
 {
     private const int BlockSize = 0x4000;
@@ -13,9 +17,11 @@ public static class Cpm3BootVolume
     /// <param name="systemDir">Mark CCP.COM, LST.COM and the extras system files (t2'), which CP/M 3's BDOS opens from
     /// user 0 in every user area: on CP/M 3.9 a warm boot in any folder loads the shell (CCP.COM), the shell runs
     /// LST.COM for DIR with options (DIR [FULL]), and the extras run from any folder.</param>
+    /// <param name="files">More files after the extras, each in its own user area (CP/M 3.9's folders: 1 /bin, 5 /sbin)
+    /// and of any size: each 128K (eight blocks) of it in a directory entry of its own, a system file where asked.</param>
     public static byte[] Build(ReadOnlySpan<byte> system, ReadOnlySpan<byte> ccp, ReadOnlySpan<byte> dirCom,
         ReadOnlySpan<byte> deviceCom = default, IReadOnlyList<(string Name, byte[] Bytes)>? extras = null,
-        bool systemDir = false)
+        bool systemDir = false, IReadOnlyList<Cpm3VolumeFile>? files = null)
     {
         if (deviceCom.Length > BlockSize)
             throw new ArgumentException("Expected a DEVICE.COM of at most one block.", nameof(deviceCom));
@@ -83,6 +89,34 @@ public static class Cpm3BootVolume
             bytes.CopyTo(volume.AsSpan(extraBlock * BlockSize));
             extraSlot++;
             extraBlock++;
+        }
+        foreach (var file in files ?? [])
+        {
+            if (file.User is < 0 or > 15) throw new ArgumentException($"{file.Name}: user {file.User} is not 0-15.", nameof(files));
+            if (file.Bytes.Length == 0) throw new ArgumentException($"{file.Name} is empty.", nameof(files));
+            var records = (file.Bytes.Length + 127) / 128;
+            var blocks = (records * 128 + BlockSize - 1) / BlockSize;
+            if ((extraBlock + blocks) * BlockSize > volume.Length) throw new ArgumentException("The volume is full.", nameof(files));
+            volume.AsSpan(extraBlock * BlockSize, records * 128).Fill(0x1a);
+            file.Bytes.CopyTo(volume.AsSpan(extraBlock * BlockSize));
+            // A directory entry (EXM=7) per eight blocks: its last logical extent (EX, the high bits in S2), and that
+            // extent's records.
+            for (var first = 0; first < records; first += 8 * BlockSize / 128)
+            {
+                if (extraSlot % 4 == 3) extraSlot++;
+                if (extraSlot >= BlockSize / 32) throw new ArgumentException("The directory is full.", nameof(files));
+                var held = Math.Min(records - first, 8 * BlockSize / 128);
+                var extent = (first + held - 1) / 128;
+                var pointers = new ushort[(held * 128 + BlockSize - 1) / BlockSize];
+                for (var i = 0; i < pointers.Length; i++) pointers[i] = (ushort)(extraBlock + first * 128 / BlockSize + i);
+                var entry = volume.AsSpan(extraSlot * 32, 32);
+                Entry(entry, FcbName(file.Name), (byte)(extent & 0x1F), (byte)(first + held - extent * 128), pointers);
+                entry[14] = (byte)(extent >> 5);
+                entry[0] = (byte)file.User;
+                if (file.System) entry[10] |= 0x80;
+                extraSlot++;
+            }
+            extraBlock += blocks;
         }
         return volume;
     }

@@ -57,7 +57,7 @@ BcbDirCDEF EQU BufBase+9+512+512
 IF SharedMBuffers
 BcbDirM   EQU BcbDirCDEF       ; CP/M 3.9: C-F's own
 ELSE
-BcbDirM   EQU BcbDirCDEF+12+12+4*129+257+128+128
+BcbDirM   EQU BcbDirCDEF+12+12+4*129+257+2*89+128+128   ; after A:'s and B:'s ALVs
 ENDIF
 BcbDataM  EQU BcbDirM+12
 PagingGate EQU 0x7CFD        ; 0x40 the base view, 0x41 the window on

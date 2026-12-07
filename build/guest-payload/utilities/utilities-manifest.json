@@ -1,6 +1,6 @@
 {
   "provenance": "hc2000-cpm-utilities-provenance-v1",
-  "sourceCommit": "b34c5804890e940f704c5bc16620f1010273ee81",
+  "sourceCommit": "810739b644e94565d272bb1fce3674868317a9ca",
   "bootProfile": "hc2000-v2-paged-m-v1",
   "floppyDpb": {
     "Name": "cpm-hc80",
@@ -332,8 +332,8 @@
     },
     {
       "path": "src-library/extended/tools/sysinfo/sysinfo.asm",
-      "size": 28306,
-      "sha256": "8eac690bf7807d47726a769d3eb56b56ca304e015f702983f412e2d0b13fc050"
+      "size": 27685,
+      "sha256": "2546e39d1845185173f415f94a994d3d5d5f4dd29ae590b145a2104b9995f19a"
     },
     {
       "path": "src-library/extended/tools/time/time.asm",
@@ -367,18 +367,18 @@
     },
     {
       "path": "src-library/shared/machineid/1/machineid.inc",
-      "size": 4352,
-      "sha256": "f54b384dfc780e78feae9db9c3c4b09cbb1ed55907568ff3a8e1ec4371901eaa"
+      "size": 4426,
+      "sha256": "be602e313eea5dee6db7e74ba28de9a9c4145bfe4d7d32990e9ed1296163ad4b"
     },
     {
       "path": "src-library/shared/targets/hc2000-v2/targets.inc",
-      "size": 3289,
-      "sha256": "2fdc9ac7b4e8a2b90c22dc4ac1ebef980edc0ef96d507c0057efe5af7760d76b"
+      "size": 3344,
+      "sha256": "9dd2290cc53f3713efc627cfdfe76457a199118306ef8377929897d96cdb66de"
     },
     {
       "path": "src-library/shared/time/1/time.inc",
-      "size": 11265,
-      "sha256": "0407eb5c5ee4c7de41492d9ae7e643e709c8c66752dd0f84c98375c1438d0390"
+      "size": 11603,
+      "sha256": "606997caec5e23d2d0732ccc4019b0aa3ed5e2d5dd328f8230846e67367ae031"
     },
     {
       "path": "tools/UpgradeBiosBuilder/Program.cs",
@@ -566,10 +566,10 @@
     {
       "name": "SYSINFO.COM",
       "source": "src-library/extended/tools/sysinfo/sysinfo.asm",
-      "size": 2771,
-      "sha256": "0a00969f32e6667dc7d07f03854b0ce43bc5e90b515546013863e80d1d6ab45e",
-      "recordSize": 2816,
-      "recordSha256": "4b19e5d3db36be7e2f92d2a64d88a0c28b59d6b1f5022c73d08024c95a88723d"
+      "size": 2887,
+      "sha256": "9d615d0d8546dcef37524a061aa1c7db90af5f18a7740d627314de0935a6ce92",
+      "recordSize": 2944,
+      "recordSha256": "784bf5ec87274b684da36fa2029729870739ae29323408d193c33beb782ee97d"
     },
     {
       "name": "TAPEINIT.COM",
@@ -621,12 +621,12 @@
     {
       "name": "HC2000-UTIL-8M.DSK",
       "size": 8388608,
-      "sha256": "58fc9394477ec4400e0789b991bfae83014934abc276473ab89856f305eddea3"
+      "sha256": "e5ad3294c9eb1a1a1f1487ae590f45d439ca900345d827f980bbaeeaef89b9fe"
     },
     {
       "name": "HC2000-UTIL.DSK",
       "size": 778496,
-      "sha256": "199362d7520b6c85035a52922e7da6192920573eca5a842f79744ff6995d1bcc"
+      "sha256": "baef71c998e3838f05886185d36dce0f27d7916c118ca12d1cdcc5475c0b0c55"
     }
   ]
 }

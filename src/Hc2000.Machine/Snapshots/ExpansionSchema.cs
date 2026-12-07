@@ -267,7 +267,7 @@ internal static class ExpansionSchema
         if (r.Response is { } response)
         {
             if (r.PendingId != 0 || response.Length is < 40 or > 69676 || r.ResponseCursor > response.Length ||
-                response[0] != 1 || response[1] > 8 || response[2] > 6 || response[3] != 0 ||
+                response[0] != 1 || response[1] > 8 || response[2] > 6 || response[3] > 1 ||   // byte 3: a process holds the unit
                 BinaryPrimitives.ReadUInt32LittleEndian(response.AsSpan(4)) != response.Length - 40) throw Invalid();
         }
         // Row interrupt + loans (additive, Version 1): the register is bounded and drainable; each
@@ -277,6 +277,8 @@ internal static class ExpansionSchema
         if (r.Mouse is { } mouse && (mouse.Latch is null || !mouse.Valid)) throw Invalid();
         // The game link (hc2000-game-link, additive): bounded session/frame/message buffers.
         if (r.GameLink is { } gameLink && !gameLink.Valid) throw Invalid();
+        // The world card (hc2000-open-world, additive): bounded ring/player/reply state.
+        if (r.WorldCard is { } worldCard && !worldCard.Valid) throw Invalid();
         if (r.Loans is { } loans)
         {
             var loanPages = new HashSet<ushort>();

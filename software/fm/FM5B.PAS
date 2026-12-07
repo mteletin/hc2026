@@ -3,15 +3,15 @@
 function px(p:integer):integer;begin px:=1+p*pw;end;
 function pwid(p:integer):integer;begin if p=0 then pwid:=pw else pwid:=sw-pw;end;
 
-procedure drawent(p,n:integer);
-{the n-th entry in panel p's order, where it is on the screen}
+procedure drawentx(p,n,e:integer);
+{the n-th entry in panel p's order, entry e, where it is on the screen}
 var r,x,y:integer;s:tip4;
 begin
 if (n>top[p])and(n<=top[p]+ncol*nrow)and(n<=cnt[p]) then begin
   r:=n-top[p]-1;x:=px(p)+1+(r div nrow)*cw;y:=2+r mod nrow;
-  s:=entname(p,idx[p][n]);
+  s:=entname(p,e);
   paper(1);
-  if ent[0]<>0 then ink(6) else if mk[p][idx[p][n]] then ink(4)
+  if ent[0]<>0 then ink(6) else if ent[14]<>0 then ink(4)
   else if (ent[13] and 2)<>0 then ink(5) else ink(7);
   at(x,y);
   if (p=cd)and(n=cur[p]) then lowvideo;
@@ -20,12 +20,23 @@ if (n>top[p])and(n<=top[p]+ncol*nrow)and(n<=cnt[p]) then begin
 end;
 end;
 
+procedure drawent(p,n:integer);
+{the n-th entry in panel p's order, where it is on the screen}
+begin drawentx(p,n,gidx(p,n));end;
+
 procedure drawlist(p:integer);
-var n,r,x,y:integer;
+{the panel's entries on the screen: their places in the order read 8 at a
+ time from the index page}
+var n,r,x,y,k:integer;w:array[0..7]of integer;
 begin
 for n:=top[p]+1 to top[p]+ncol*nrow do
-  if n<=cnt[p] then drawent(p,n)
-  else begin
+  if n<=cnt[p] then begin
+    k:=(n-1) mod 8;
+    if (k=0)or(n=top[p]+1) then begin
+      pidx(p*2048+(n-1-k)*2,16,false);
+      for r:=0 to 7 do w[r]:=mem[$5c+2*r]+mem[$5d+2*r]*256;end;
+    drawentx(p,n,w[k]);
+  end else begin
     r:=n-top[p]-1;x:=px(p)+1+(r div nrow)*cw;y:=2+r mod nrow;
     paper(1);at(x,y);spaces(cw-1);end;
 end;
@@ -33,8 +44,7 @@ end;
 procedure drawfoot(p:integer);
 var n,f,m:integer;
 begin
-f:=cnt[p]-nfo[p];m:=0;
-for n:=1 to cnt[p] do begin if mk[p][n] then m:=m+1;end;
+f:=cnt[p]-nfo[p];m:=nmk[p];
 paper(1);ink(5);at(px(p)+2,sh-2);
 write(' ',f);if full[p] then write('+');write(' files');if m>0 then write(', ',m,' marked');write(' ');
 end;
@@ -78,7 +88,7 @@ var s:tip3;n,r:integer;
 begin
 paper(0);ink(7);at(1,sh-1);s:='';
 if cnt[cd]>0 then begin
-  n:=idx[cd][cur[cd]];s:=entname(cd,n);
+  n:=gidx(cd,cur[cd]);s:=entname(cd,n);
   if ent[0]=0 then begin
     o:=fname(cd,n);
     user(usr[cd]);
@@ -301,15 +311,15 @@ end;
 procedure selection;
 {the marked files, or the one under the cursor; a name CP/M cannot open is left
  out, and said}
-var n,odd:integer;
+var n,odd,e:integer;
 begin
 nsel:=0;odd:=0;
-for n:=1 to cnt[cd] do if mk[cd][idx[cd][n]] then
-  if plainname(cd,idx[cd][n]) then begin nsel:=nsel+1;sel[nsel]:=idx[cd][n];end else odd:=odd+1;
+for n:=1 to cnt[cd] do begin e:=gidx(cd,n);if gmk(cd,e) then
+  if plainname(cd,e) then begin nsel:=nsel+1;ssel(nsel,e);end else odd:=odd+1;end;
 if (nsel=0)and(odd=0)and(cnt[cd]>0) then begin
-  pent(cd,idx[cd][cur[cd]],false);
+  e:=gidx(cd,cur[cd]);pent(cd,e,false);
   if ent[0]=0 then
-    if plainname(cd,idx[cd][cur[cd]]) then begin nsel:=1;sel[1]:=idx[cd][cur[cd]];end else odd:=1;
+    if plainname(cd,e) then begin nsel:=1;ssel(1,e);end else odd:=1;
 end;
 if odd>0 then begin
   dialog(4,'FM5');str(odd,o);
@@ -334,12 +344,12 @@ else begin
   if move then w:='Move' else w:='Copy';
   dialog(6,w);
   str(nsel,o);
-  if nsel=1 then dline(1,w+' '+copy(fname(cd,sel[1]),3,12)) else dline(1,w+' '+o+' files');
+  if nsel=1 then dline(1,w+' '+copy(fname(cd,gsel(1)),3,12)) else dline(1,w+' '+o+' files');
   dline(2,'to '+title(1-cd));
   r:=yesno(4,'Go ahead? (Y/N)');
   all:=false;stop:=r<>'Y';n:=1;
   while (n<=nsel)and not stop do begin
-    s1:=fname(cd,sel[n]);nm:=copy(s1,3,12);s2:=chr(65+drv[1-cd])+':'+nm;
+    s1:=fname(cd,gsel(n));nm:=copy(s1,3,12);s2:=chr(65+drv[1-cd])+':'+nm;
     str(n,o);dline(3,o+': '+nm);
     r:='Y';
     if (flagsof(s2,usr[1-cd])>=0)and not all then begin
@@ -366,10 +376,10 @@ begin
 selection;
 if nsel>0 then begin
   dialog(5,'Erase');str(nsel,o);
-  if nsel=1 then dline(1,'Erase '+copy(fname(cd,sel[1]),3,12)) else dline(1,'Erase '+o+' files');
+  if nsel=1 then dline(1,'Erase '+copy(fname(cd,gsel(1)),3,12)) else dline(1,'Erase '+o+' files');
   r:=yesno(3,'Go ahead? (Y/N)');stop:=r<>'Y';n:=1;
   while (n<=nsel)and not stop do begin
-    s1:=fname(cd,sel[n]);nm:=copy(s1,3,12);
+    s1:=fname(cd,gsel(n));nm:=copy(s1,3,12);
     r:='Y';
     if (flagsof(s1,usr[cd]) and 1)<>0 then begin
       r:=yesno(3,nm+' is read-only. Erase it? (Y/N)');if r=chr(27) then stop:=true;end;
@@ -381,13 +391,13 @@ end;
 end;
 
 procedure renamef;
-var n,fl:integer;s1,s2,nm:tip1;t:tip3;nb:array[0..15]of byte;
+var n,fl,e:integer;s1,s2,nm:tip1;t:tip3;nb:array[0..15]of byte;
 begin
 {the file under the cursor, whatever is marked}
-nsel:=0;if cnt[cd]>0 then begin pent(cd,idx[cd][cur[cd]],false);
-  if (ent[0]=0)and plainname(cd,idx[cd][cur[cd]]) then begin nsel:=1;sel[1]:=idx[cd][cur[cd]];end;end;
+nsel:=0;if cnt[cd]>0 then begin e:=gidx(cd,cur[cd]);pent(cd,e,false);
+  if (ent[0]=0)and plainname(cd,e) then begin nsel:=1;ssel(1,e);end;end;
 if nsel>0 then begin
-  s1:=fname(cd,sel[1]);nm:=copy(s1,3,12);
+  s1:=fname(cd,gsel(1));nm:=copy(s1,3,12);
   dialog(4,'Rename '+nm);t:=nm;
   if editline(2,12,'New name: ',t) then begin nm:=t;
   if pos(' ',nm)>0 then nm:=copy(nm,1,pos(' ',nm)-1);
@@ -415,9 +425,9 @@ procedure view;
  Esc goes back}
 var s1:tip1;ln:string[255];topl,topo,nextl,nexto,l,row,g,shown:integer;r:char;eofv:boolean;
 begin
-if cnt[cd]>0 then pent(cd,idx[cd][cur[cd]],false) else ent[0]:=1;
+if cnt[cd]>0 then pent(cd,gidx(cd,cur[cd]),false) else ent[0]:=1;
 if ent[0]=0 then begin
-  s1:=fname(cd,idx[cd][cur[cd]]);topl:=0;topo:=0;
+  s1:=fname(cd,gidx(cd,cur[cd]));topl:=0;topo:=0;
   repeat
     user(usr[cd]);assign(ft,s1);
     {$i-}

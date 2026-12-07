@@ -4,8 +4,10 @@
  console it runs on: the X2 VGA console at the size its MODE and FONT make,
  up to 320 x 128 (the text at most 222 wide), or the ROM console's 64 x 24. READ alone opens D:/docs/INDEX.HCD; READ NAME,
  READ FOLDER/NAME or READ D:FILE.HCD opens that document. Built as READ.COM
- in C:/bin. Parts: READA.PAS and this main program (the house Turbo Pascal).}
+ in C:/bin. Parts: PAGED.PAS (software/paged, shared with FM5), READA.PAS and
+ this main program (the house Turbo Pascal).}
 {$C-}
+{$I PAGED.PAS}
 {$I READA.PAS}
 
 const maxk=24;   {links a page may show}
@@ -210,7 +212,7 @@ var hl:array[1..200]of integer;nh,cur,first,row,n,h:integer;done:boolean;s:strl;
 begin
 nh:=0;
 for n:=1 to nl do if (lkind[n] in [4,5,6])and(nh<200) then
-  if (n=1)or(lkind[n-1]<>lkind[n])or(lrec[n-1]<>lrec[n])or(loff[n-1]<>loff[n]) then begin nh:=nh+1;hl[nh]:=n;end;
+  if (n=1)or(lkind[n-1]<>lkind[n])or(lrec[n-1]<>lrec[n])or(goff(n-1)<>goff(n)) then begin nh:=nh+1;hl[nh]:=n;end;
 if nh=0 then begin msg:='No headings';bars;end
 else begin
   cur:=1;for n:=1 to nh do if hl[n]<=top then cur:=n;
@@ -261,8 +263,11 @@ end;
  The program.}
 begin
 hd:=bdos(25);hu:=bdos(32,255);
-{the command tail, before any file is opened}
+{the command tail, before any file is opened (and before gate, which reads
+ through $80)}
 arg:='';for g:=1 to mem[$80] do if mem[$80+g]<>32 then arg:=arg+chr(mem[$80+g]);
+if gate<>$40 then begin
+  writeln('READ needs the extended HC2000, with its paged RAM.');halt;end;
 screen;drives;
 isopen:=false;nb:=0;msg:='';duser:=-1;ddrv:=3;
 if hasdrv(3) then begin

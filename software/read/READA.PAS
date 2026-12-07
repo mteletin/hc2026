@@ -4,6 +4,9 @@ type str16=string[16];
      strl=string[255];
 
 const maxl:integer=2400;   {display lines a document may lay out to}
+      linepage:integer=16899; {paged RAM page ($4203) of the display lines' other four bytes: each
+                               line's offset, column, flags and code mark at (n-1)*4. In paged RAM, as
+                               FM5's panels are, so that READ fits under CP/M 3.9's TPA top}
 
 var sw,sh,ph,tw            :integer;  {console columns and rows, rows of a page, text width}
     oncard                 :boolean;  {the console is the X2 card}
@@ -29,10 +32,11 @@ var sw,sh,ph,tw            :integer;  {console columns and rows, rows of a page,
     meas                   :boolean;  {the layout only measures: emit builds no text}
     tcw                    :array[1..48,1..8]of byte;  {each table's column widths}
     ntab                   :integer;
-    {the display lines of the document}
+    {the display lines of the document: each one's record and kind here, the rest in linepage}
     lrec                   :array[1..2400]of integer;
-    loff,lcol,lkind,lfl    :array[1..2400]of byte;
-    lcode                  :array[1..2400]of boolean;
+    lkind                  :array[1..2400]of byte;
+    lcache                 :array[0..15]of byte;  {four lines' details from linepage, from lcfirst on}
+    lcfirst                :integer;              {0: none}
     nl,top                 :integer;
     dname                  :str16;   {the document as named}
     dfold,ddv              :integer; {its folder and drive}
@@ -96,13 +100,20 @@ if b then begin npd:=npd+1;pdv[npd]:=d;end;
 end;
 
 procedure drives;
-{A:, B:, the hard disks from C: on the machines whose identity names them}
-var h,s:integer;id:array[0..15]of integer;
+{A:, B:, the hard disks from C: on the machines whose identity names them.
+ Under CP/M 3 (BDOS 12 from 30h on) BDOS errors come back to READ instead of
+ ending it, and a hard disk the BIOS does not have (no disk in its slot) is
+ left out}
+var h,s,v:integer;id:array[0..15]of integer;
 begin
+v:=bdos(12);if v>=$30 then bdos(45,255);
 npd:=0;adddrv(0);adddrv(1);
 s:=0;for h:=0 to 15 do begin id[h]:=idb(h);if h<15 then s:=s+id[h];end;
 if (id[0]=72)and(id[1]=67)and(id[2]=50)and(id[3]=75)and(id[15]=s mod 256) then
-  if (id[7] and 1)<>0 then for h:=1 to id[11] do adddrv(1+h);
+  if (id[7] and 1)<>0 then for h:=1 to id[11] do
+    if v<$30 then adddrv(1+h)
+    else begin bdos(14,1+h);if bdos(25)=1+h then adddrv(1+h);end;
+if v>=$30 then bdos(14,hd);
 adddrv(hd);
 end;
 
@@ -437,6 +448,31 @@ end else begin
 end;
 end;
 
+procedure putl(n:integer);
+{display line n's offset, column, flags and code mark (so, scl, sfl, incode) into linepage}
+begin
+lcfirst:=0;
+mem[$5c]:=so;mem[$5d]:=scl;mem[$5e]:=sfl;mem[$5f]:=ord(incode);
+pbytes(linepage,(n-1)*4,4,true);
+end;
+
+procedure getl(n:integer);
+{display line n's offset, column, flags and code mark from linepage, read four
+ lines at a time: a page is drawn line after line}
+var k:integer;
+begin
+if (lcfirst=0)or(n<lcfirst)or(n>lcfirst+3) then begin
+  pbytes(linepage,(n-1)*4,16,false);
+  for k:=0 to 15 do lcache[k]:=mem[$5c+k];
+  lcfirst:=n;end;
+k:=(n-lcfirst)*4;
+so:=lcache[k];scl:=lcache[k+1];sfl:=lcache[k+2];incode:=lcache[k+3]<>0;
+end;
+
+function goff(n:integer):integer;
+{display line n's offset in its record}
+begin pbytes(linepage,(n-1)*4,1,false);goff:=mem[$5c];end;
+
 procedure layout;
 {the display lines of the open document, and its title (its first heading)}
 begin
@@ -453,7 +489,7 @@ while (sk>=0)and(nl<maxl) do begin
     end else sfl:=ntab;
   end;
   nl:=nl+1;
-  lrec[nl]:=sr;loff[nl]:=so;lcol[nl]:=scl;lkind[nl]:=sk;lfl[nl]:=sfl;lcode[nl]:=incode;
+  lrec[nl]:=sr;lkind[nl]:=sk;putl(nl);
   if (dtitle='')and(sk=4) then begin
     loadline(sr,so);dtitle:=copy(sl,3,80);end;
   emit(tl);
@@ -464,7 +500,7 @@ end;
 procedure lineat(n:integer;var ln:strl);
 {display line n of the document}
 begin
-sr:=lrec[n];so:=loff[n];scl:=lcol[n];sk:=lkind[n];sfl:=lfl[n];incode:=lcode[n];
+sr:=lrec[n];sk:=lkind[n];getl(n);
 emit(ln);
 end;
 

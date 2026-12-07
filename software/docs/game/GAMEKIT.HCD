@@ -1,0 +1,70 @@
+# The HC2000 game kit
+
+Everything you need to build an online 3D game for the extended
+HC2000 sits in four shared libraries and one world compiler, with
+no need to touch emulator internals or write networking code.
+
+## What the kit gives you
+| piece | library or tool | what it does |
+|---|---|---|
+| 3D engine | e3d/1 (e3d.inc) | 320x240x256 3D on X5 + X2 |
+| game link | gamelink/1 | 1-4 player lockstep online |
+| clock | clock/1 (clock.inc) | speed-proof game timing |
+| worlds | hc world | compiles .world and .map |
+| assembler | hc asm / HCASM | builds CP/M .COM binaries |
+
+All shared libraries live in src-library/shared on a PC (bundled
+with the hc tool) and in D:/lib/shared on the full workstation
+(D:/lib/NAMES.TXT maps each long path to its 8.3 name).
+
+## Online by default
+Every HC2000 emulator runs an always-on in-process game-link
+server. A game that calls gl_join is online immediately with zero
+setup: playing alone is a session of one, and another emulator
+can join at any time from the Game Link panel or by passing the
+host:port address to gl_join_addr. See [Game Link](dev/GAMELINK).
+
+For 3D games where each player renders their own first-person
+camera, call gl_mode with GL_MODE_INPUT (1) before gl_join. That
+turns on input-only lockstep: every machine receives the same
+ordered 40-byte input bundle each tick, steps every active
+player in slot order 0..3, and draws its own local camera view.
+
+## Timing rules
+The extended HC2000 runs from 3.5 MHz up to 280 MHz and Max.
+Never pace a game by counting loops or CPU cycles:
+
+- Step the world on a fixed clock: X3 master clock ticks (17,734
+  ticks/ms via clock/1 or X3 QUERY) or lockstep bundles from the
+  game link.
+- Keep rendering outside the simulation: draw the latest world
+  state as often as the machine can, while physics and rules move
+  at the same real-time rate at every CPU speed.
+- Bots think once per world tick, never once per drawn frame.
+- Wait with HALT (gl_wait_frame, clock_pause, rowwait/1), never
+  a tight IN spin loop.
+
+See [Timing](dev/TIMING) for the full clock and HALT rules.
+
+## Kit guides and references
+- [3D engine reference](game/ENGINE3D) -- e3d/1 calls, options,
+  RAM layout, camera, levels, things and HUD.
+- [Worlds and levels](game/WORLDS) -- W3D v1 .world text, W3D v2
+  Quake-style .map levels, textures and hc world.
+- [Your first game](game/FIRSTGAM) -- build TAG3D step by step
+  using only the public interfaces, then play it online.
+- [AI agent guide](game/AGENTKIT) -- concise playbook for an AI
+  agent building and testing an HC2000 game unaided.
+
+## Worked examples on the workstation
+| game | binary (C:/prog/games) | source |
+|---|---|---|
+| ROOM | ROOM.COM | C:/src/ROOM.ASM |
+| TAG3D | TAG3D.COM | C:/src/TAG3D.ASM |
+| LINKARNA | LINKARNA.COM | C:/src/LINKARNA.ASM |
+| FRAGHOLD | FRAGHOLD.COM | [FRAGHOLD](game/FRAGHOLD) |
+
+ROOM is the minimal viewer on e3d/1. TAG3D is the kit's online
+3D starter built solely on targets.inc, e3d/1, gamelink/1 and
+clock/1. FRAGHOLD is the full arena shooter on e3d/1 with W3D v2
+levels, sprites, weapons, HUD, X3 sound and bots.

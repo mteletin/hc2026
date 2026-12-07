@@ -538,23 +538,21 @@ e3d_planes:
 ; e3d_view_eye: E3D_VIEW = the camera; on a level, moved 1 unit into its
 ; cell from each of the cell's planes it lies on or (within the cells' 1/64
 ; tolerance) past. A unit looks through a portal only from behind its plane:
-; an eye in a portal's plane would see nothing through it.
+; an eye in a portal's plane would see nothing through it. The eye is worked
+; out in Q and written to E3D_VIEW once: E3D_VIEW never holds the camera
+; while the frame's eye is still being found.
 e3d_view_eye:
     LD HL,E3D_CAMX
-    LD DE,E3D_VIEWX
-    LD BC,6
-    LDIR
     LD A,(E3D_KIND)
     CP 2
-    RET NZ
-    LD HL,E3D_CAMX
+    JR NZ,e3d_ve_set      ; not a level: the camera
     LD DE,E3D_P_QX
     LD BC,6
     LDIR
     LD A,(E3D_CELL)
     CALL e3d_cell_entry
     CALL e3d_planes
-    RET Z
+    JR Z,e3d_ve_q
 e3d_ve_plane:
     CALL e3d_plane_side
     LD A,(E3D_P_MDOT+3)
@@ -567,7 +565,9 @@ e3d_ve_plane:
     LD HL,E3D_P_MCNT
     DEC (HL)
     JR NZ,e3d_ve_plane
+e3d_ve_q:
     LD HL,E3D_P_QX
+e3d_ve_set:
     LD DE,E3D_VIEWX
     LD BC,6
     LDIR

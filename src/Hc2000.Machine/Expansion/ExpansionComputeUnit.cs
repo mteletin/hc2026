@@ -55,8 +55,8 @@ public sealed partial class ExpansionComputeUnit
         ExpansionLifecycle.ServiceIdle or ExpansionLifecycle.WaitingMailbox or ExpansionLifecycle.WaitingOutput;
     internal bool MutableImage => Retired && Lifecycle is ExpansionLifecycle.ResetStopped or ExpansionLifecycle.ServiceIdle;
 
-    internal ExpansionComputeUnit(ushort id, ExpansionMemoryLease memory, string kind = "compute")
-    { Id = id; this.memory = memory; Kind = kind; core = new(bus); }
+    internal ExpansionComputeUnit(ushort id, ExpansionMemoryLease memory, string kind = "compute", CpuArchitecture architecture = CpuArchitecture.Z80)
+    { Id = id; this.memory = memory; Kind = kind; core = new(bus, architecture); }
     public FrontierState CaptureFrontier() => core.CaptureFrontier();
     public FrontierEffect PeekNextFrontier()
     {

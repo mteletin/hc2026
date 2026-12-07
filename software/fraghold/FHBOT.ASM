@@ -16,6 +16,7 @@
 BOT_EVERY   EQU 6             ; default (NORMAL) ticks between looks round
 BOT_REACT   EQU 9             ; default (NORMAL) ticks before firing at a new target
 BOT_TURN    EQU 40            ; default (NORMAL) max turn a tick (quarter steps)
+BOT_LOS     EQU 3             ; lines of sight the bots' look rounds draw in a tick
 
 ; Difficulty tables indexed by CFG_DIFF & 3: 0=EASY, 1=NORMAL, 2=HARD, 3=NIGHTMARE.
 ; Entry 1 (NORMAL) matches the baseline constants above.
@@ -49,7 +50,11 @@ bot_think:
     LD (IY+PL_IN+IN_TICK+1),H
     LD A,(IY+PL_ST)
     CP 1
-    RET NZ
+    JR Z,bt_alive
+    CALL bot_tried
+    LD (HL),0             ; a look round it had going ends with it
+    RET
+bt_alive:
     ; its target still there?
     LD A,(IY+PL_BTGT)
     CP 0xFF
@@ -257,8 +262,28 @@ bot_ledge:
     CCF                   ; no wall there: a ledge
     RET
 
-; bot_look: bot IY's target: the nearest living enemy it can see.
+; bot_tried: HL = where bot IY keeps whom its look round found hidden.
+bot_tried:
+    LD HL,G_TRIED
+    LD A,(IY+PL_NUM)
+    ADD A,L
+    LD L,A
+    RET NC
+    INC H
+    RET
+
+; bot_look: bot IY's target: the nearest living enemy it can see. Those in
+; reach are tried nearest first, and the first the world does not hide is
+; the one. A line of sight is up to 133 points of the world tried, and the
+; look rounds of all the bots draw at most BOT_LOS of them a tick: a round
+; that needs more goes on the next tick, past those it found hidden, so no
+; tick outgrows a frame for it.
 bot_look:
+    CALL bot_tried
+    LD A,(HL)
+    LD (G_TRY),A
+    OR A
+    JR NZ,bl_on           ; its round goes on: the same aim's error
     CALL rand
     LD B,A
     LD HL,bd_aim_m
@@ -271,87 +296,127 @@ bot_look:
     LD A,B
     SUB C
     LD (IY+PL_BAIM),A     ; its aim's error for a while (yaw steps)
-    LD A,0xFF
-    LD (G_SEEN),A
-    LD HL,1600
-    LD (G_SEEND),HL
-    ; Check current target first to tighten G_SEEND before scanning others
-    LD A,(IY+PL_BTGT)
-    CP 0xFF
-    JR Z,bl_scan
-    CALL pl_at
-    LD A,(IX+PL_ST)
-    CP 1
-    JR NZ,bl_scan
-    CALL bot_dist
-    LD DE,(G_SEEND)
-    OR A
-    SBC HL,DE
-    JR NC,bl_scan
-    ADD HL,DE
-    LD A,(IX+PL_INV)
-    OR (IX+PL_INV+1)
-    JR Z,bl_cvis
-    PUSH HL
-    LD DE,129
-    OR A
-    SBC HL,DE
-    POP HL
-    JR NC,bl_scan
-bl_cvis:
-    PUSH HL
-    PUSH IX
-    CALL bot_sees
-    POP IX
-    POP HL
-    JR C,bl_scan
-    LD (G_SEEND),HL
-    LD A,(IX+PL_NUM)
-    LD (G_SEEN),A
-bl_scan:
+bl_on:
+    ; each player's key in G_BLD: 2 x how far it is, its target's one less
+    ; (it wins a tie, as it always has), 0xFFFF when it is no candidate
     LD IX,PLAYERS
-    LD B,NPL
+    LD HL,G_BLD
+    LD BC,NPL << 8 | 1    ; C: its bit
 bl_one:
     PUSH BC
+    PUSH HL
+    LD DE,0xFFFF
     LD A,(IX+PL_ST)
     CP 1
-    JR NZ,bl_next
+    JR NZ,bl_put          ; not alive
     LD A,(IX+PL_NUM)
     CP (IY+PL_NUM)
-    JR Z,bl_next
-    CP (IY+PL_BTGT)
-    JR Z,bl_next          ; already checked above
+    JR Z,bl_put           ; itself
+    LD A,(G_TRY)
+    AND C
+    JR NZ,bl_put          ; found hidden earlier in the round
     CALL bot_dist         ; HL = how far
-    LD DE,(G_SEEND)
-    OR A
-    SBC HL,DE
-    JR NC,bl_next
-    ADD HL,DE
+    LD DE,0xFFFF
+    LD BC,-1600
+    PUSH HL
+    ADD HL,BC
+    POP HL
+    JR C,bl_put           ; 1,600 or more: out of reach
     ; invisible: not seen beyond 128
     LD A,(IX+PL_INV)
     OR (IX+PL_INV+1)
-    JR Z,bl_vis
-    PUSH HL
-    LD DE,129
+    JR Z,bl_key
+    LD A,H
     OR A
-    SBC HL,DE
-    POP HL
-    JR NC,bl_next
-bl_vis:
-    PUSH HL
-    PUSH IX
-    CALL bot_sees
-    POP IX
-    POP HL
-    JR C,bl_next          ; hidden
-    LD (G_SEEND),HL
+    JR NZ,bl_put
+    LD A,L
+    CP 129
+    JR NC,bl_put
+bl_key:
+    ADD HL,HL
+    INC HL
     LD A,(IX+PL_NUM)
-    LD (G_SEEN),A
-bl_next:
+    CP (IY+PL_BTGT)
+    JR NZ,bl_keyed
+    DEC HL
+bl_keyed:
+    EX DE,HL
+bl_put:
+    POP HL
+    LD (HL),E
+    INC HL
+    LD (HL),D
+    INC HL
     LD DE,PL_SIZE
     ADD IX,DE
     POP BC
+    RLC C
     DJNZ bl_one
+bl_try:
+    LD HL,G_BLD
+    LD BC,0xFFFF          ; the least key yet
+bl_min:
+    LD E,(HL)
+    INC HL
+    LD D,(HL)
+    INC HL
+    EX DE,HL
+    OR A
+    SBC HL,BC
+    JR NC,bl_more
+    ADD HL,BC
+    LD B,H
+    LD C,L
+    PUSH DE
+    POP IX                ; just past its key
+bl_more:
+    EX DE,HL
+    LD A,L
+    CP (G_BLD+2*NPL) & 255
+    JR NZ,bl_min
+    LD A,B
+    CP 0xFF
+    LD (G_SEEN),A
+    JR Z,bl_over          ; no one left: no one seen
+    LD HL,G_LOSLEFT
+    LD A,(HL)
+    OR A
+    JR Z,bl_later         ; no line of sight left this tick
+    DEC (HL)
+    PUSH IX
+    POP HL
+    DEC HL
+    LD (HL),0xFF          ; tried: no candidate now
+    DEC HL
+    LD (HL),0xFF
+    LD A,L
+    SUB G_BLD & 255
+    RRCA                  ; its player
+    LD (G_SEEN),A
+    CALL pl_at
+    CALL bot_sees
+    JR NC,bl_over         ; seen: the round is over
+    LD A,(G_SEEN)         ; hidden: noted, and the next nearest
+    LD B,A
+    INC B
+    XOR A
+    SCF
+bl_bit:
+    RLA
+    DJNZ bl_bit
+    LD HL,G_TRY
+    OR (HL)
+    LD (HL),A
+    JR bl_try
+bl_later:
+    LD (IY+PL_BSEE),0     ; the round goes on next tick
+    CALL bot_tried
+    LD A,(G_TRY)
+    LD (HL),A
+    RET
+bl_over:
+    CALL bot_tried
+    LD (HL),0
     LD A,(G_SEEN)
     CP (IY+PL_BTGT)
     RET Z

@@ -165,6 +165,76 @@ A program asks for 2.9 with the new BDOS calls:
 |     | program or MBASIC: HL = 1 Turbo, 2 MBASIC, |
 |     | 0 neither, or no X4 |
 
+## CP/M 3.9
+The CP/M 3 workstation runs CP/M 3.9: Digital Research's CP/M 3.1 with everything CP/M 2.9 adds, and
+this shell as CP/M 3's command line. It offers what 2.9 offers, and every CP/M 3 program runs as on
+CP/M 3.1: BDOS 12 still answers 0031h, which CP/M 3 programs test, and call 116 answers 39h with the
+same bits as on 2.9. VER, SYSINFO and the first line after a cold boot say CP/M 3.9 (3.1 COMPATIBLE).
+
+The same as on 2.9:
+- folders, the path, the built-in commands, the short names and ALIASES;
+- pipelines, redirection and command lists;
+- run and come back, with its time limit;
+- MODE, CLS and CLEAR, THEME, and the boot screen;
+- side processes (NAME &, PS, KILL, FG, OUT and PROC);
+- the X4 card's glue for Turbo Pascal and MBASIC.
+
+The calls 113 to 121 are 2.9's. The pipe's own call is 122, since 112 is CP/M 3's List Block.
+
+CP/M 3's own:
+- Programs have 0100h to A3FFh, the memory dBASE II needs. With MBASIC on the X4 card the glue takes
+A200h-A3FFh from it.
+- DIR alone is the shell's listing. DIR with an option in brackets, as DIR [FULL] or DIR [SIZE], runs
+CP/M 3's own DIR, which is LST.COM in C:/; LST runs it by its own name. Its full listing shows the
+files' dates: the C: keeps them.
+- DEVICE, in C:/, moves the console and the list device: CRT is the HC screen, VGA the X2 card's
+console.
+- A program with an RSX attached (made by GENCOM, as GET, PUT and SUBMIT are) loads through CP/M 3's
+own loader; every other program goes through the shell's, which leaves the whole memory to it.
+- CP/M 3's own programs are in C:/, as system files, so they run from every folder: DATE, DUMP, ED,
+ERASE, GENCOM, GET, HELP (with HELP.HLP), HEXCOM, PATCH, PIP, PUT, RENAME, SAVE, SET, SETDEF, SHOW,
+SID, SUBMIT and TYPE. SUBMIT, GET and PUT work with this shell as they do with CP/M 3's own.
+- DATE reads the PC's clock; DATE with a date and a time (DATE 11/23/96 12:34:00) sets the machine's
+own clock until the next cold start. Files on C: carry their creation and update dates (SET [CREATE=ON]
+and [UPDATE=ON] are already on), which DIR [FULL] and SHOW show.
+
+Where the shell and CP/M 3 have the same name, the shell's own command runs: TYPE, ERA, REN, SAVE,
+USER and DIR. CP/M 3's programs are reached past it:
+- with the drive before the name, as C:TYPE NAME [PAGE] or C:SAVE;
+- by their own longer names, ERASE and RENAME;
+- for DIR, with an option in brackets, which runs CP/M 3's DIR (LST).
+
+The 3.9 C: has 2.9's folders, and these files:
+
+| folder | what is there |
+|---|---|
+| / | CP/M 3.9 (CPM3IMG.000, the shell CCP.COM, the |
+|   | boot screen BOOTSCR.SYS, FOLDERS.CFG), LST, |
+|   | DEVICE, CP/M 3's own programs (above), and |
+|   | CP/NET's NETINST, NETLOGIN, NETMAP |
+| /bin | AGENT, CURL, FM, FOLDERS, HCASM, HCWLD, MAPED, |
+|      | MKDIR, PROC, READ, RMDIR, SPRITE, SSH, SYSINFO, |
+|      | THEME, TPC, TPE, TRACKER, WEB, XJOB |
+| /sbin | BOOTSCR, NETX6 |
+| /prog/aud | TRACKER's DEMO4.MOD and DEMO6.XM |
+| /prog/games | ROOM with its worlds (ROOM, HOUSE, KEEP, |
+|             | LOOK), TAG3D with its own, and WORLD |
+
+FM, READ and WEB are the same programs as on 2.9: they keep their lists and tables in paged RAM,
+so they fit either system's memory. READ alone opens the index in D:/docs; with only the 3.9 C:,
+READ NAME.HCD opens a document of the current folder.
+
+Not there, and why:
+- CCP and SHELL: on 3.9 this shell is CP/M 3's command line itself, with no classic one to switch to.
+- UPDATE, TAPEINIT, MFMT, HDFMT, DRVSEL and X2INST: they set up CP/M 2.2's BIOS (its drives, M:,
+the tape volume, the VGA console); CP/M 3.9's BIOS does all of that itself.
+- The CP/M 2.2 programs of 2.9's C: (PIP, STAT, D, DDT, LOAD, MBASIC, SUBMIT, XSUB): CP/M 3's own
+PIP, SUBMIT, SID, SHOW, SET and HEXCOM take their place; STAT, LOAD and XSUB are CP/M 2.2's own. D,
+DDT and MBASIC run on 3.9 from any disk (MBASIC with the X4 card's glue).
+
+Not there yet:
+- FRAGHOLD: it is larger than 3.9's programs' memory itself (41 KiB); CP/M 3 says it cannot load it.
+
 ## Run and come back
 A program can run any command on the machine and get its output back, which is how the machine's
 coding agent uses the machine's own programs as its tools. It calls 118 with DE at two lines, each

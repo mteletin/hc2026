@@ -1,0 +1,47 @@
+# MAPED: graphical 3D room and level editor
+
+MAPED is a mouse-driven top-down 3D level editor running on the
+[X2 VGA card](dev/X2) (Mode 1, 640 x 480, 256 colours) with
+[the mouse](dev/MOUSE). Draw rooms, punch doorways, place the player
+start and build playable W3D v1 levels in one click.
+
+## Starting it
+```
+MAPED            edit MYMAP (opens with 3-room demo)
+MAPED DUNGEON    create or build DUNGEON.WLD / .W3D
+```
+
+## Drawing a level
+The blueprint grid is 24 x 24 cells at 128 world units per cell
+(+X east, +Z north), ensuring every room and doorway meets the 3D
+engine's clearance rules automatically.
+
+| tool | how to use |
+|---|---|
+| 1 ROOM | click and drag on grid to create a room |
+| 2 DOOR | click a room cell touching another room |
+| 3 START | click inside a room to place player start |
+| 4 SELECT | click a room to edit its theme and height |
+| FLOOR -/+ | lower or raise selected room floor (32u) |
+| CEIL -/+ | lower or raise selected room ceiling (32u) |
+| R ROTATE | rotate player start yaw by 45 deg (or RMB) |
+
+## Themes and building
+Pick from six built-in room themes in the right panel (Brick, Stone,
+Moss, Wood, Sand, Metal). Each theme pairs colours with procedural
+32 x 32 textures (bricks, checks, stripes).
+
+| key | action |
+|---|---|
+| NEW / N | clear the blueprint |
+| DEMO / D | load the 3-room castle starter map |
+| SAVE / S | write NAME.WLD text for [HCWLD](cpm/HCWLD) |
+| BUILD / B | save NAME.WLD and build NAME.W3D |
+| DEL / X | delete the last room and its doors |
+| QUIT / Q | exit cleanly to CP/M (Esc / EDIT) |
+
+After clicking **BUILD W3D**, quit and walk inside your level right
+away with `ROOM MYMAP.W3D`.
+
+## Source
+`C:/src/MAPED.ASM` builds on the machine with `HCASM MAPED V2`.

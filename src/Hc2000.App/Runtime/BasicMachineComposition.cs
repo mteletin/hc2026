@@ -868,8 +868,9 @@ public static class BasicMachineComposition
         var keyboard = new KeyboardMatrix();
         var ula = new Ula(memory, keyboard, scheduler, clock, 2, profile.Video);
         observeUla?.Invoke(ula);
-        // Empty at first boot; mounted media survives Reset. Instant remains false.
-        var floppy = new FloppyController(scheduler, 100, driveA, driveB);
+        // Empty at first boot; mounted media survives Reset. Instant remains false. The board's mechanics follow the
+        // main CPU's clock, live switches included: at a turbo clock the ROM's counted waits still find the drive.
+        var floppy = new FloppyController(scheduler, 100, driveA, driveB, cpuClock: adapter);
         slot.Publish(floppy);
         var driveLatch = new PortDevice(
             read: (_, _) => floppy.ReadLatch(),
@@ -940,7 +941,7 @@ public static class BasicMachineComposition
         if (profile.Extended)
         {
             expansionArena = memory.EnableExpansionArena(profile);
-            expansionRoot = new(expansionArena, x5 ? profile.ExpansionDriverCount : 0);
+            expansionRoot = new(expansionArena, x5 ? profile.ExpansionDriverCount : 0, profile.SideCpuArchitecture);
             // The side Z80s start at the machine's clock (hc2000-speed-140-turbo-280); a program may still set a
             // unit's own (SET UNIT CLOCK).
             expansionRoot.SetUnitClocks(profile.MainCpuTarget);
@@ -956,6 +957,8 @@ public static class BasicMachineComposition
             expansionRoot.Mouse = new ExpansionMouse(rowInterrupt);
             // The game link device lives on the row (hc2000-game-link): every machine with the row has it.
             expansionRoot.GameLink = new ExpansionGameLink(rowInterrupt);
+            // The world card lives on the row (hc2000-open-world): host-side DMA streaming into the level store.
+            expansionRoot.WorldCard = new ExpansionWorldCard(expansionArena, expansionRoot.AnyComputeUnitMapsStorePage);
             x0 = new ExpansionX0(memory, scheduler);
             expansionRoot.Dma = x0.Dma;
             x0.Dma.OnLentPageSettled = (cardId, page) => expansionArena.EndLentPage(cardId, page);
@@ -991,7 +994,7 @@ public static class BasicMachineComposition
                 observeX6?.Invoke(x6!);
             }
             mappings = ExpansionIoProfile.Compose(profile, memory, mappings, expansionRoot);
-            mappings = [.. mappings, .. expansionRoot.Mouse.Mappings(), .. expansionRoot.GameLink.Mappings()];
+            mappings = [.. mappings, .. expansionRoot.Mouse.Mappings(), .. expansionRoot.GameLink.Mappings(), .. expansionRoot.WorldCard.Mappings()];
             if (profile.CpNet)
             {
                 var cpnet = new CpNetX0Card(x0!);
@@ -1025,8 +1028,17 @@ public static class BasicMachineComposition
             profile.Name == MachineProfile.Hc2000V2BankedCpm3V1.Name ||
             MachineProfile.IsFullWorkstation(profile.Name);
         cpu = cpmColdEntry
-            ? new CpuZ80(timedBus, new Hc2000.Z80.Registers { AF = 0xffff, PC = 0xf800, SP = 0x7ffe, IM = 2, I = 0xfe })
-            : new CpuZ80(timedBus);
+            ? new CpuZ80(timedBus, new Hc2000.Z80.Registers { AF = 0xffff, PC = 0xf800, SP = 0x7ffe, IM = 2, I = 0xfe }, profile.MainCpuArchitecture)
+            : new CpuZ80(timedBus, profile.MainCpuArchitecture);
+        if (cpu.Z180 is { } z180State)
+        {
+            z180State.PreserveHc2000ClassicPorts = true;
+            memory.AttachZ180Mmu(z180State);
+        }
+        if (cpu.Ez80 is { } ez80State)
+        {
+            memory.AttachEz80(ez80State);
+        }
         // The out parameter cannot be captured in the lambdas below; use the same instance via a local.
         var newCpu = cpu;
         timedBus.Attach(cpu);
@@ -1114,6 +1126,13 @@ public sealed class PreparedBasicMachine
         // Preserve the same trusted paged no-policy selection through every App factory.
         // An explicit caller policy still wins; nonpaged composition retains Default.
         SnapshotPolicy = snapshotPolicy ?? (roms.Profile.Memory.RamPaged is null ? HcsWavPolicy.Default : null);
+    }
+
+    public PreparedBasicMachine WithCpuArchitecture(Hc2000.Z80.CpuArchitecture main, Hc2000.Z80.CpuArchitecture side = Hc2000.Z80.CpuArchitecture.Z80)
+    {
+        var updatedProfile = Roms.Profile with { MainCpuArchitecture = main, SideCpuArchitecture = side };
+        updatedProfile.Validate();
+        return new((updatedProfile, Roms.Basic, Roms.Cpm, Roms.If1), InitialHdd, ColdAdmission, SnapshotPolicy, X2Vga, X3Sound, X4Math, X6Net);
     }
 }
 

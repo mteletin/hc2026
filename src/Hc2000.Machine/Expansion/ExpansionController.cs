@@ -23,6 +23,17 @@ public sealed partial class ExpansionController : IOriginPortDevice, IPortOrigin
     /// rows the composition adds, and its state rides in the root's snapshot.</summary>
     public ExpansionMouse? Mouse { get; set; }
     public ExpansionGameLink? GameLink { get; set; }
+    /// <summary>The open-world DMA streaming card on the expansion row (hc2000-open-world; bit 27).</summary>
+    public ExpansionWorldCard? WorldCard { get; set; }
+
+    /// <summary>True if any compute unit (1..16) currently maps <paramref name="storePage"/> in one of its 4 slots.</summary>
+    internal bool AnyComputeUnitMapsStorePage(int storePage)
+    {
+        var count = Math.Min(units.Length, ExpansionArena.ComputeCount);
+        for (var i = 0; i < count; i++)
+            if (units[i].MapsStorePage(storePage)) return true;
+        return false;
+    }
 
     /// <summary>Called with the unit's id before an operation that reads or changes a unit's execution (the frontier
     /// driver rolls back a burst that ran past the request's time).</summary>
@@ -57,7 +68,7 @@ public sealed partial class ExpansionController : IOriginPortDevice, IPortOrigin
     private byte pendingOperation;
     private ExpansionResult lastResult;
 
-    public ExpansionController(ExpansionArena arena, int driverCount = 0)
+    public ExpansionController(ExpansionArena arena, int driverCount = 0, Z80.CpuArchitecture sideCpu = Z80.CpuArchitecture.Z80)
     {
         ArgumentNullException.ThrowIfNull(arena);
         if (driverCount is < 0 or > ExpansionArena.DriverCount) throw new ArgumentOutOfRangeException(nameof(driverCount),
@@ -66,7 +77,8 @@ public sealed partial class ExpansionController : IOriginPortDevice, IPortOrigin
         if (driverCount != 0) arena.EnableDriverRoster();
         units = new ExpansionComputeUnit[ExpansionArena.ComputeCount + driverCount];
         for (ushort id = 1; id <= units.Length; id++)
-            units[id - 1] = new(id, arena.Acquire(id), id <= ExpansionArena.ComputeCount ? "compute" : "driver");
+            units[id - 1] = new(id, arena.Acquire(id), id <= ExpansionArena.ComputeCount ? "compute" : "driver",
+                id <= ExpansionArena.ComputeCount ? sideCpu : Z80.CpuArchitecture.Z80);
         mappings = Array.AsReadOnly(new PortMapping[]
         {
             new(0x7bfd, 0xffff, this, PortAccess.ReadWrite), new(0x7afd, 0xffff, this, PortAccess.ReadWrite),
@@ -538,6 +550,8 @@ public sealed partial class ExpansionController : IOriginPortDevice, IPortOrigin
             var unit = units[id - 1];
             if (unit.Runnable || tick < unit.LastMasterTick) { Emit(ExpansionResult.Busy); return; }
         }
+        // The store is this program's now: the world card gives up its pages there (hc2000-open-world).
+        WorldCard?.ReleaseStore();
         arena.WriteStore(at, data[8..]);
         Emit(ExpansionResult.Accepted);
     }
@@ -568,6 +582,7 @@ public sealed partial class ExpansionController : IOriginPortDevice, IPortOrigin
             var unit = units[id - 1];
             if (unit.Runnable || tick < unit.LastMasterTick) { Emit(ExpansionResult.Busy); return; }
         }
+        WorldCard?.ReleaseStore();
         if (gatherScratch is null || gatherScratch.Length < size) gatherScratch = new byte[size];
         var elemBuf = gatherScratch.AsSpan(0, size);
         for (var i = 0; i < selectedCount; i++)
@@ -709,6 +724,9 @@ public sealed partial class ExpansionController : IOriginPortDevice, IPortOrigin
         else if (latched <= units.Length)
         {
             var unit = units[latched - 1]; var grant = arena.GetGrant(latched); next[2] = (byte)unit.Lifecycle;
+            // Byte 3 bit 0 (hc2000-side-processes): a process holds the unit (ATTACHed to an output page), so a program
+            // that takes every unit (the 3D engine's) leaves it alone instead of resetting it.
+            if (ProcessPage(latched) != 0) next[3] = 1;
             BinaryPrimitives.WriteUInt64LittleEndian(next.AsSpan(16), grant.ResourceEpoch);
             BinaryPrimitives.WriteUInt64LittleEndian(next.AsSpan(24), unit.ExecutionEpoch);
             BinaryPrimitives.WriteUInt64LittleEndian(next.AsSpan(32), grant.MapEpoch);

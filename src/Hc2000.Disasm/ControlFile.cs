@@ -87,7 +87,7 @@ public sealed class ControlFile
         if (text.StartsWith("0x", StringComparison.OrdinalIgnoreCase)) text = text[2..];
         else if (text.StartsWith('$')) text = text[1..];
         if (text.EndsWith('h') || text.EndsWith('H')) text = text[..^1];
-        if (!int.TryParse(text, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var value) || value is < 0 or > 65535)
+        if (!int.TryParse(text, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var value) || value is < 0 or > 0xFFFFFF)
             throw new FormatException("Invalid hexadecimal address: " + text);
         return value;
     }

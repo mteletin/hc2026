@@ -2417,6 +2417,30 @@ DoDw:
     JR NC,.operand
     RET
 
+; DL / DW24 / DEFL: 24-bit little-endian values (eZ80)
+DoDl:
+    CALL ArgsBegin
+    LD DE,Operand1
+    CALL NextOperand
+    JR C,NoData
+.operand:
+    LD HL,Operand1
+    CALL Eval
+    PUSH DE
+    PUSH HL
+    LD A,L
+    CALL Emit
+    POP HL
+    LD A,H
+    CALL Emit
+    POP DE
+    LD A,E
+    CALL Emit
+    LD DE,Operand1
+    CALL NextOperand
+    JR NC,.operand
+    RET
+
 ; DS count[,fill]
 DoDs:
     CALL ArgsBegin
@@ -2760,6 +2784,57 @@ DoEndPatch:
 .errWithout:
     LD HL,MsgEndWithout
     JP Error
+
+DoCpu:
+    LD HL,(ArgPtr)
+    CALL SkipSpace
+    LD A,(HL)
+    OR A
+    JR Z,.badCpu
+    LD DE,WordBuf
+    LD B,0
+.cpuCopy:
+    LD A,(HL)
+    OR A
+    JR Z,.cpuEnd
+    CP ' '
+    JR Z,.cpuEnd
+    CP 9
+    JR Z,.cpuEnd
+    CP 'a'
+    JR C,.cpuUp
+    CP 'z'+1
+    JR NC,.cpuUp
+    SUB 32
+.cpuUp:
+    LD (DE),A
+    INC HL
+    INC DE
+    INC B
+    LD A,B
+    CP 16
+    JR C,.cpuCopy
+    JR .badCpu
+.cpuEnd:
+    LD A,B
+    LD (WordLen),A
+    LD HL,CpuNames
+    CALL FindWord
+    RET Z
+.badCpu:
+    LD HL,MsgOperands
+    JP Error
+
+CpuNames:
+    DB 3,"Z80"
+    DW 0
+    DB 4,"Z180"
+    DW 0
+    DB 7,"HD64180"
+    DW 0
+    DB 4,"EZ80"
+    DW 0
+    DB 0
 
 ; ---------------------------------------------------------------------------
 ; The output: the bytes in rising order of address, straight to the file.
@@ -3300,6 +3375,14 @@ Directives:
     DW DoPatch
     DB 8,"ENDPATCH"
     DW DoEndPatch
+    DB 3,"CPU"
+    DW DoCpu
+    DB 2,"DL"
+    DW DoDl
+    DB 4,"DW24"
+    DW DoDl
+    DB 4,"DEFL"
+    DW DoDl
     DB 0
 
 MsgUsage:       DB "HCASM NAME [V1|V2]   assembles NAME.ASM to NAME.COM",13,10

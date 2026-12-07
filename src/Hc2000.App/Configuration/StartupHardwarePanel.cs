@@ -79,7 +79,8 @@ public sealed partial class StartupHardwarePanel : UserControl
 
     private readonly Dictionary<string, RadioButton> picks = new(StringComparer.Ordinal);
     private readonly Dictionary<string, RadioButton> turboPicks = new(StringComparer.Ordinal);
-    private readonly StackPanel turboRow, turboSegments, extraOptions, extraDetails, driverRow;
+    private readonly Dictionary<string, RadioButton> cpuArchPicks = new(StringComparer.OrdinalIgnoreCase);
+    private readonly StackPanel turboRow, turboSegments, cpuArchRow, cpuArchSegments, extraOptions, extraDetails, driverRow;
     private readonly ComboBox driverCount;
     private readonly CheckBox x2Vga, x3Sound, x4Math, x6Net, x6Gateway;
     private readonly TextBlock turboUnavailable, turboReset, title, description, commandLine;
@@ -90,6 +91,7 @@ public sealed partial class StartupHardwarePanel : UserControl
     private bool hardwareWide;
     private string? selectedProfile;
     private int selectedTurbo = 1;
+    private string selectedCpuArch = "z80";
     private int selectedDriverCount;
     private bool selectedX2Vga;
     private bool selectedX3Sound;
@@ -147,6 +149,8 @@ public sealed partial class StartupHardwarePanel : UserControl
         extraDetails = Part<StackPanel>("ExtraDetails");
         turboRow = Part<StackPanel>("TurboRow");
         turboSegments = Part<StackPanel>("TurboSegments");
+        cpuArchRow = Part<StackPanel>("CpuArchRow");
+        cpuArchSegments = Part<StackPanel>("CpuArchSegments");
         driverRow = Part<StackPanel>("DriverRow");
         driverCount = Part<ComboBox>("DriverCount");
         x2Vga = Part<CheckBox>("X2Vga");
@@ -197,6 +201,14 @@ public sealed partial class StartupHardwarePanel : UserControl
             turboPicks[value] = segment;
             turboSegments.Children.Add(segment);
         }
+        foreach (var (arch, label) in new[] { ("z80", "Z80 (NMOS)"), ("z180", "Z180 (HD64180)"), ("ez80", "eZ80 (24-bit ADL)") })
+        {
+            var segment = new RadioButton { Name = "cpuarch-" + arch, GroupName = "StartupCpuArch", Content = label, Classes = { "segment" } };
+            var captured = arch;
+            segment.IsCheckedChanged += (_, _) => { if (segment.IsChecked == true) OnCpuArch(captured); };
+            cpuArchPicks[arch] = segment;
+            cpuArchSegments.Children.Add(segment);
+        }
         copyCommandLine = Part<Button>("CopyCommandLine");
         copyCommandLine.Click += async (_, _) =>
         {
@@ -209,6 +221,8 @@ public sealed partial class StartupHardwarePanel : UserControl
             selectedProfile = initial.Profile;
             selectedTurbo = TurboValues(initial.Profile).Contains(initial.CpuTurboMultiplier.ToString(CultureInfo.InvariantCulture))
                 ? initial.CpuTurboMultiplier : 1;
+            selectedCpuArch = !MachineProfile.IsFullWorkstation(initial.Profile) ? "z80"
+                : initial.CpuArchitecture.ToLowerInvariant() is "z180" or "ez80" ? initial.CpuArchitecture.ToLowerInvariant() : "z80";
             selectedDriverCount = initial.ExpansionDriverCount is >= 0 and <= 8 ? initial.ExpansionDriverCount : 0;
             selectedX2Vga = initial.X2Vga;
             selectedX3Sound = initial.X3Sound;
@@ -246,6 +260,7 @@ public sealed partial class StartupHardwarePanel : UserControl
     /// An unsupported stored profile stays unchanged until a machine is picked, and then refuses at Validate as before.</summary>
     public MachineConfiguration ApplyTo(MachineConfiguration draft) =>
         userChanged && selectedProfile is not null ? draft with { Profile = selectedProfile, CpuTurboMultiplier = selectedTurbo,
+            CpuArchitecture = MachineProfile.IsFullWorkstation(selectedProfile) ? selectedCpuArch : "z80",
             ExpansionDriverCount = selectedDriverCount, X2Vga = selectedX2Vga, X3Sound = selectedX3Sound, X4Math = selectedX4Math,
             X6Net = selectedX6Net, NetworkGateway = selectedX6Net && selectedX6Gateway } : draft;
 
@@ -322,6 +337,15 @@ public sealed partial class StartupHardwarePanel : UserControl
         Changed?.Invoke(this, EventArgs.Empty);
     }
 
+    private void OnCpuArch(string arch)
+    {
+        if (seeding || string.Equals(arch, selectedCpuArch, StringComparison.OrdinalIgnoreCase)) return;
+        selectedCpuArch = arch;
+        userChanged = true;
+        Refresh();
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
+
     private void OnPicked(string profile)
     {
         if (seeding) return;
@@ -340,6 +364,8 @@ public sealed partial class StartupHardwarePanel : UserControl
         if (profile == "hc2000-v2-paged-expansion-x5-hdd-guest-v1")
             selectedX2Vga = selectedX3Sound = false;
         if (!TurboValues(profile).Contains(selectedTurbo.ToString(CultureInfo.InvariantCulture))) selectedTurbo = 1;
+        // The Z180 and the eZ80 are offered where they are checked: the full workstation and the CP/M 3.9 workstations.
+        if (!MachineProfile.IsFullWorkstation(profile)) selectedCpuArch = "z80";
         turboReset.IsVisible = turboBefore != 1 && selectedTurbo == 1;
         userChanged = true;
         Refresh();
@@ -356,6 +382,7 @@ public sealed partial class StartupHardwarePanel : UserControl
             if (selectedProfile is null)
             {
                 turboRow.IsVisible = turboUnavailable.IsVisible = false;
+                cpuArchRow.IsVisible = false;
                 driverRow.IsVisible = false;
                 title.Text = "No machine chosen";
                 commandLine.Text = "";
@@ -378,6 +405,9 @@ public sealed partial class StartupHardwarePanel : UserControl
             x6Gateway.IsEnabled = selectedX6Net;
             turboRow.IsVisible = values.Count > 1;
             turboUnavailable.IsVisible = values.Count <= 1;
+            cpuArchRow.IsVisible = MachineProfile.IsFullWorkstation(selectedProfile);
+            foreach (var (arch, segment) in cpuArchPicks)
+                segment.IsChecked = string.Equals(arch, selectedCpuArch, StringComparison.OrdinalIgnoreCase);
             foreach (var (value, segment) in turboPicks)
             {
                 segment.IsVisible = values.Contains(value);

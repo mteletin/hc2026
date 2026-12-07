@@ -28,9 +28,12 @@
 ; Interface:   FolderBdos: the BDOS entry (C = function, DE = parameter;
 ;              returns A, HL and B as the BDOS does). A call without a folder
 ;              mark goes straight on with C and DE as the caller left them; it
-;              clobbers only A, F and HL, which the BDOS does not read. The
-;              folder paths run on their own 48-byte stack. BDOS 1, 9, 15,
-;              16, 25, 32 and the caller's own call.
+;              clobbers only A, F and HL, which the BDOS does not read (B
+;              too for a workstation read inside its extent). The folder
+;              paths run on their own 48-byte stack; 32 on the workstation,
+;              whose deepest path holds 8 and an interrupt 8 more
+;              (FullWorkstationGuestTests.FolderStack). BDOS 1, 9, 15, 16, 25,
+;              32 and the caller's own call.
 ; Provenance:  house code (hc2000-emu). The user-0 rule is CP/M 3's
 ;              (Programmer's Guide: BDOS function 15, and the interface
 ;              attributes f7'/f8' that refuse writes).
@@ -77,7 +80,11 @@ FolderBdosMarked:
     CP 16
     JR Z,FolderBdosInFolder
     CP 20
+IF FolderBootInit
+    JR Z,FolderBdosReadSeq
+ELSE
     JR Z,FolderBdosInFolder
+ENDIF
     CP 33
     JR Z,FolderBdosInFolder
     CP 35
@@ -104,6 +111,23 @@ FolderBdosNamed:
     AND 0x0F
     LD (FolderBdosSearch),A
     JR FolderBdosInFolder
+IF FolderBootInit
+; Workstation BDOS 20 inside the current extent (CR < RC) never reads the
+; directory, never inspects the user number, and never overwrites FCB+8/13:
+; skip the user-switch round trip straight into the paged BDOS stub.
+FolderBdosReadSeq:
+    PUSH HL
+    INC HL
+    INC HL
+    LD B,(HL)
+    LD HL,32
+    ADD HL,DE
+    LD A,(HL)
+    CP B
+    POP HL
+    JR C,FolderBdosNext
+    JR FolderBdosInFolder
+ENDIF
 FolderBdosWrite:
     PUSH HL
     LD HL,8
@@ -138,7 +162,11 @@ FolderBdosCall:
 FolderBdosSearchNext:
     LD A,(FolderBdosSearch)
     CP 0xFF
+IF FolderBootInit
+    JP Z,FolderBdosNext
+ELSE
     JR Z,FolderBdosNext
+ENDIF
     OR 0x40
     LD (FolderBdosMark),A
     XOR A
@@ -341,5 +369,9 @@ FolderBdosSearch: DB 0xFF
 ; FolderBdosScratch: the FCB the marks of a search-next go to (it has none).
 FolderBdosScratch: DEFS 14,0
 FolderBdosCopy: DEFS 33,0
+IF FolderBootInit
+FolderBdosStack: DEFS 32,0
+ELSE
 FolderBdosStack: DEFS 48,0
+ENDIF
 FolderBdosStackTop:

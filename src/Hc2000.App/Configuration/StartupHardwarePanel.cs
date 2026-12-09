@@ -63,7 +63,7 @@ public sealed partial class StartupHardwarePanel : UserControl
     }
 
     /// <summary>The command-line flags that build the same machine (text overlay is a display choice, not hardware).</summary>
-    public static string CommandLine(string profile, int turbo = 1, int driverCount = 0, bool x2Vga = false, bool x3Sound = false, bool x4Math = false, bool x6Net = false)
+    public static string CommandLine(string profile, int turbo = 1, int driverCount = 0, bool x2Vga = false, bool x3Sound = false, bool x4Math = false, bool x6Net = false, string cpuArchitecture = "z80")
     {
         if (profile is "hc2000-v2-hdd-cpm3-v1" or "hc2000-v2-banked-cpm3-v1" || MachineProfile.IsCpm3Workstation(profile)) return ""; // Startup profiles only; --cpm-cold-boot selects CP/M 2.2.
         var set = CapabilityCatalog.FromProfile(profile, cpuTurbo: turbo, driverCount: driverCount, x2Vga: x2Vga, x3Sound: x3Sound, x4Math: x4Math, x6Net: x6Net) ?? throw new ArgumentException("Unknown profile " + profile, nameof(profile));
@@ -74,6 +74,10 @@ public sealed partial class StartupHardwarePanel : UserControl
             if (!row.TakesValue) { if (value == "true") flags.Add("--" + row.Name); }
             else if (value != row.Default || row.Name == "driver-z80") flags.Add("--" + row.Name + " " + value);
         }
+        if (MachineProfile.IsFullWorkstation(profile) &&
+            cpuArchitecture.ToLowerInvariant() is "z180" or "ez80" &&
+            !string.Equals(cpuArchitecture, "z80", StringComparison.OrdinalIgnoreCase))
+            flags.Add("--cpu " + cpuArchitecture.ToLowerInvariant());
         return string.Join(' ', flags);
     }
 
@@ -426,7 +430,7 @@ public sealed partial class StartupHardwarePanel : UserControl
                 && !MachineProfile.IsCpm3Workstation(selectedProfile);
             copyCommandLine.IsEnabled = hasCommandLine;
             commandLine.Text = !hasCommandLine ? "Select this profile here: it starts from its prepared raw C: image (Media can swap it)."
-                : CommandLine(selectedProfile, selectedTurbo, selectedDriverCount, selectedX2Vga, selectedX3Sound, selectedX4Math, selectedX6Net) is { Length: > 0 } flags ? flags : "(no flags: the default machine)";
+                : CommandLine(selectedProfile, selectedTurbo, selectedDriverCount, selectedX2Vga, selectedX3Sound, selectedX4Math, selectedX6Net, selectedCpuArch) is { Length: > 0 } flags ? flags : "(no flags: the default machine)";
         }
         finally { seeding = wasSeeding; }
     }

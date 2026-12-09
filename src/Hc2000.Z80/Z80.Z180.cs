@@ -874,6 +874,8 @@ public sealed partial class Z80
         public void Write(ushort port, byte value) => handler.Write(port, value);
     }
 
+    internal IBus InternalBus => bus;
+
     internal int RunPagedZ180Interface(PagedMemory pages, long tStatesLimit, int maxInstructions, IPagedPortHandler ownPort) =>
         RunPagedZ180(pages, tStatesLimit, maxInstructions, new InterfacePagedPortHandler(ownPort));
 

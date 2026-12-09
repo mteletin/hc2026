@@ -22,8 +22,11 @@ OpdIx       EQU 4         ; it fits (IX+d)
 OpdIy       EQU 8         ; it fits (IY+d)
 OpdParenVal EQU 16        ; it fits (n) and (nn)
 OpdBare     EQU 32        ; it fits n, nn and e
+OpdBareIx   EQU 64        ; it fits IX+d
+OpdBareIy   EQU 128       ; it fits IY+d
 
 Instruction:
+    CALL SplitEz80Suffix
     LD HL,OpMnemonics
     CALL FindWord
     JR Z,.known
@@ -115,10 +118,22 @@ Instruction:
     RRCA
     RRCA
     AND 7
-    LD (InsLen),A
     LD C,A
     LD B,0
     LD DE,InsBytes
+    LD A,(HasSuffix)
+    OR A
+    JR Z,.nosuf
+    LD A,(SuffixPrefix)
+    LD (DE),A
+    INC DE
+    LD A,C
+    INC A
+    JR .setlen
+.nosuf:
+    LD A,C
+.setlen:
+    LD (InsLen),A
     LDIR
     LD (SlotPtr),HL
     LD A,(EntryHead)
@@ -146,19 +161,67 @@ Instruction:
     CALL SlotValue        ; the value of the operand the slot comes from
     LD A,(SlotByte)
     AND 3
-    JR Z,.byte
+    JP Z,.byte
     DEC A
-    JR Z,.word
+    JP Z,.word
     DEC A
-    JR Z,.displacement
-    LD DE,(Logical)       ; relative: from the address after the instruction,
-    OR A                  ; in 16 bits, so a jump may go round the end of memory
-    SBC HL,DE
-    LD A,(InsLen)
-    LD E,A
-    LD D,0
+    JP Z,.displacement
+    ; Relative jump e: target (DEHL) - (Logical + InsLen)
+    LD A,(CpuArch)
+    CP 2
+    JR NZ,.rel16
+    LD A,(AdlMode)
     OR A
-    SBC HL,DE
+    JR Z,.rel16
+    PUSH BC
+    LD BC,(Logical)
+    OR A
+    SBC HL,BC
+    PUSH HL
+    EX DE,HL
+    LD BC,(Logical+2)
+    SBC HL,BC
+    EX DE,HL
+    POP HL
+    LD A,(InsLen)
+    LD C,A
+    LD B,0
+    OR A
+    SBC HL,BC
+    JR NC,.relNoBorrow
+    DEC DE
+.relNoBorrow:
+    POP BC
+    LD A,(Pass)
+    OR A
+    JP Z,.low
+    LD A,D
+    OR E
+    OR H
+    JR NZ,.relBack32
+    BIT 7,L
+    JP Z,.low
+.far:
+    LD HL,MsgRelative
+    JP Error
+.relBack32:
+    LD A,D
+    AND E
+    AND H
+    INC A
+    JR NZ,.far
+    BIT 7,L
+    JR Z,.far
+    JP .low
+.rel16:
+    LD BC,(Logical)       ; relative: from the address after the instruction,
+    OR A                  ; in 16 bits, so a jump may go round the end of memory
+    SBC HL,BC
+    LD A,(InsLen)
+    LD C,A
+    LD B,0
+    OR A
+    SBC HL,BC
     LD A,(Pass)
     OR A
     JR Z,.low
@@ -167,9 +230,7 @@ Instruction:
     JR NZ,.backwards
     BIT 7,L
     JR Z,.low
-.far:
-    LD HL,MsgRelative
-    JP Error
+    JR .far
 .backwards:
     INC A
     JR NZ,.far
@@ -207,12 +268,24 @@ Instruction:
     LD (HL),A
     JP .slot
 .word:
+    PUSH DE
     PUSH HL
     CALL .place
-    POP DE
-    LD (HL),E
+    POP BC
+    LD (HL),C
     INC HL
-    LD (HL),D
+    LD (HL),B
+    POP DE
+    LD A,(CpuArch)
+    CP 2
+    JP NZ,.slot
+    LD A,(EffectiveIl)
+    OR A
+    JP Z,.slot
+    INC HL
+    LD (HL),E
+    LD HL,InsLen
+    INC (HL)
     JP .slot
 .place:
     PUSH AF               ; HL = where the slot goes in the encoding
@@ -220,6 +293,9 @@ Instruction:
     RRCA
     RRCA
     AND 3
+    LD B,A
+    LD A,(HasSuffix)
+    ADD A,B
     LD E,A
     LD D,0
     LD HL,InsBytes
@@ -314,7 +390,14 @@ Classify:
     LD (OpdSize),A
     LD HL,(OpdText)
     CALL FixedFind
-    JR NC,.fixed
+    JR C,.notfixed
+    CP OpFormMb
+    JR NZ,.fixed
+    LD A,(CpuArch)
+    CP 2
+    LD A,OpFormMb
+    JR Z,.fixed
+.notfixed:
     LD A,0xFF
 .fixed:
     LD C,A
@@ -331,11 +414,46 @@ Classify:
     JR Z,.open
     LD A,C
     INC A
-    JR Z,.bare
+    JR Z,.notreg
     LD B,OpdRegister
-    JP .classified
-.bare:
+    JR .checkBareIdx
+.notreg:
     LD B,OpdBare
+.checkBareIdx:
+    LD A,(OpdSize)
+    CP 2
+    JP C,.classified
+    LD HL,(OpdText)
+    LD A,(HL)
+    CALL Upper
+    CP 'I'
+    JP NZ,.classified
+    INC HL
+    LD A,(HL)
+    CALL Upper
+    LD C,OpdBareIx
+    CP 'X'
+    JR Z,.bareIdxMatch
+    LD C,OpdBareIy
+    CP 'Y'
+    JP NZ,.classified
+.bareIdxMatch:
+    LD A,(OpdSize)
+    CP 2
+    JR NZ,.bareIdxDisp
+    LD A,B
+    OR C
+    LD B,A
+    JP .classified
+.bareIdxDisp:
+    INC HL
+    LD A,(HL)
+    CP '+'
+    JR Z,.bareIdxOnly
+    CP '-'
+    JP NZ,.classified
+.bareIdxOnly:
+    LD B,C
     JP .classified
 .open:
     LD A,(OpdSize)
@@ -345,7 +463,7 @@ Classify:
     DEC HL
     LD A,(HL)
     CP ')'
-    JR NZ,.bare
+    JR NZ,.notreg
     LD B,OpdParen
     LD A,(OpdSize)
     CP 3
@@ -578,9 +696,10 @@ SlotValue:
     LD A,(SlotForm)
     CP OpFormN
     JP NC,Eval            ; n, nn, e: the whole operand
-    LD C,1                ; (n), (nn): what is inside the parentheses
     CP OpFormParenN
-    JR NC,.inside
+    JR NC,.insideParen
+    CP OpFormBareIxD
+    JR NC,.bareIndex
     LD A,(OpdSize)        ; (IX+d): what follows the register; nothing is 0
     CP 4
     JR NZ,.index
@@ -588,6 +707,21 @@ SlotValue:
     LD D,H
     LD E,L
     RET
+.bareIndex:
+    LD A,(OpdSize)
+    CP 2
+    JR NZ,.bareDisp
+    LD HL,0
+    LD D,H
+    LD E,L
+    RET
+.bareDisp:
+    INC HL
+    INC HL
+    JP Eval
+.insideParen:
+    LD C,1                ; (n), (nn): what is inside the parentheses
+    JR .inside
 .index:
     LD C,3
 .inside:
@@ -609,7 +743,196 @@ SlotValue:
 
 ; The forms with a value, in the table's order: what the operand must be.
 FormMasks:
-    DB OpdIx,OpdIy,OpdParenVal,OpdParenVal,OpdBare,OpdBare,OpdBare
+    DB OpdIx,OpdIy,OpdBareIx,OpdBareIy,OpdParenVal,OpdParenVal,OpdBare,OpdBare,OpdBare
+
+; SplitEz80Suffix: when CpuArch == 2 (EZ80) and WordBuf contains '.', splits
+; WordBuf at '.' into base mnemonic and sets HasSuffix/SuffixPrefix/EffectiveIl.
+SplitEz80Suffix:
+    XOR A
+    LD (HasSuffix),A
+    LD A,(AdlMode)
+    LD (EffectiveIl),A
+    LD A,(CpuArch)
+    CP 2
+    RET NZ
+    LD HL,WordBuf
+    LD A,(WordLen)
+    OR A
+    RET Z
+    LD B,A
+    LD C,0
+.scanDot:
+    LD A,(HL)
+    CP '.'
+    JR Z,.foundDot
+    INC HL
+    INC C
+    DJNZ .scanDot
+    RET
+.foundDot:
+    LD A,C
+    OR A
+    RET Z
+    DEC B                 ; B = suffix length after '.'
+    RET Z
+    INC HL                ; HL = suffix start
+    PUSH BC               ; C = base len, B = suffix len
+    PUSH HL
+    LD A,B
+    CP 3
+    JR Z,.len3
+    CP 2
+    JR Z,.len2
+    CP 1
+    JR Z,.len1
+    POP HL
+    POP BC
+    RET
+.len3:
+    LD DE,SufSis
+    CALL .eq3
+    JR Z,.isSis
+    LD DE,SufLis
+    CALL .eq3
+    JR Z,.isLis
+    LD DE,SufSil
+    CALL .eq3
+    JR Z,.isSil
+    LD DE,SufLil
+    CALL .eq3
+    JR Z,.isLil
+    POP HL
+    POP BC
+    RET
+.len2:
+    LD DE,SufIs
+    CALL .eq2
+    JR Z,.isSis
+    LD DE,SufIl
+    CALL .eq2
+    JR Z,.isSil
+    POP HL
+    POP BC
+    RET
+.len1:
+    LD A,(HL)
+    CP 'S'
+    JR Z,.isSis
+    CP 'L'
+    JR Z,.isL
+    POP HL
+    POP BC
+    RET
+.isSis:
+    LD A,0x40
+    LD D,0
+    JR .apply
+.isLis:
+    LD A,0x49
+    LD D,0
+    JR .apply
+.isSil:
+    LD A,0x52
+    LD D,1
+    JR .apply
+.isLil:
+    LD A,0x5B
+    LD D,1
+    JR .apply
+.isL:
+    ; .L is .LIL (0x5B) for CALL/JP/RST, .LIS (0x49) otherwise
+    POP HL
+    POP BC
+    PUSH BC
+    PUSH HL
+    LD A,C
+    LD (WordLen),A
+    LD HL,WordBuf
+    LD A,C
+    CP 4
+    JR NZ,.chkJp
+    LD DE,WordCall
+    CALL .eqWord
+    JR Z,.isLil
+    JR .isLis
+.chkJp:
+    CP 2
+    JR NZ,.chkRst
+    LD DE,WordJp
+    CALL .eqWord
+    JR Z,.isLil
+    JR .isLis
+.chkRst:
+    CP 3
+    JR NZ,.isLis
+    LD DE,WordRst
+    CALL .eqWord
+    JR Z,.isLil
+    JR .isLis
+.apply:
+    LD (SuffixPrefix),A
+    LD A,D
+    LD (EffectiveIl),A
+    LD A,1
+    LD (HasSuffix),A
+    POP HL
+    POP BC
+    LD A,C
+    LD (WordLen),A
+    LD E,C
+    LD D,0
+    LD HL,WordBuf
+    ADD HL,DE
+    LD (HL),0
+    RET
+.eq3:
+    PUSH HL
+    LD B,3
+    JR .eqN
+.eq2:
+    PUSH HL
+    LD B,2
+.eqN:
+    LD A,(DE)
+    CP (HL)
+    JR NZ,.eqNo
+    INC HL
+    INC DE
+    DJNZ .eqN
+    POP HL
+    XOR A
+    RET
+.eqNo:
+    POP HL
+    OR 1
+    RET
+.eqWord:
+    LD B,A
+    PUSH HL
+.eqWL:
+    LD A,(DE)
+    CP (HL)
+    JR NZ,.eqWNo
+    INC HL
+    INC DE
+    DJNZ .eqWL
+    POP HL
+    XOR A
+    RET
+.eqWNo:
+    POP HL
+    OR 1
+    RET
+
+SufSis:     DB "SIS"
+SufLis:     DB "LIS"
+SufSil:     DB "SIL"
+SufLil:     DB "LIL"
+SufIs:      DB "IS"
+SufIl:      DB "IL"
+WordCall:   DB "CALL"
+WordJp:     DB "JP"
+WordRst:    DB "RST"
 
 MsgUnknownIns:  DB "Unknown instruction.",0
 MsgInvalidOps:  DB "Invalid operands.",0
@@ -619,7 +942,10 @@ MsgDisplacement: DB "Indexed displacement outside -128..127.",0
 EntryPtr:   DW 0
 EntryHead:  DB 0
 InsLen:     DB 0
-InsBytes:   DS 4,0
+InsBytes:   DS 6,0
+HasSuffix:  DB 0
+SuffixPrefix: DB 0
+EffectiveIl: DB 0
 SlotPtr:    DW 0
 SlotsLeft:  DB 0
 SlotByte:   DB 0

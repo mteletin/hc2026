@@ -50,6 +50,17 @@ public sealed partial class Z80
         frontierImmediate = state.Immediate;
         frontierRefresh = state.Refresh;
         frontierRetired = false;
+        if (frontierActive && frontierStage >= FrontierStage.Ez80Nmi)
+        {
+            ez80FrontierHasFirstByte = frontierStage == FrontierStage.Ez80IoComplete && temps![2] != 0;
+            ez80FrontierFirstByte = temps![1];
+            ez80FrontierStartT = TStates - (ez80FrontierHasFirstByte ? 1 : 0);
+            ez80FrontierPrevQ = R.Q;
+        }
+        else
+        {
+            ez80FrontierHasFirstByte = false;
+        }
     }
 
     public static void ValidateFrontierState(FrontierState state)
@@ -67,9 +78,11 @@ public sealed partial class Z80
         if (state.TemporaryCount != 32 || state.Temporaries.Length != 32) throw InvalidFrontier();
         var rule = LegalFrontierRule(state);
         var pending = state.Pending.Value;
+        var stage = (FrontierStage)state.Stage;
+        var expectedStart = (stage == FrontierStage.Fetch && state.Temporaries[31] == 1) || stage == FrontierStage.Ez80Bank0Fetch;
         if (pending.AtCpuTState <= state.TStates || pending.AtCpuTState - state.TStates != rule.Cycles ||
             pending.Kind != rule.Kind || state.Immediate != rule.Immediate || state.Refresh != rule.Refresh ||
-            pending.InstructionStart != ((FrontierStage)state.Stage == FrontierStage.Fetch && state.Temporaries[31] == 1) ||
+            pending.InstructionStart != expectedStart ||
             (pending.Kind is not (FrontierEffectKind.MemoryWrite or FrontierEffectKind.PortWrite) && pending.WriteValue != 0))
             throw InvalidFrontier();
         for (var i = 0; i < 32; i++)
@@ -95,6 +108,34 @@ public sealed partial class Z80
             Interrupt = 1u << 22, Repeat = 1u << 23, Prologue = 1u << 31;
         var t = s.Temporaries;
         var stage = (FrontierStage)s.Stage;
+        if (stage is >= FrontierStage.Ez80Nmi and <= FrontierStage.Ez80FinishRetire)
+        {
+            if (s.Family != PrefixFamily.Base || s.OpcodePresent || t[31] != 0 || t[22] != 0 || t[23] != 0)
+                throw InvalidFrontier();
+            switch (stage)
+            {
+                case FrontierStage.Ez80Nmi:
+                    return RequireFrontier(s.NmiPending, new(0, FrontierEffectKind.Internal, 1));
+                case FrontierStage.Ez80IntAck:
+                    return RequireFrontier(s.IntLine && s.Registers.IFF1 && s.EiDelay == 0, new(0, FrontierEffectKind.InterruptAck, 2));
+                case FrontierStage.Ez80Sleep:
+                    return new(0, FrontierEffectKind.Internal, Ez80Timings.SleepCycle);
+                case FrontierStage.Ez80Halt:
+                    return RequireFrontier(s.Halted, new(0, FrontierEffectKind.Internal, Ez80Timings.HaltCycle));
+                case FrontierStage.Ez80Bank0Fetch:
+                    return RequireFrontier(!s.Halted, new(0, FrontierEffectKind.M1Read, 1));
+                case FrontierStage.Ez80AdlStep:
+                    return RequireFrontier(!s.Halted, new(0, FrontierEffectKind.Internal, 1));
+                case FrontierStage.Ez80IoComplete:
+                    return RequireFrontier(!s.Halted && s.Pending?.Kind is FrontierEffectKind.PortRead or FrontierEffectKind.PortWrite,
+                        new(3u << 1, s.Pending!.Value.Kind, 1));
+                case FrontierStage.Ez80FinishRetire:
+                {
+                    var delta = s.Pending!.Value.AtCpuTState - s.TStates;
+                    return RequireFrontier(delta is >= 1 and <= 32, new(0, FrontierEffectKind.Internal, (int)delta));
+                }
+            }
+        }
         var op = s.Opcode;
         var x = op >> 6; var y = (op >> 3) & 7; var z = op & 7; var p = y >> 1; var q = y & 1;
         var baseFamily = s.Family is PrefixFamily.Base or PrefixFamily.DD or PrefixFamily.FD;

@@ -9,6 +9,8 @@ public sealed class TurboEngine
     private readonly TurboBlockCache cache = new();
     private readonly TurboCompiler compiler;
     private readonly TurboContext context = new();
+    private Z180TurboEngine? z180Engine;
+    private Ez80TurboEngine? ez80Engine;
 
     public TurboBlockCache Cache => cache;
 
@@ -17,6 +19,8 @@ public sealed class TurboEngine
         compiler = new TurboCompiler(cache);
     }
 
+    internal void InvalidateEz80Page(int addr24) => ez80Engine?.Cache.InvalidateAddr24(addr24);
+
     public int RunTurbo<TPort>(Z80 cpu, PagedMemory pages, long tStatesLimit, int maxInstructions, TPort ownPort)
         where TPort : struct, IPagedPortHandler =>
         RunTurbo(cpu, pages, tStatesLimit, maxInstructions, (IPagedPortHandler)ownPort);
@@ -24,9 +28,9 @@ public sealed class TurboEngine
     public int RunTurbo(Z80 cpu, PagedMemory pages, long tStatesLimit, int maxInstructions, IPagedPortHandler ownPort)
     {
         if (cpu.Architecture == CpuArchitecture.Z180)
-            return cpu.RunPagedZ180Interface(pages, tStatesLimit, maxInstructions, ownPort);
+            return (z180Engine ??= new Z180TurboEngine(cache)).RunTurbo(cpu, pages, tStatesLimit, maxInstructions, ownPort);
         if (cpu.Architecture == CpuArchitecture.Ez80)
-            return cpu.RunPagedEz80Interface(pages, tStatesLimit, maxInstructions, ownPort);
+            return (ez80Engine ??= new Ez80TurboEngine(cache)).RunTurbo(cpu, pages, tStatesLimit, maxInstructions, ownPort);
         if (cpu.Halted || cpu.NmiPendingState || cpu.IntLine) return 0;
 
         context.LoadFrom(cpu, pages, ownPort, tStatesLimit, maxInstructions);

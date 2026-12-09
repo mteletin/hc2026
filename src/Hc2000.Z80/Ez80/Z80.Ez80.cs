@@ -143,6 +143,48 @@ public sealed partial class Z80
         }
     }
 
+    internal byte[]? FastMemoryArray => fastMemory;
+    internal PagedMemory? AttachedPages => pagedMemory;
+    internal void AttachPagesInternal(PagedMemory? pages) => pagedMemory = pages;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal byte ReadEz80BusByte(int addr24) => bus.Read((ushort)(addr24 & 0xFFFF));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void WriteEz80BusByte(int addr24, byte value)
+    {
+        bus.Write((ushort)(addr24 & 0xFFFF), value);
+        turboEngine?.InvalidateEz80Page(addr24);
+    }
+
+    internal bool StepEz80ForTurbo(IPagedPortHandler ownPort)
+    {
+        var s = ez80!;
+        if (TryPeekEz80Io(s, out var isRead, out var isWrite, out var port, out var writeVal, out var isHaltOrSleep))
+        {
+            if (isHaltOrSleep) return false;
+            if (isRead || isWrite)
+            {
+                if (!ownPort.CanAccess(port, isWrite)) return false;
+                byte inVal = 0;
+                if (isRead) inVal = ownPort.Read(port);
+                else ownPort.Write(port, writeVal);
+
+                var start = TStates;
+                lastLdAiOrR = false;
+                var previousQ = R.Q;
+                R.Q = 0;
+                var cycles = ExecuteEz80Instruction(s, previousQ, frontierIo: true, frontierInVal: inVal);
+                if (eiDelay > 0) eiDelay--;
+                TStates = start + cycles;
+                s.SyncToZ80(ref R);
+                return true;
+            }
+        }
+        StepEz80();
+        return true;
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private byte ReadEz80Byte(int addr24)
     {
@@ -157,6 +199,7 @@ public sealed partial class Z80
     private void WriteEz80Byte(int addr24, byte value)
     {
         var a = addr24 & 0xFFFFFF;
+        turboEngine?.InvalidateEz80Page(a);
         if (ez80!.WriteMemory24 is { } w24) { w24(a, value); return; }
         if (pagedMemory is { } pages && a < 0x10000) { pages.Write((ushort)a, value); return; }
         if (fastMemory is { } fm && a < fm.Length) { fm[a] = value; return; }

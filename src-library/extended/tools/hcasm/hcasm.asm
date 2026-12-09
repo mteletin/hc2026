@@ -114,6 +114,9 @@ ParseCommandLine:
     LD (TargetName),HL
     LD HL,DefineV2
     LD (TargetDefine),HL
+    XOR A
+    LD (OutSz),A
+    LD (OutEz8),A
     LD A,(0x0080)
     OR A
     JP Z,.fromFcb
@@ -166,6 +169,33 @@ ParseCommandLine:
     LD A,C
     OR A
     JR Z,.tokLoop
+    CP 3
+    JR NZ,.notEz8
+    LD A,(FileCount)
+    OR A
+    JR Z,.notTarget
+    LD A,(DE)
+    CALL Upper
+    CP 'E'
+    JR NZ,.notTarget
+    INC DE
+    LD A,(DE)
+    CALL Upper
+    CP 'Z'
+    JR NZ,.ez8Back1
+    INC DE
+    LD A,(DE)
+    DEC DE
+    DEC DE
+    CP '8'
+    JR NZ,.notTarget
+    LD A,1
+    LD (OutEz8),A
+    JP .tokLoop
+.ez8Back1:
+    DEC DE
+    JR .notTarget
+.notEz8:
     CP 2
     JR NZ,.notTarget
     LD A,(DE)
@@ -1441,9 +1471,13 @@ RunPass:
     CALL DefineTargets
     LD HL,0
     LD (Physical),HL
+    LD (Physical+2),HL
     LD (Logical),HL
+    LD (Logical+2),HL
     LD (LineNo),HL
     XOR A
+    LD (CpuArch),A
+    LD (AdlMode),A
     LD (ScopeLen),A
     LD (CondDepth),A
     INC A
@@ -1456,6 +1490,7 @@ RunPass:
     LD H,A
     LD L,A
     LD (PhaseOffset),HL
+    LD (PhaseOffset+2),HL
     LD (MacEntry),HL
     DEC HL
     LD (CurRecord),HL
@@ -1944,6 +1979,14 @@ NameIsOperation:
     LD HL,OpMnemonics
     CALL FindWord
     RET Z
+    CALL SplitEz80Suffix
+    LD A,(HasSuffix)
+    OR A
+    JR Z,.chkMac
+    LD HL,OpMnemonics
+    CALL FindWord
+    RET Z
+.chkMac:
     JP MacroFind
 .no:
     OR 1
@@ -1998,6 +2041,8 @@ ProcessLine:
     CALL Parse
     LD HL,(Logical)       ; $ is the address the line begins at, all along the line
     LD (LineLogical),HL
+    LD HL,(Logical+2)
+    LD (LineLogical+2),HL
     LD HL,OpBuf
     LD DE,WordBuf
     LD BC,32
@@ -2076,7 +2121,7 @@ ProcessLine:
     JP Define
 .address:
     LD HL,(Logical)       ; NAME alone, or before an operation: the address here
-    LD DE,0
+    LD DE,(Logical+2)
     XOR A
     CALL Define
 .operation:
@@ -2311,17 +2356,39 @@ DoOrg:
     CALL Eval
     CALL AsAddress
     LD (Physical),HL
-    LD DE,(PhaseOffset)
-    ADD HL,DE
+    LD (Physical+2),DE
+    CALL AddPhaseOffset
     LD (Logical),HL
+    LD (Logical+2),DE
     RET
 
-; AsAddress: DEHL must be 0..65535.
+; AddPhaseOffset: DEHL = DEHL + PhaseOffset (32-bit).
+AddPhaseOffset:
+    LD BC,(PhaseOffset)
+    ADD HL,BC
+    PUSH HL
+    EX DE,HL
+    LD BC,(PhaseOffset+2)
+    ADC HL,BC
+    EX DE,HL
+    POP HL
+    RET
+
+; AsAddress: DEHL must be 0..65535 (or 0..16777215 on EZ80).
 AsAddress:
+    LD A,(CpuArch)
+    CP 2
+    JR Z,.ez80Addr
     LD A,D
     OR E
     RET Z
     LD HL,MsgAddress
+    JP Error
+.ez80Addr:
+    LD A,D
+    OR A
+    RET Z
+    LD HL,MsgAddress24
     JP Error
 
 DoEqu:
@@ -2694,16 +2761,31 @@ DoPhase:
     CALL Eval
     CALL AsAddress
     LD (Logical),HL
-    LD DE,(Physical)
+    LD (Logical+2),DE
+    LD BC,(Physical)
     OR A
-    SBC HL,DE
-    LD (PhaseOffset),HL
+    SBC HL,BC
+    PUSH HL
     EX DE,HL
+    LD BC,(Physical+2)
+    SBC HL,BC
+    EX DE,HL
+    POP HL
+    LD (PhaseOffset),HL
+    LD (PhaseOffset+2),DE
+    PUSH DE
+    PUSH HL
     LD A,(PhaseDepth)
     CALL PhaseSlot
-    LD (HL),E
+    POP BC
+    LD (HL),C
     INC HL
-    LD (HL),D
+    LD (HL),B
+    INC HL
+    POP BC
+    LD (HL),C
+    INC HL
+    LD (HL),B
     LD HL,PhaseDepth
     INC (HL)
     RET
@@ -2723,6 +2805,7 @@ DoDephase:
 .open:
     DEC A
     LD (PhaseDepth),A
+    LD HL,0
     LD DE,0
     JR Z,.outer
     DEC A                 ; back to the phase around it
@@ -2730,14 +2813,25 @@ DoDephase:
     LD E,(HL)
     INC HL
     LD D,(HL)
+    INC HL
+    LD C,(HL)
+    INC HL
+    LD B,(HL)
+    EX DE,HL
+    LD D,B
+    LD E,C
 .outer:
-    LD (PhaseOffset),DE
+    LD (PhaseOffset),HL
+    LD (PhaseOffset+2),DE
     LD HL,(Physical)
-    ADD HL,DE
+    LD DE,(Physical+2)
+    CALL AddPhaseOffset
     LD (Logical),HL
+    LD (Logical+2),DE
     RET
-; PhaseSlot: HL = where the offset of phase A is kept.
+; PhaseSlot: HL = where the 4-byte offset of phase A is kept.
 PhaseSlot:
+    ADD A,A
     ADD A,A
     LD C,A
     LD B,0
@@ -2820,7 +2914,14 @@ DoCpu:
     LD (WordLen),A
     LD HL,CpuNames
     CALL FindWord
+    JR NZ,.badCpu
+    LD A,L
+    LD (CpuArch),A
+    CP 2
     RET Z
+    XOR A
+    LD (AdlMode),A
+    RET
 .badCpu:
     LD HL,MsgOperands
     JP Error
@@ -2829,12 +2930,72 @@ CpuNames:
     DB 3,"Z80"
     DW 0
     DB 4,"Z180"
-    DW 0
+    DW 1
     DB 7,"HD64180"
-    DW 0
+    DW 1
     DB 4,"EZ80"
-    DW 0
+    DW 2
     DB 0
+
+DoAssume:
+    LD A,(CpuArch)
+    CP 2
+    JR NZ,.needEz80
+    LD HL,(ArgPtr)
+    LD DE,WordBuf
+    LD B,0
+.asLoop:
+    LD A,(HL)
+    OR A
+    JR Z,.asEnd
+    CALL IsSpace
+    JR Z,.asSkip
+    CALL Upper
+    LD (DE),A
+    INC DE
+    INC B
+    LD A,B
+    CP 16
+    JR NC,.badAssume
+.asSkip:
+    INC HL
+    JR .asLoop
+.asEnd:
+    XOR A
+    LD (DE),A
+    LD A,B
+    CP 5
+    JR NZ,.badAssume
+    LD HL,WordBuf
+    LD DE,WordAdlEq
+    LD B,4
+.asCmp:
+    LD A,(DE)
+    CP (HL)
+    JR NZ,.badAssume
+    INC HL
+    INC DE
+    DJNZ .asCmp
+    LD A,(HL)
+    CP '1'
+    JR Z,.adlOn
+    CP '0'
+    JR NZ,.badAssume
+    XOR A
+    LD (AdlMode),A
+    RET
+.adlOn:
+    LD A,1
+    LD (AdlMode),A
+    RET
+.needEz80:
+    LD HL,MsgAssumeCpu
+    JP Error
+.badAssume:
+    LD HL,MsgAssumeArg
+    JP Error
+
+WordAdlEq:  DB "ADL="
 
 ; ---------------------------------------------------------------------------
 ; The output: the bytes in rising order of address, straight to the file.
@@ -2851,9 +3012,22 @@ Emit:
     LD HL,(Physical)
     INC HL
     LD (Physical),HL
+    LD A,H
+    OR L
+    JR NZ,.incLog
+    LD HL,(Physical+2)
+    INC HL
+    LD (Physical+2),HL
+.incLog:
     LD HL,(Logical)
     INC HL
     LD (Logical),HL
+    LD A,H
+    OR L
+    RET NZ
+    LD HL,(Logical+2)
+    INC HL
+    LD (Logical+2),HL
     RET
 
 OutByte:
@@ -2881,13 +3055,25 @@ OutByte:
     LD HL,(Physical)      ; the file begins at the first byte placed
     LD (OutAddr),HL
     LD (OutAddr0),HL
+    LD HL,(Physical+2)
+    LD (OutAddr+2),HL
+    LD (OutAddr0+2),HL
 .started:
     LD HL,(Physical)
     LD DE,(OutAddr)
     OR A
     SBC HL,DE
-    JR Z,.put
+    PUSH HL
+    LD HL,(Physical+2)
+    LD DE,(OutAddr+2)
+    SBC HL,DE
+    POP DE
     JR C,.back
+    LD A,H
+    OR L
+    OR D
+    OR E
+    JR Z,.put
     PUSH BC               ; a gap: 0xFF up to the place counter, as the host fills it
     LD C,0xFF
     CALL .write
@@ -2912,9 +3098,17 @@ OutByte:
     LD HL,(OutAddr)
     INC HL
     LD (OutAddr),HL
+    LD A,H
+    OR L
+    JR NZ,.incCnt
+    LD HL,(OutAddr+2)
+    INC HL
+    LD (OutAddr+2),HL
+.incCnt:
     LD HL,(OutCount)
     INC HL
     LD (OutCount),HL
+    LD A,(OutIdx)
     CP 128
     RET NZ
     JP OutFlush
@@ -2937,6 +3131,12 @@ OutByte:
     LD HL,(OutAddr)
     INC HL
     LD (OutAddr),HL
+    LD A,H
+    OR L
+    RET NZ
+    LD HL,(OutAddr+2)
+    INC HL
+    LD (OutAddr+2),HL
     RET
 .patchByte:
     LD A,(HasPagedRam)
@@ -2946,7 +3146,15 @@ OutByte:
     LD DE,(OutAddr0)
     OR A
     SBC HL,DE
-    JR C,.patchErr
+    PUSH HL
+    LD HL,(Physical+2)
+    LD DE,(OutAddr0+2)
+    SBC HL,DE
+    JR C,.patchErrPop
+    LD A,H
+    OR L
+    POP HL
+    JR NZ,.patchErr
     PUSH HL
     LD DE,(OutCount)
     EX DE,HL
@@ -2962,6 +3170,8 @@ OutByte:
     CALL UnmapOut
     POP HL
     RET
+.patchErrPop:
+    POP HL
 .patchErr:
     LD HL,MsgPatchOutside
     JP Error
@@ -2970,8 +3180,18 @@ OutByte:
     LD DE,(Physical)
     OR A
     SBC HL,DE
+    PUSH HL
+    LD HL,(OutAddr+2)
+    LD DE,(Physical+2)
+    SBC HL,DE
+    JR C,.patchErrPop
+    LD A,H
+    OR L
+    POP HL
+    JR NZ,.patchErr
+    LD A,H
+    OR L
     JR Z,.patchErr
-    JR C,.patchErr
     LD A,H
     OR A
     JR NZ,.patchErr
@@ -3295,12 +3515,18 @@ INCLUDE "hcasm.lib.inc"
 WordEqu:    DB 3,"EQU"
 WordMacro:  DB 5,"MACRO"
 TypeAsm:    DB "ASM"
-; SetOutType: the output's type: .COM, or .SZ for a side process.
+; SetOutType: the output's type: .COM, .SZ for a side process, or .EZ8 for eZ80.
 SetOutType:
     LD HL,TypeCom
     LD A,(OutSz)
     OR A
+    JR NZ,.useSz
+    LD A,(OutEz8)
+    OR A
     JR Z,SetOutTypeCopy
+    LD HL,TypeEz8
+    JR SetOutTypeCopy
+.useSz:
     LD HL,TypeSz
 SetOutTypeCopy:
     LD DE,OutFcb+9
@@ -3309,7 +3535,9 @@ SetOutTypeCopy:
     RET
 TypeCom:    DB "COM"
 TypeSz:     DB "SZ "
+TypeEz8:    DB "EZ8"
 OutSz:      DB 0
+OutEz8:     DB 0
 
 Conditionals:
     DB 2,"IF"
@@ -3383,6 +3611,10 @@ Directives:
     DW DoDl
     DB 4,"DEFL"
     DW DoDl
+    DB 6,"ASSUME"
+    DW DoAssume
+    DB 7,".ASSUME"
+    DW DoAssume
     DB 0
 
 MsgUsage:       DB "HCASM NAME [V1|V2]   assembles NAME.ASM to NAME.COM",13,10
@@ -3405,6 +3637,9 @@ MsgUnclosed:    DB "Unclosed string or parentheses.",0
 MsgEmptyOperand: DB "Empty operand.",0
 MsgOperands:    DB "Wrong number of operands.",0
 MsgAddress:     DB "Address outside 0..65535.",0
+MsgAddress24:   DB "Address outside 0..16777215.",0
+MsgAssumeCpu:   DB "ASSUME ADL requires CPU EZ80.",0
+MsgAssumeArg:   DB "ASSUME expects ADL=0 or ADL=1.",0
 MsgNeedsLabel:  DB "EQU requires a label.",0
 MsgString:      DB "Expected a double quoted string.",0
 MsgNoData:      DB "The directive requires data.",0
@@ -3458,17 +3693,19 @@ FileUnits:      DS 32,0
 FilesTable:     DS 32*36,0
 Pass:       DB 0          ; 0 the first pass, 1 the second
 MemTop:     DW 0
-Physical:   DW 0          ; where the next byte goes
-Logical:    DW 0          ; the address labels get there
-LineLogical: DW 0
-PhaseOffset: DW 0
+Physical:   DS 4,0        ; where the next byte goes
+Logical:    DS 4,0        ; the address labels get there
+LineLogical: DS 4,0
+PhaseOffset: DS 4,0
 PhaseDepth: DB 0
-PhaseStack: DS PhaseMax*2,0
+PhaseStack: DS PhaseMax*4,0
+CpuArch:    DB 0
+AdlMode:    DB 0
 Active:     DB 1          ; 0 inside an IF whose condition is false
 CondDepth:  DB 0
 CondStack:  DS CondMax,0
 Patching:   DB 0
-OutAddr0:   DW 0
+OutAddr0:   DS 4,0
 FlushOffset: DW 0
 IsSideUnit: DB 0
 SrcPtr:     DW 0
@@ -3492,7 +3729,7 @@ Fill:       DB 0
 OutStarted: DB 0
 OutIsOpen:  DB 0
 OutIdx:     DB 0
-OutAddr:    DW 0
+OutAddr:    DS 4,0
 OutCount:   DW 0
 DecBuf:     DS 6,0
 SrcFcb:     DS 36,0       ; the source named on the command line

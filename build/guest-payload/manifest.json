@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "guestSourceCommit": "8793ebff3b0b49b0a47f0b86cb7045cbc7678398",
-  "privateSourceSha256": "4ec6ac7138c9af49c0d8b4093b1d01a976aac0a58aea32a27ac9dd51813d02b3",
+  "guestSourceCommit": "82a91ad88fcc6f42e65c2efa1b766ab4218c20a2",
+  "privateSourceSha256": "eeef2c6c4ea7002792940f4c3029d03eb2421aaa565142e9631ceecc89ee8ae1",
   "groups": {
     "utilities": [
       {
@@ -167,7 +167,7 @@
       {
         "path": "utilities-manifest.json",
         "bytes": 21496,
-        "sha256": "15381f0f545ceb3d120fb8c58c5c5e2b8e26ea0f2ce7505c3e901d284ce9094a"
+        "sha256": "39b2a4851116506b08d94d364dd74f0ad68dbed91a7369c5630738f18b43c822"
       }
     ],
     "cpnet": [
@@ -186,7 +186,7 @@
       {
         "path": "workstation-manifest.json",
         "bytes": 927,
-        "sha256": "dfd32382667bb00bf5fb09075c777a869fa800084e775b0c18cc58c0afc23874"
+        "sha256": "6f9d887b9aee29324bd2e3678e5cc1276bddd03a1e8bd9ce4c1590010e491425"
       }
     ],
     "cpm3": [
@@ -203,12 +203,12 @@
       {
         "path": "HC2000-CPM39-C.DSK",
         "bytes": 8388608,
-        "sha256": "f3254b5b214c68982e408e76dce3fc28a75f74e7fb3e8375f43e2cdc188ccded"
+        "sha256": "fede7645d57a5fb900da01e1c59824804d12008cd5e98d540893aeab41fd8b9f"
       },
       {
         "path": "HC2000-CPM39-D.DSK",
         "bytes": 8388608,
-        "sha256": "ea1b60203b65df76079741b56bf17b6844af0f21db0324c5d28e2f884c8d498e"
+        "sha256": "75e73811165036b1e2f55a5b8c3e21ac3cd3b1dab36a6380994a80aeaed00344"
       }
     ]
   }

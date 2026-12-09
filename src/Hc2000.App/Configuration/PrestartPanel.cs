@@ -6,6 +6,7 @@ using Avalonia.Controls;
 using Avalonia.Layout;
 using Hc2000.App.Audio;
 using Hc2000.App.Settings;
+using Hc2000.Machine;
 using Hc2000.Machine.Capabilities;
 
 namespace Hc2000.App.Configuration;
@@ -147,6 +148,13 @@ public sealed class PrestartPanel : UserControl
                         TextOverlay = CapabilityCatalog.IsOn(set, "text-overlay")
                     };
             }
+        }
+        if (LaunchRefusal is null && launch?.CpuArchitecture is { } cliCpu)
+        {
+            if (!string.Equals(cliCpu, "z80", StringComparison.OrdinalIgnoreCase) && !MachineProfile.IsFullWorkstation(original.Profile))
+                LaunchRefusal = "The Z180 and the eZ80 run on the full workstation and the CP/M 3.9 workstations only; other profiles use the NMOS Z80.";
+            else
+                original = original with { CpuArchitecture = cliCpu.ToLowerInvariant() };
         }
         editor = new SettingsEditor(original.Preferences() with { Border = loaded.Settings.Border });
         var machine = new StackPanel { Spacing = 6 };

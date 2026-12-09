@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using Hc2000.Machine;
 using Hc2000.Machine.Capabilities;
 
 namespace Hc2000.App;
@@ -48,7 +49,8 @@ public sealed record LaunchOptions(
     bool TapeDiscard = false,
     bool NetworkGateway = false,
     string? SshDefault = null,
-    string? Workstation = null)
+    string? Workstation = null,
+    string? CpuArchitecture = null)
 {
     /// <summary>The catalog row <c>hdd</c>: the explicit cold-image opt-in, never a live switch.</summary>
     public bool HddEnabled => CapabilityCatalog.IsOn(Capabilities ?? CapabilitySet.Empty, "hdd");
@@ -62,6 +64,7 @@ public sealed record LaunchOptions(
                 other.Session, other.SoundDump, other.Tape, other.TapeCommit, other.TapeDiscard))
         && (NetworkGateway, SshDefault) == (other.NetworkGateway, other.SshDefault)
         && Workstation == other.Workstation
+        && CpuArchitecture == other.CpuArchitecture
         && TapeMounts.AsSpan().SequenceEqual(other.TapeMounts.AsSpan())
         && CapabilityEntries(Capabilities).SequenceEqual(CapabilityEntries(other.Capabilities));
 
@@ -71,6 +74,7 @@ public sealed record LaunchOptions(
         hash.Add((DiskA, DiskB, Start, Help, HddEnabled, Writeback, Session, SoundDump, Tape, TapeCommit, TapeDiscard));
         hash.Add((NetworkGateway, SshDefault));
         hash.Add(Workstation);
+        hash.Add(CpuArchitecture);
         foreach (var mount in TapeMounts.AsSpan()) hash.Add(mount);
         foreach (var entry in CapabilityEntries(Capabilities)) hash.Add(entry);
         return hash.ToHashCode();
@@ -101,6 +105,7 @@ public sealed record LaunchOptions(
         var networkGateway = false;
         string? sshDefault = null;
         string? workstation = null;
+        string? cpuArchitecture = null;
 
         for (var i = 0; i < args.Count; i++)
         {
@@ -198,6 +203,19 @@ public sealed record LaunchOptions(
                         workstation = "";
                     break;
 
+                case "--cpu":
+                {
+                    if (i + 1 >= args.Count || args[i + 1] is null || args[i + 1].StartsWith("--", StringComparison.Ordinal))
+                        return LaunchOptionsResult.Fail("Missing value for --cpu.");
+                    if (cpuArchitecture is not null)
+                        return LaunchOptionsResult.Fail("Duplicate --cpu.");
+                    var value = args[++i].ToLowerInvariant();
+                    if (value is not ("z80" or "z180" or "ez80"))
+                        return LaunchOptionsResult.Fail("Unsupported CPU architecture; expected z80, z180, or ez80.");
+                    cpuArchitecture = value;
+                    break;
+                }
+
                 default:
                 {
                     var consumed = CapabilityCatalog.TryConsume(args, i, values);
@@ -223,8 +241,12 @@ public sealed record LaunchOptions(
         var capabilities = values.Count > 0 ? CapabilitySet.Of(values) : null;
         if (capabilities is not null && CapabilityCatalog.Validate(capabilities) is { } refusal)
             return LaunchOptionsResult.Fail(refusal);
+        if (cpuArchitecture is "z180" or "ez80" && capabilities is not null &&
+            CapabilityCatalog.ToProfile(capabilities).Profile is { } profile &&
+            !MachineProfile.IsFullWorkstation(profile))
+            return LaunchOptionsResult.Fail("The Z180 and the eZ80 run on the full workstation and the CP/M 3.9 workstations only; other profiles use the NMOS Z80.");
         return new LaunchOptionsResult(true, new(diskA, diskB, start, false, writeback, session, capabilities,
             soundDump, Tape: tape, TapeMounts: tapeMounts.ToImmutableArray(), TapeCommit: tapeCommit, TapeDiscard: tapeDiscard,
-            NetworkGateway: networkGateway, SshDefault: sshDefault, Workstation: workstation), null);
+            NetworkGateway: networkGateway, SshDefault: sshDefault, Workstation: workstation, CpuArchitecture: cpuArchitecture), null);
     }
 }

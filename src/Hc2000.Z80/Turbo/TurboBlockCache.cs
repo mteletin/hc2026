@@ -13,6 +13,7 @@ public sealed class TurboBlockCache
     internal uint codeEpoch;
     internal readonly ulong[] codePages = new ulong[4];
     internal readonly TurboBlock?[] blocks = new TurboBlock?[65536];
+    internal Ez80TurboBlockCache? Ez80Cache;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void InvalidatePage(ushort address)
@@ -28,6 +29,7 @@ public sealed class TurboBlockCache
         codePages[page >> 6] &= ~(1UL << (page & 63));
         pageVersions[page]++;
         codeEpoch++;
+        Ez80Cache?.InvalidatePage24(page);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -64,6 +66,7 @@ public sealed class TurboBlockCache
         Array.Clear(codePages);
         for (var i = 0; i < pageVersions.Length; i++) pageVersions[i]++;
         codeEpoch++;
+        Ez80Cache?.Clear();
     }
 
     public uint GetPageVersion(ushort pc) => pageVersions[pc >> PageShift];

@@ -84,9 +84,8 @@ public sealed partial class Z80
                 PushEz80InterruptFrame(s);
                 if (s.Madl) s.Adl = true;
                 s.Pc = s.Adl ? 0x000066 : s.Expand16(0x0066);
-                TStates = ez80FrontierStartT + (s.Adl ? 7 : 6);
                 s.SyncToZ80(ref R);
-                RetireEz80Frontier();
+                FinishEz80WithTiming(s, ez80FrontierStartT + (s.Adl ? 7 : 6));
                 return;
 
             case FrontierStage.Ez80IntAck:
@@ -97,27 +96,26 @@ public sealed partial class Z80
                 lastLdAiOrR = false;
                 R.R = (byte)((R.R & 0x80) | ((R.R + 1) & 0x7f));
                 var intCycles = DeliverEz80MaskableInterrupt(s, readValue);
-                TStates = ez80FrontierStartT + intCycles;
                 s.SyncToZ80(ref R);
-                RetireEz80Frontier();
+                FinishEz80WithTiming(s, ez80FrontierStartT + intCycles);
                 return;
 
             case FrontierStage.Ez80Sleep:
                 if (eiDelay > 0) eiDelay--;
-                TStates = ez80FrontierStartT + Ez80Timings.SleepCycle;
                 RetireEz80Frontier();
                 return;
 
             case FrontierStage.Ez80Halt:
                 R.R = (byte)((R.R & 0x80) | ((R.R + 1) & 0x7f));
                 if (eiDelay > 0) eiDelay--;
-                TStates = ez80FrontierStartT + Ez80Timings.HaltCycle;
                 RetireEz80Frontier();
                 return;
 
             case FrontierStage.Ez80Bank0Fetch:
                 ez80FrontierFirstByte = readValue;
                 ez80FrontierHasFirstByte = true;
+                FT[1] = readValue;
+                FT[2] = 1;
                 if (TryPeekEz80Io(s, out var isRead, out var isWrite, out var port, out var writeVal, out _, firstByteOverride: readValue))
                 {
                     if (isRead)
@@ -139,9 +137,28 @@ public sealed partial class Z80
                 return;
 
             case FrontierStage.Ez80IoComplete:
+                if (!ez80FrontierHasFirstByte && FT[2] != 0)
+                {
+                    ez80FrontierFirstByte = FT[1];
+                    ez80FrontierHasFirstByte = true;
+                }
                 CompleteEz80FrontierInstruction(s, frontierIo: true, frontierInVal: readValue);
                 return;
+
+            case FrontierStage.Ez80FinishRetire:
+                RetireEz80Frontier();
+                return;
         }
+    }
+
+    private void FinishEz80WithTiming(Ez80State s, long targetT)
+    {
+        if (targetT > TStates)
+        {
+            ScheduleFrontier(FrontierEffectKind.Internal, checked((int)(targetT - TStates)), (ushort)(s.Pc & 0xFFFF), FrontierStage.Ez80FinishRetire);
+            return;
+        }
+        RetireEz80Frontier();
     }
 
     private void CompleteEz80FrontierInstruction(Ez80State s, bool frontierIo, byte frontierInVal)
@@ -155,11 +172,8 @@ public sealed partial class Z80
             frontierInVal,
             ez80FrontierHasFirstByte ? ez80FrontierFirstByte : null);
         if (eiDelay > 0) eiDelay--;
-        var targetT = ez80FrontierStartT + cycles;
-        if (targetT < TStates) targetT = TStates;
-        TStates = targetT;
         s.SyncToZ80(ref R);
-        RetireEz80Frontier();
+        FinishEz80WithTiming(s, Math.Max(TStates, ez80FrontierStartT + cycles));
     }
 
     private void RetireEz80Frontier()

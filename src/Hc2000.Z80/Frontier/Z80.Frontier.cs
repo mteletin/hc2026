@@ -41,7 +41,7 @@ public sealed partial class Z80
         BlockRead, BlockWrite, BlockTransferDone,
         BlockCompareDone, BlockInputBegin, BlockInputValue, BlockInputDone, BlockOutputBegin,
         BlockOutputRead, BlockOutputDone, BlockRepeatDone,
-        Ez80Nmi, Ez80IntAck, Ez80Sleep, Ez80Halt, Ez80Bank0Fetch, Ez80AdlStep, Ez80IoComplete
+        Ez80Nmi, Ez80IntAck, Ez80Sleep, Ez80Halt, Ez80Bank0Fetch, Ez80AdlStep, Ez80IoComplete, Ez80FinishRetire
     }
 
     private byte[] FT => frontierTemps ??= new byte[32];

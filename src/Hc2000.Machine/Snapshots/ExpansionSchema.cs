@@ -156,7 +156,7 @@ internal static class ExpansionSchema
     {
         if (s.Version != 1 || s.MainKind != "main" || s.Units is not { Length: ExpansionArena.ComputeCount }) throw Invalid();
         Cpu.ValidateFrontierState(s.Main);
-        if (s.Main.Pending is null || Logical(s.Main) != CpuLogicalState.FromJson(manifest.GetProperty("cpu"), true)) throw Invalid();
+        if (s.Main.Pending is null || Logical(s.Main) != CpuLogicalState.FromJson(manifest.GetProperty("cpu"), true) with { Z180 = null, Ez80 = null }) throw Invalid();
         var clock = manifest.GetProperty("clock"); var now = Counter(clock, "now");
         var pnum = Counter(clock, "dividerNumerator"); var den = Counter(clock, "dividerDenominator");
         var mapperWhole = Counter(clock, "mapperWhole"); var mapperRemainder = Counter(clock, "mapperRemainder");

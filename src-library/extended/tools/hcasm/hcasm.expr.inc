@@ -158,7 +158,7 @@ Unary:
     CP TkDollar
     JR NZ,.notdollar
     LD HL,(LineLogical)
-    LD DE,0
+    LD DE,(LineLogical+2)
     JR .keep
 .notdollar:
     CP TkNumber

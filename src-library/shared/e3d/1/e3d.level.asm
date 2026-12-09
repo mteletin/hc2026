@@ -90,6 +90,12 @@ e3d_level:
     LD A,E3D_ERR_MACHINE
     SCF
     RET Z                 ; no level store
+    IF E3D_THINGS
+    LD HL,(e3d_world_pg)
+    LD A,H
+    OR L
+    JP NZ,e3d_lv_paged
+    ENDIF
     LD HL,(E3D_P_LROOM)
     LD DE,512
     OR A
@@ -289,9 +295,142 @@ e3d_lv_refused:
 e3d_lv_done:
     CALL e3d_lv_dma
     LD HL,(E3D_P_LDST)
+    IF E3D_THINGS
+    LD DE,(e3d_world_pg)
+    LD A,D
+    OR E
+    JR Z,e3d_lvd_base
+    LD HL,0x8000
+e3d_lvd_base:
+    ENDIF
     LD DE,(E3D_P_LMAIN)
     OR A
     RET
+
+    IF E3D_THINGS
+; e3d_lv_paged: load main part into paged RAM page (e3d_world_pg) at 0x8000
+; (keeping the pager window closed around every BDOS call) and stream the store
+; image through the caller's bounce buffer (E3D_P_LDST, E3D_P_LROOM).
+e3d_lv_paged:
+    CALL e3d_page_close
+    LD HL,(E3D_P_LROOM)
+    LD DE,256
+    OR A
+    SBC HL,DE
+    JP C,e3d_lv_bad
+    LD HL,0x0080
+    CALL e3d_lv_read
+    OR A
+    JP NZ,e3d_lv_bad
+    LD IX,0x0080
+    CALL e3d_is_level
+    JP C,e3d_lv_bad
+    LD L,(IX+4)
+    LD H,(IX+5)
+    LD (E3D_P_LMAIN),HL
+    LD DE,32
+    OR A
+    SBC HL,DE
+    JP C,e3d_lv_bad
+    LD HL,(E3D_P_LMAIN)
+    LD DE,0x4001
+    OR A
+    SBC HL,DE
+    JP NC,e3d_lv_bad      ; main part > 16 KiB
+    LD L,(IX+6)
+    LD H,(IX+7)
+    LD A,H
+    OR L
+    JP Z,e3d_lv_bad
+    LD DE,257
+    PUSH HL
+    OR A
+    SBC HL,DE
+    POP HL
+    JP NC,e3d_lv_bad
+    LD DE,0
+    LD B,14
+e3d_lvp_bytes:
+    ADD HL,HL
+    RL E
+    RL D
+    DJNZ e3d_lvp_bytes
+    LD (E3D_P_LLEFT),HL
+    LD (E3D_P_LLEFT+2),DE
+    LD HL,0x8000
+    LD (E3D_P_LAT),HL
+    LD HL,(E3D_P_LMAIN)
+    LD (E3D_P_LFILL),HL
+    JR e3d_lvp_copy
+e3d_lvp_next:
+    LD HL,0x0080
+    CALL e3d_lv_read
+    OR A
+    JP NZ,e3d_lv_bad
+e3d_lvp_copy:
+    LD HL,(E3D_P_LFILL)
+    LD DE,128
+    OR A
+    SBC HL,DE
+    JR NC,e3d_lvp_full
+    LD BC,(E3D_P_LFILL)
+    PUSH BC
+    DI
+    CALL e3d_page_world
+    LD HL,0x0080
+    LD DE,(E3D_P_LAT)
+    LDIR
+    CALL e3d_page_close
+    EI
+    POP BC
+    LD HL,0x0080
+    ADD HL,BC
+    LD A,128
+    SUB C
+    LD C,A
+    LD B,0
+    LD (E3D_P_LFILL),BC
+    LD DE,(E3D_P_LDST)
+    LDIR
+    JR e3d_lvp_store
+e3d_lvp_full:
+    LD (E3D_P_LFILL),HL
+    DI
+    CALL e3d_page_world
+    LD HL,0x0080
+    LD DE,(E3D_P_LAT)
+    LD BC,128
+    LDIR
+    LD (E3D_P_LAT),DE
+    CALL e3d_page_close
+    EI
+    LD HL,(E3D_P_LFILL)
+    LD A,H
+    OR L
+    JR NZ,e3d_lvp_next
+e3d_lvp_store:
+    LD HL,(E3D_P_LDST)
+    LD (E3D_P_LBUF),HL
+    LD HL,(E3D_P_LROOM)
+    LD DE,4096
+    PUSH HL
+    OR A
+    SBC HL,DE
+    POP HL
+    JR C,e3d_lvp_bsz
+    EX DE,HL
+e3d_lvp_bsz:
+    LD A,L
+    AND 0x80
+    LD L,A
+    LD (E3D_P_LBUFN),HL
+    XOR A
+    LD (E3D_P_LEOF),A
+    LD HL,0
+    LD (E3D_STOREAT),HL
+    LD (E3D_STOREAT+2),HL
+    JP e3d_lv_fill
+    ENDIF
 
 ; e3d_lv_read: the file's next record to HL. A = 0 when one was read.
 e3d_lv_read:

@@ -23,6 +23,8 @@ public sealed class TurboContext
     public Z80 Cpu = null!;
     public PagedMemory Pages = null!;
     public IPagedPortHandler Ports = null!;
+    public ulong[] CodePages = null!;
+    public TurboBlock?[] Blocks = null!;
 
     public ushort BC
     {

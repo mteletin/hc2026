@@ -30,16 +30,32 @@ public sealed class TurboEngine
         if (cpu.Halted || cpu.NmiPendingState || cpu.IntLine) return 0;
 
         context.LoadFrom(cpu, pages, ownPort, tStatesLimit, maxInstructions);
+        context.CodePages = cache.codePages;
+        context.Blocks = cache.blocks;
         pages.Cache = cache;
 
         var blocks = cache.blocks;
         var versions = cache.pageVersions;
         var pc = context.PC;
         var block = blocks[pc];
-        if (block is null || (block.CodeEpoch != cache.codeEpoch && (block.EndPageIndex != block.PageIndex || block.PageVersion != versions[block.PageIndex])))
+        if (block is null)
         {
             block = compiler.Compile(pc, pages);
             cache.Put(block);
+        }
+        else if (block.CodeEpoch != cache.codeEpoch)
+        {
+            if (block.PageVersion == versions[block.PageIndex] &&
+                block.EndPageVersion == versions[block.EndPageIndex] &&
+                (!block.HasExtraPages || (block.ExtraPage0Version == versions[block.ExtraPage0] && block.ExtraPage1Version == versions[block.ExtraPage1])))
+            {
+                block.CodeEpoch = cache.codeEpoch;
+            }
+            else
+            {
+                block = compiler.Compile(pc, pages);
+                cache.Put(block);
+            }
         }
 
         while (true)
@@ -58,7 +74,9 @@ public sealed class TurboEngine
                     block = next;
                     continue;
                 }
-                if (next.EndPageIndex == next.PageIndex && next.PageVersion == versions[next.PageIndex])
+                if (next.PageVersion == versions[next.PageIndex] &&
+                    next.EndPageVersion == versions[next.EndPageIndex] &&
+                    (!next.HasExtraPages || (next.ExtraPage0Version == versions[next.ExtraPage0] && next.ExtraPage1Version == versions[next.ExtraPage1])))
                 {
                     next.CodeEpoch = cache.codeEpoch;
                     block = next;
@@ -70,10 +88,24 @@ public sealed class TurboEngine
 
             var targetPc = context.PC;
             var resolved = blocks[targetPc];
-            if (resolved is null || (resolved.CodeEpoch != cache.codeEpoch && (resolved.EndPageIndex != resolved.PageIndex || resolved.PageVersion != versions[resolved.PageIndex])))
+            if (resolved is null)
             {
                 resolved = compiler.Compile(targetPc, pages);
                 cache.Put(resolved);
+            }
+            else if (resolved.CodeEpoch != cache.codeEpoch)
+            {
+                if (resolved.PageVersion == versions[resolved.PageIndex] &&
+                    resolved.EndPageVersion == versions[resolved.EndPageIndex] &&
+                    (!resolved.HasExtraPages || (resolved.ExtraPage0Version == versions[resolved.ExtraPage0] && resolved.ExtraPage1Version == versions[resolved.ExtraPage1])))
+                {
+                    resolved.CodeEpoch = cache.codeEpoch;
+                }
+                else
+                {
+                    resolved = compiler.Compile(targetPc, pages);
+                    cache.Put(resolved);
+                }
             }
 
             if (!block.IsDynamicPc && targetPc == block.FallthroughPC && block.NextBlock is null)

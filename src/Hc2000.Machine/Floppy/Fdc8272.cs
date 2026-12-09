@@ -81,13 +81,38 @@ public sealed class Fdc8272
     }
 
     private readonly Func<FdcTiming>? current;
+    private readonly Func<bool>? dynamicInstant;
+    private bool EffectiveInstant => instant || (dynamicInstant?.Invoke() ?? false);
 
     /// <summary>A live speed switch (FloppyController.Retime): the controller's deadlines in flight, its steppers' and
     /// its heads' unloads move by <paramref name="scale"/>, and the byte and step clocks go on from there at the new
     /// timing.</summary>
-    internal void Retime(Func<long, long> scale)
+    internal void Retime(Func<long, long> scale, bool fromInstant = false, bool toInstant = false)
     {
         if (instant) return;
+        if (toInstant)
+        {
+            var pending = scheduler.PendingEvents
+                .Where(e => e.DeviceId == deviceId || (e.DeviceId >= deviceId + 2 && e.DeviceId <= deviceId + 5))
+                .ToList();
+            foreach (var item in pending) scheduler.Cancel(item.InsertionSequence);
+            for (var u = 0; u < 4; u++)
+                while (seeking[u]) SeekStep(u);
+            foreach (var item in pending.Where(e => e.DeviceId == deviceId && e.Kind != ByteDeadline))
+                Dispatch(item);
+            NotifyInterrupt();
+            return;
+        }
+        if (fromInstant)
+        {
+            if (Phase == FdcPhase.Execution && byteClock is not null)
+            {
+                var rate = (command[0] & 0x40) != 0 ? TimingOf(unit).MfmBitsPerSecond : TimingOf(unit).MfmBitsPerSecond / 2;
+                byteClock = new(scheduler.Now, checked(TimingOf(unit).MasterHz * 8), rate);
+                Enqueue(byteClock.Advance(), ByteDeadline);
+            }
+            return;
+        }
         foreach (var item in scheduler.PendingEvents.Where(e => e.DeviceId == deviceId || e.DeviceId >= deviceId + 2 && e.DeviceId <= deviceId + 5))
         {
             scheduler.Cancel(item.InsertionSequence);
@@ -163,10 +188,10 @@ public sealed class Fdc8272
         Array.AsReadOnly(interrupts.ToArray()));
 
     internal Fdc8272(DeviceScheduler scheduler, int deviceId, Func<int, FloppyDrive?> selectedDrive, FdcTiming timing, bool instant,
-        Func<FdcTiming>? current = null)
+        Func<FdcTiming>? current = null, Func<bool>? dynamicInstant = null)
     {
         this.scheduler = scheduler; this.deviceId = deviceId; this.selectedDrive = selectedDrive; this.timing = timing; this.instant = instant;
-        this.current = current;
+        this.current = current; this.dynamicInstant = dynamicInstant;
         scheduler.RegisterDevice(deviceId, item => { Dispatch(item); NotifyInterrupt(); });
         for (var i = 0; i < 4; i++)
         {
@@ -185,7 +210,7 @@ public sealed class Fdc8272
     {
         // The instant upgrade has no byte deadline. Advance only on a programmed MSR
         // poll, retaining the final-byte/TC window used by the unmodified ROM.
-        if (instant && Phase == FdcPhase.Execution && !byteReady && (sector is not null || opcode == 13))
+        if (EffectiveInstant && Phase == FdcPhase.Execution && !byteReady && (sector is not null || opcode == 13))
             AdvanceInstantBytes();
         diagStatusPolls++;
         return StatusValue();
@@ -226,7 +251,7 @@ public sealed class Fdc8272
         }
         // The instant upgrade has no byte deadline. Advance on a data read as well as a
         // programmed MSR poll so a shim that reads data without polling status still works.
-        if (instant && Phase == FdcPhase.Execution && !byteReady && (sector is not null || opcode == 13))
+        if (EffectiveInstant && Phase == FdcPhase.Execution && !byteReady && (sector is not null || opcode == 13))
             AdvanceInstantBytes();
         if (Phase != FdcPhase.Execution || !byteReady || !ReadsToCpu || sector is null) { diagReads++; diagLog.AppendLine($"R@{scheduler.Now:X6} bidx={byteIndex} br={byteReady} ph={Phase} -> 0xff"); return 0xff; }
         var data = byteIndex < sector.Data.Length ? sector.Data[byteIndex] : (byte)0;
@@ -367,7 +392,7 @@ public sealed class Fdc8272
 
     private void Enqueue(long due, int kind, long payload = 0)
     {
-        if (instant) Dispatch(new(scheduler.Now, EventPhase.Controller, deviceId, kind, Payload: payload));
+        if (EffectiveInstant) Dispatch(new(scheduler.Now, EventPhase.Controller, deviceId, kind, Payload: payload));
         else scheduler.Schedule(new(due, EventPhase.Controller,
             deviceId, kind, scheduler.Generation(deviceId), payload));
     }
@@ -399,7 +424,7 @@ public sealed class Fdc8272
         seekHeads[driveUnit] = (command[1] >> 2) & 1;
         seekTargets[driveUnit] = opcode == 7 ? -1 : command[2];
         seekSteps[driveUnit] = 0;
-        if (instant)
+        if (EffectiveInstant)
         {
             while (seeking[driveUnit]) SeekStep(driveUnit);
             return;
@@ -435,7 +460,7 @@ public sealed class Fdc8272
             var failed = target < 0 && drive?.HeadPosition != 0;
             interrupts.Enqueue(((byte)(0x20 | driveUnit | (seekHeads[driveUnit] << 2) | (failed ? 0x50 : 0)), pcn[driveUnit]));
         }
-        else if (!instant) scheduler.Schedule(new(seekClocks[driveUnit]!.Advance(), EventPhase.Controller,
+        else if (!EffectiveInstant) scheduler.Schedule(new(seekClocks[driveUnit]!.Advance(), EventPhase.Controller,
             deviceId + 2 + driveUnit, 0, scheduler.Generation(deviceId + 2 + driveUnit)));
     }
 
@@ -630,7 +655,7 @@ public sealed class Fdc8272
         {
             if (WritesMedia) Consume(0); else byteIndex++;
         }
-        if (!instant) Enqueue(byteClock.Advance(), ByteDeadline);
+        if (!EffectiveInstant) Enqueue(byteClock.Advance(), ByteDeadline);
     }
 
     private void Consume(byte value)
@@ -710,7 +735,7 @@ public sealed class Fdc8272
         if (activeDrive is not null)
         {
             scheduler.Cancel(unloadTokens[unit]);
-            if (instant || HeadUnloadCycles == 0) { activeDrive.HeadLoaded = false; loadedDrives[unit] = null; }
+            if (EffectiveInstant || HeadUnloadCycles == 0) { activeDrive.HeadLoaded = false; loadedDrives[unit] = null; }
             else unloadTokens[unit] = scheduler.Schedule(new(checked(scheduler.Now + TimingOf(unit).ControlCycles(HeadUnloadCycles)),
                 EventPhase.Controller, deviceId, Unload, scheduler.Generation(deviceId), unit));
         }

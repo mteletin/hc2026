@@ -121,7 +121,7 @@ public sealed record MachineProfile
         or "hc2000-v2-banked-cpm3-v1" || IsFullWorkstation(profileName);
 
     /// <summary>The extended profiles that start CP/M from their own drives: the workstations, CP/NET and the HDD guest
-    /// preset. The main CPU's auto setting runs these at 140 MHz; the two BASIC expansion machines start in the ROM's
+    /// preset. The main CPU's auto setting runs these at unrestrained max host speed; the two BASIC expansion machines start in the ROM's
     /// BASIC, whose tape loader times the tape's edges by the real clock, so auto keeps them faithful.</summary>
     public static bool StartsCpm(string profileName) => profileName is "hc2000-v2-paged-expansion-x5-hdd-guest-v1"
         or "hc2000-v2-cpnet-v1" or "hc2000-v2-combined-workstation-v1" or "hc2000-v2-combined-workstation-v2"

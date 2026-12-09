@@ -77,19 +77,18 @@ public static class MainCpuSpeedInfo
         };
     }
 
-    /// <summary>The setting that leaves the clock to the machine (hc2000-speed-140-turbo-280, the default since
-    /// 2026-11-26): 140 MHz on the machines that start CP/M, the faithful 3.5 MHz on Classic and the BASIC expansion
-    /// machines. Settings files written before it
-    /// carry no clock when it was faithful and read as this.</summary>
+    /// <summary>The setting that leaves the clock to the machine: unrestrained <see cref="MainCpuSpeed.Max"/> on
+    /// the machines that start CP/M (workstations, CP/NET, HDD guest preset), and the faithful 3.5 MHz on Classic
+    /// and the BASIC expansion machines. Settings files written without a clock read as this.</summary>
     public const string Auto = "auto";
 
     /// <summary>Whether <paramref name="setting"/> is <see cref="Auto"/>.</summary>
     public static bool IsAuto(string setting) => string.Equals(setting.Trim(), Auto, StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>The clock <see cref="Auto"/> means for a profile: 140 MHz for the machines that start CP/M (the workstations,
-    /// CP/NET, the HDD guest preset), faithful for Classic and the BASIC expansion machines (the ROM's tape loader counts
-    /// the real clock).</summary>
-    public static MainCpuSpeed DefaultFor(string profileName) => MachineProfile.StartsCpm(profileName) ? MainCpuSpeed.MHz140 : MainCpuSpeed.Faithful;
+    /// <summary>The clock <see cref="Auto"/> means for a profile: unrestrained <see cref="MainCpuSpeed.Max"/> for
+    /// the machines that start CP/M (the workstations, CP/NET, the HDD guest preset), faithful 3.5 MHz for Classic
+    /// and the BASIC expansion machines (the ROM's tape loader counts the real clock).</summary>
+    public static MainCpuSpeed DefaultFor(string profileName) => MachineProfile.StartsCpm(profileName) ? MainCpuSpeed.Max : MainCpuSpeed.Faithful;
 
     /// <summary>The clock a setting selects on a profile: <see cref="Auto"/> resolves per profile, anything else is
     /// parsed (and refused when it is not an admitted choice).</summary>
@@ -115,6 +114,28 @@ public static class MainCpuSpeedInfo
     /// <summary>Every admitted choice, in UI order.</summary>
     public static IReadOnlyList<MainCpuSpeed> All { get; } =
         [MainCpuSpeed.Faithful, MainCpuSpeed.MHz7, MainCpuSpeed.MHz14, MainCpuSpeed.MHz28, MainCpuSpeed.MHz140, MainCpuSpeed.MHz280, MainCpuSpeed.Max];
+
+    private static readonly IReadOnlyList<MainCpuSpeed> WorkstationUiChoices =
+        [MainCpuSpeed.MHz28, MainCpuSpeed.MHz140, MainCpuSpeed.MHz280, MainCpuSpeed.Max];
+
+    /// <summary>The explicit clock choices offered in the UI for <paramref name="profileName"/>.
+    /// Classic 3.5, 7, and 14 MHz clocks are offered only for classic HC-2000 / BASIC setups;
+    /// Full Workstation and CP/M profiles default to <see cref="MainCpuSpeed.Max"/> via <see cref="Auto"/>.</summary>
+    public static IReadOnlyList<MainCpuSpeed> UiChoicesFor(string? profileName) =>
+        !string.IsNullOrWhiteSpace(profileName) && MachineProfile.StartsCpm(profileName.Trim())
+            ? WorkstationUiChoices
+            : All;
+
+    /// <summary>The UI setting strings (<c>auto</c> plus <see cref="UiChoicesFor(string?)"/>) for <paramref name="profileName"/>.</summary>
+    public static string[] UiSettingChoicesFor(string? profileName)
+    {
+        var choices = UiChoicesFor(profileName);
+        var items = new string[choices.Count + 1];
+        items[0] = Auto;
+        for (var i = 0; i < choices.Count; i++)
+            items[i + 1] = Setting(choices[i]);
+        return items;
+    }
 
     /// <summary>Unique sentinel rational ratio for unrestrained <see cref="MainCpuSpeed.Max"/> (divides
     /// <see cref="LogicalTime.FineUnitsPerTick"/> and never collides with any fixed clock target).</summary>

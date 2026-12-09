@@ -11,7 +11,7 @@ public sealed class TurboBlockCache
     private const int PageShift = 8;
     internal readonly uint[] pageVersions = new uint[256];
     internal uint codeEpoch;
-    private readonly ulong[] codePages = new ulong[4];
+    internal readonly ulong[] codePages = new ulong[4];
     internal readonly TurboBlock?[] blocks = new TurboBlock?[65536];
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -34,8 +34,7 @@ public sealed class TurboBlockCache
     public TurboBlock? Get(ushort pc)
     {
         var block = blocks[pc];
-        if (block is not null && (block.CodeEpoch == codeEpoch ||
-            (block.EndPageIndex == block.PageIndex && block.PageVersion == pageVersions[pc >> PageShift])))
+        if (block is not null && IsBlockValid(block))
             return block;
         return null;
     }
@@ -47,6 +46,14 @@ public sealed class TurboBlockCache
         var p1 = block.EndPageIndex;
         if (p1 != p0)
             codePages[p1 >> 6] |= 1UL << (p1 & 63);
+        if (block.HasExtraPages)
+        {
+            var e0 = block.ExtraPage0;
+            codePages[e0 >> 6] |= 1UL << (e0 & 63);
+            var e1 = block.ExtraPage1;
+            if (e1 != e0)
+                codePages[e1 >> 6] |= 1UL << (e1 & 63);
+        }
         block.CodeEpoch = codeEpoch;
         blocks[block.EntryPC] = block;
     }
@@ -64,5 +71,7 @@ public sealed class TurboBlockCache
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool IsBlockValid(TurboBlock? block) =>
         block is not null && (block.CodeEpoch == codeEpoch ||
-            (block.EndPageIndex == block.PageIndex && block.PageVersion == pageVersions[block.PageIndex]));
+            (block.PageVersion == pageVersions[block.PageIndex] &&
+             block.EndPageVersion == pageVersions[block.EndPageIndex] &&
+             (!block.HasExtraPages || (block.ExtraPage0Version == pageVersions[block.ExtraPage0] && block.ExtraPage1Version == pageVersions[block.ExtraPage1]))));
 }

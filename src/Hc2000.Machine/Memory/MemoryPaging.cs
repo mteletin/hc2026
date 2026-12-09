@@ -21,6 +21,8 @@ public readonly record struct MemorySubwindow(int Start, int Length, MemoryMappi
 /// <summary>An 8-KiB page with optional finer chip-select windows (the IF1 RAM).</summary>
 public sealed class MemoryPage
 {
+    private static readonly MemorySubwindow[] EmptySubwindows = [];
+    private static readonly IReadOnlyList<MemorySubwindow> EmptySubwindowList = Array.AsReadOnly(EmptySubwindows);
     private readonly MemorySubwindow[] subwindows;
     public MemoryMapping Mapping { get; }
     public IReadOnlyList<MemorySubwindow> Subwindows { get; }
@@ -28,8 +30,16 @@ public sealed class MemoryPage
     public MemoryPage(MemoryMapping mapping, params MemorySubwindow[] subwindows)
     {
         Mapping = mapping;
-        this.subwindows = (MemorySubwindow[])subwindows.Clone();
-        Subwindows = Array.AsReadOnly(this.subwindows);
+        if (subwindows.Length == 0)
+        {
+            this.subwindows = EmptySubwindows;
+            Subwindows = EmptySubwindowList;
+        }
+        else
+        {
+            this.subwindows = (MemorySubwindow[])subwindows.Clone();
+            Subwindows = Array.AsReadOnly(this.subwindows);
+        }
     }
 
     public MemoryLocation Resolve(int pageOffset)

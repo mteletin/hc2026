@@ -103,7 +103,7 @@ public sealed partial class ExpansionComputeUnit
             LastMasterTick = LastMasterTick,
             ClockRemainder = clockRemainder,
             CommittedTStates = CommittedTStates,
-            MathLow = mathLow, MathHigh = mathHigh, MathStatus = mathStatus,
+            MathLow = math.Low, MathHigh = math.High, MathStatus = math.Status,
             Win0 = windows[0], Win1 = windows[1], Win2 = windows[2], Win3 = windows[3], Windowed = windowed,
             CycleBase = cycleBase, CycleLatch = cycleLatch,
             InboxCursor = Mailbox.InboxCursor,
@@ -216,7 +216,7 @@ public sealed partial class ExpansionComputeUnit
         var ran = turboCore
             ? core.RunTurbo(long.MaxValue / 4, maxInstructions, boxedSlicePorts ??= ports)
             : core.RunPaged(long.MaxValue / 4, maxInstructions, ports);
-        preparedCount = ran;
+        preparedCount += ran;
         return ran;
     }
 
@@ -268,11 +268,10 @@ public sealed partial class ExpansionComputeUnit
     internal bool SkipHaltCyclesUpTo(long horizonTick)
     {
         if (Lifecycle != ExpansionLifecycle.Halted || hasOpenBurst || requestedMailboxEffect != ExpansionMailboxEffect.None) return false;
-        if (!(core.AtInstructionBoundary || core.FrontierUnstarted)) return false;
+        if (!core.SteadyHalt || core.IntLine) return false;
         var limit = FirstTStatesReaching(horizonTick);
-        var cycles = (limit - 1 - core.TStates) / 4;
+        var cycles = (limit - 1 - core.TStates) / core.HaltCycleTStates;
         if (cycles <= 0) return false;
-        if (core.FrontierUnstarted) core.DiscardUnstartedFrontier();
         var before = core.TStates;
         core.SkipHaltCycles(cycles);
         CommittedTStates = checked(CommittedTStates + (core.TStates - before));
@@ -365,7 +364,7 @@ public sealed partial class ExpansionComputeUnit
         LastMasterTick = savedBurst.LastMasterTick;
         clockRemainder = savedBurst.ClockRemainder;
         CommittedTStates = savedBurst.CommittedTStates;
-        mathLow = savedBurst.MathLow; mathHigh = savedBurst.MathHigh; mathStatus = savedBurst.MathStatus;
+        math.Low = savedBurst.MathLow; math.High = savedBurst.MathHigh; math.Status = savedBurst.MathStatus;
         if (windows[0] != savedBurst.Win0) core.InvalidateTurboSlot(0);
         if (windows[1] != savedBurst.Win1) core.InvalidateTurboSlot(1);
         if (windows[2] != savedBurst.Win2) core.InvalidateTurboSlot(2);
@@ -397,12 +396,11 @@ public sealed partial class ExpansionComputeUnit
         public bool Open => open;
         public void Begin(ExpansionMemoryLease memory, ExpansionComputeUnit owner, bool logUndo = true)
         {
-            var (ram, bases) = memory.Direct();
-            Pages.Ram = ram;
-            bases.CopyTo(Pages.Bases, 0);
-            bases.CopyTo(OwnBases, 0);
+            Pages.Ram = memory.Direct(Pages.Bases);
+            Pages.Bases.CopyTo(OwnBases, 0);
             Pages.Writable.AsSpan().Fill(true);
             Pages.LogUndo = logUndo;
+            Pages.Math = owner.math;
             Pages.Clear();
             unit = owner; open = true;
         }
@@ -413,10 +411,11 @@ public sealed partial class ExpansionComputeUnit
             bases.CopyTo(OwnBases);
             writable.CopyTo(Pages.Writable);
             Pages.LogUndo = logUndo;
+            Pages.Math = owner.math;
             Pages.Clear();
             unit = owner; open = true;
         }
-        public void End() { open = false; unit = null; Pages.LogUndo = true; }
+        public void End() { open = false; unit = null; Pages.Math = null; Pages.LogUndo = true; }
         public byte Read(ushort addr) => open ? Pages.Read(addr) : throw Forbidden();
         public void Write(ushort addr, byte value)
         {

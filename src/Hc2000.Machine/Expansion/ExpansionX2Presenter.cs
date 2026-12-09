@@ -152,7 +152,7 @@ internal sealed class X2PendingFrame
 internal sealed class ExpansionX2Presenter : IDisposable
 {
     private const int IdleExitMs = 2000;
-    private const int MaxPooledBuffers = 4;
+    private const int MaxPooledBuffers = 16;
 
     private sealed class RenderJob
     {

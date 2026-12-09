@@ -4,13 +4,14 @@ namespace Hc2000.Z80;
 
 public sealed partial class Z80
 {
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private int StepZ180()
     {
         var state = z180!;
         var start = TStates;
 
         // Interrupt boundary: NMI > external INT0 (if ITE0) > internal Z180 interrupts (PRT0/PRT1/DMA0/DMA1).
-        if (AcceptZ180Interrupt(state))
+        if ((nmiPending || (R.IFF1 && eiDelay == 0 && (IntLine || state.HasPendingInternalInterrupt))) && AcceptZ180Interrupt(state))
         {
             var intDelta = checked((int)(TStates - start));
             state.TickTimers(intDelta);
@@ -103,7 +104,7 @@ public sealed partial class Z80
         }
 
         if (eiDelay > 0) eiDelay--;
-        var dmaCycles = state.StepCycleStealDma(bus);
+        var dmaCycles = (state.Dstat & 0x41) == 0x41 && (state.Dmode & 0x02) == 0 ? state.StepCycleStealDma(bus) : 0;
         var totalCycles = cycles + extraWaits + dmaCycles;
         TStates = start + totalCycles;
         state.TickTimers(totalCycles);
@@ -288,6 +289,7 @@ public sealed partial class Z80
         bus.Out(port, value);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private int ExecuteZ180Base(byte opcode, byte previousQ, Z180State state, int memWaits, int ioWaits, ref int extraWaits)
     {
         var x = opcode >> 6;

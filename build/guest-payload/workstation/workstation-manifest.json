@@ -1,7 +1,7 @@
 {
   "artifact": "CPM22-HC-ram-paged-v2-workstation.DSK",
   "state": "unbound TAPEINIT template; session-bound at launch by --workstation",
-  "git": "810739b644e94565d272bb1fce3674868317a9ca",
+  "git": "8793ebff3b0b49b0a47f0b86cb7045cbc7678398",
   "gitDirty": "false",
   "base": "CPM22-HC-ram-paged-v2-upgrade.DSK (UpgradeBiosBuilder m-paged-v2)",
   "baseSha256": "755b9002301a1b3d166755d36ff077a6d21716f12a86b8932fab8cd6ebe878fe",

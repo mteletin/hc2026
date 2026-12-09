@@ -25,13 +25,22 @@ public sealed class FloppyController
     private (long, long) scaledFor = (5, 1);
     private FdcTiming scaled;
 
+    private static bool IsUnrestrainedMax(long numerator, long denominator) =>
+        numerator == MainCpuSpeedInfo.MaxNominalNumerator && denominator == MainCpuSpeedInfo.MaxNominalDenominator;
+
+    private bool IsUnrestrainedMaxClock => cpuClock is { Mapper: var m } && IsUnrestrainedMax(m.Numerator, m.Denominator);
+
     /// <summary>The timing the board runs at now: <see cref="Timing"/> as the main CPU's current clock sees it
-    /// (<see cref="FdcTiming.ForCpu"/>), so a live speed switch carries the drive along.</summary>
+    /// (<see cref="FdcTiming.ForCpu"/>), so a live speed switch carries the drive along. Under unrestrained
+    /// <see cref="MainCpuSpeed.Max"/>, master ticks advance in real wall-clock time so the motor monostable
+    /// keeps faithful real-time duration while transfers run deadline-free.</summary>
     public FdcTiming CurrentTiming
     {
         get
         {
-            var rate = cpuClock is { Mapper: var mapper } ? (mapper.Numerator, mapper.Denominator) : (5L, 1L);
+            var rate = cpuClock is { Mapper: var mapper } && !IsUnrestrainedMax(mapper.Numerator, mapper.Denominator)
+                ? (mapper.Numerator, mapper.Denominator)
+                : (5L, 1L);
             if (rate != scaledFor) { scaled = Timing.ForCpu(rate.Item1, rate.Item2); scaledFor = rate; }
             return scaled;
         }
@@ -54,7 +63,7 @@ public sealed class FloppyController
         this.cpuClock = cpuClock;
         motorDeviceId = checked(stableDeviceId + 1);
         scheduler.RegisterDevice(motorDeviceId, _ => { MotorTimerRunning = false; UpdateMotors(); });
-        Fdc = new(scheduler, stableDeviceId, DriveFor, Timing, instant, () => CurrentTiming);
+        Fdc = new(scheduler, stableDeviceId, DriveFor, Timing, instant, () => CurrentTiming, () => IsUnrestrainedMaxClock);
         if (cpuClock is not null) cpuClock.MapperInstalled += Retime;
     }
 
@@ -64,21 +73,30 @@ public sealed class FloppyController
     private void Retime(CpuTimeMapper from, CpuTimeMapper to)
     {
         if (Instant) return;
-        // Master ticks at the new clock for one at the old: (to.N / to.D) / (from.N / from.D).
-        var numerator = checked(to.Numerator * from.Denominator);
-        var denominator = checked(to.Denominator * from.Numerator);
-        if (numerator == denominator) return;
+        var fromMax = IsUnrestrainedMax(from.Numerator, from.Denominator);
+        var toMax = IsUnrestrainedMax(to.Numerator, to.Denominator);
+        var (fromN, fromD) = fromMax ? (5L, 1L) : (from.Numerator, from.Denominator);
+        var (toN, toD) = toMax ? (5L, 1L) : (to.Numerator, to.Denominator);
+        // Master ticks at the new clock for one at the old: (toN / toD) / (fromN / fromD).
+        var numerator = checked(toN * fromD);
+        var denominator = checked(toD * fromN);
+        if (numerator == denominator && fromMax == toMax) return;
         var now = scheduler.Now;
-        long Scale(long due) => due <= now ? due : checked(now + Math.Max(1, FdcTiming.Ceil((Int128)(due - now) * numerator, denominator)));
-        var before = Timing.ForCpu(from.Numerator, from.Denominator);
-        foreach (var item in scheduler.PendingEvents.Where(e => e.DeviceId == motorDeviceId))
+        long Scale(long due) => due <= now || numerator == denominator
+            ? due
+            : checked(now + Math.Max(1, FdcTiming.Ceil((Int128)(due - now) * numerator, denominator)));
+        if (numerator != denominator)
         {
-            scheduler.Cancel(item.InsertionSequence);
-            scheduler.Schedule(item with { DueTick = Scale(item.DueTick), InsertionSequence = 0, DueTime = null });
+            var before = Timing.ForCpu(fromN, fromD);
+            foreach (var item in scheduler.PendingEvents.Where(e => e.DeviceId == motorDeviceId))
+            {
+                scheduler.Cancel(item.InsertionSequence);
+                scheduler.Schedule(item with { DueTick = Scale(item.DueTick), InsertionSequence = 0, DueTime = null });
+            }
+            DriveA.Retime(now, before, CurrentTiming);
+            DriveB.Retime(now, before, CurrentTiming);
         }
-        Fdc.Retime(Scale);
-        DriveA.Retime(now, before, CurrentTiming);
-        DriveB.Retime(now, before, CurrentTiming);
+        Fdc.Retime(Scale, fromMax, toMax);
     }
 
     private FloppyDrive? DriveFor(int unit) => unit switch

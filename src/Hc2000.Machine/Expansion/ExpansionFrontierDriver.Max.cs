@@ -8,16 +8,17 @@ namespace Hc2000.Machine.Expansion;
 
 /// <summary>
 /// Unrestrained <see cref="MainCpuSpeed.Max"/> execution:
-/// every runnable Z80 (Main 0, Compute Units 1..16, Driver Units 17..24) runs flat out on host worker threads with no
-/// T-state ceiling, no burst bounds or rollbacks, and no fixed slice barriers. The 50 Hz video frame, interrupt,
-/// X2 display and X3 sound stay tied to real time. Cross-CPU effects (controller, mailboxes, row interrupts, X2/X3)
-/// pass through a lightweight gate and are visible immediately whenever the receiver next looks.
+/// every runnable Z80 (Main 0, Compute Units 1..16, Driver Units 17..24) runs flat out on persistent dedicated host
+/// worker threads with no T-state ceiling, no burst bounds or rollbacks, and no fixed slice barriers. The 50 Hz video
+/// frame, interrupt, X2 display and X3 sound stay tied to real time. Cross-CPU effects (controller, mailboxes, row
+/// interrupts, X2/X3) pass through a lightweight gate and are visible immediately whenever the receiver next looks.
 /// </summary>
 public sealed partial class ExpansionFrontierDriver
 {
     private const int MaxMainChunkInstructions = 8192;
-    private const int MaxUnitChunkInstructions = 16384;
-    private const int MaxMainBoundaryBurst = 32;
+    private const int MaxUnitChunkInstructions = 8192;
+    private const int MaxMainBoundaryBurst = 64;
+    private const int MaxWorkerIdleTimeoutMs = 500;
 
     /// <summary>Real-time wall-clock budget per 50 Hz frame in <see cref="MainCpuSpeed.Max"/> mode (default 20 ms = 50 Hz).</summary>
     public double MaxFrameBudgetMs { get; set; } = 20.0;
@@ -32,22 +33,27 @@ public sealed partial class ExpansionFrontierDriver
     internal bool UseUnrestrainedMax => IsMaxClock && Bursts && OnM1Fetch is null &&
         (Mmu is null || !Mmu.Faulted(ExpansionMmu.MainUnit));
 
-    private sealed class MaxWorker(ExpansionFrontierDriver driver) : IThreadPoolWorkItem
-    {
-        public void Execute() => driver.RunMaxWorkerLoop();
-    }
-
     private readonly object maxGate = new();
+    private readonly ManualResetEventSlim maxStart0 = new(false, spinCount: 0);
+    private readonly ManualResetEventSlim maxStart1 = new(false, spinCount: 0);
     private readonly ManualResetEventSlim maxDone = new(false, spinCount: 0);
+    private readonly ManualResetEventSlim maxPoolEnded = new(true, spinCount: 0);
     private readonly ushort[] maxReadyRing = new ushort[32];
     private readonly bool[] maxCpuQueued = new bool[1 + ExpansionArena.ComputeCount + ExpansionArena.DriverCount];
     private readonly bool[] maxCpuRunning = new bool[1 + ExpansionArena.ComputeCount + ExpansionArena.DriverCount];
     private readonly bool[] maxUnitInPrivateRun = new bool[1 + ExpansionArena.ComputeCount + ExpansionArena.DriverCount];
     private object[]? maxUnitLocks;
-    private MaxWorker[] maxWorkers = [];
+    private int maxPoolState; // 0 = idle, 1 = active dispatch, 2 = stopping
+    private int maxPoolWorkerCount;
+    private int maxPoolAliveWorkers;
+    private int maxGeneration;
+    private int maxParkedWorkers;
+    private volatile bool maxPoolStopping;
     private int maxReadyHead, maxReadyTail, maxReadyCount;
     private int maxRunningWorkers, maxLiveWorkers;
     private volatile bool maxStopRequested;
+    private volatile bool maxMainWantsController;
+    private volatile bool maxMainQueued;
     private long maxFrameStart, maxFrameEnd, maxWallStart, maxWallBudgetTicks, maxWallDeadline;
     private Exception? maxError;
 
@@ -58,6 +64,149 @@ public sealed partial class ExpansionFrontierDriver
         for (var i = 0; i < locks.Length; i++) locks[i] = new object();
         maxUnitLocks = locks;
         return locks;
+    }
+
+    private bool MainSleepingOrHalted =>
+        main.Halted || main.Z180 is { Sleeping: true } || main.Ez80 is { Sleeping: true };
+
+    private bool MainHasPendingInterrupt(out bool intLine)
+    {
+        intLine = main.IntLine || clock.IntAsserted || controller.RowInterrupt?.LineAsserted == true;
+        return main.NmiPendingState ||
+            main.Z180 is { HasPendingInternalInterrupt: true } ||
+            (intLine && (main.R.IFF1 || MainSleepingOrHalted));
+    }
+
+    private void AcquireMaxPool()
+    {
+        while (true)
+        {
+            var state = Interlocked.CompareExchange(ref maxPoolState, 1, 0);
+            if (state == 0) return;
+            if (state == 2) maxPoolEnded.Wait();
+            else Thread.Yield();
+        }
+    }
+
+    private void EnsureMaxWorkers(int needed)
+    {
+        if (maxPoolWorkerCount >= needed) return;
+        if (maxPoolWorkerCount == 0)
+        {
+            maxPoolStopping = false;
+            maxPoolEnded.Reset();
+        }
+        var currentGen = Volatile.Read(ref maxGeneration);
+        for (var i = maxPoolWorkerCount; i < needed; i++)
+        {
+            var initialGen = currentGen;
+            var workerIndex = i;
+            Interlocked.Increment(ref maxPoolAliveWorkers);
+            var thread = new Thread(() => RunPersistentMaxWorkerLoop(initialGen))
+            {
+                IsBackground = true,
+                Name = $"HC2000-Max-{workerIndex}"
+            };
+            thread.Start();
+        }
+        maxPoolWorkerCount = needed;
+    }
+
+    internal void DisposeMaxWorkers()
+    {
+        while (true)
+        {
+            var state = Interlocked.CompareExchange(ref maxPoolState, 2, 0);
+            if (state == 0) break;
+            if (state == 2)
+            {
+                maxPoolEnded.Wait();
+                while (Volatile.Read(ref maxPoolState) != 0) Thread.Yield();
+                return;
+            }
+            Thread.Yield();
+        }
+        if (maxPoolWorkerCount == 0)
+        {
+            Volatile.Write(ref maxPoolState, 0);
+            return;
+        }
+        maxPoolStopping = true;
+        Interlocked.Increment(ref maxGeneration);
+        maxStart0.Set();
+        maxStart1.Set();
+        maxPoolEnded.Wait();
+        while (Volatile.Read(ref maxPoolState) != 0) Thread.Yield();
+    }
+
+    private void RunPersistentMaxWorkerLoop(int initialGeneration)
+    {
+        var seenGen = initialGeneration;
+        try
+        {
+            while (true)
+            {
+                var spin = new SpinWait();
+                var waitEvent = (seenGen & 1) == 0 ? maxStart0 : maxStart1;
+                var timedOut = false;
+                while (Volatile.Read(ref maxGeneration) == seenGen)
+                {
+                    if (spin.Count < 8)
+                    {
+                        spin.SpinOnce(sleep1Threshold: -1);
+                    }
+                    else
+                    {
+                        Interlocked.Increment(ref maxParkedWorkers);
+                        bool signaled;
+                        try
+                        {
+                            signaled = Volatile.Read(ref maxGeneration) != seenGen || waitEvent.Wait(MaxWorkerIdleTimeoutMs);
+                        }
+                        finally
+                        {
+                            Interlocked.Decrement(ref maxParkedWorkers);
+                        }
+                        if (!signaled && Volatile.Read(ref maxGeneration) == seenGen)
+                        {
+                            if (Interlocked.CompareExchange(ref maxPoolState, 2, 0) == 0)
+                            {
+                                if (Volatile.Read(ref maxGeneration) != seenGen)
+                                {
+                                    Volatile.Write(ref maxPoolState, 0);
+                                }
+                                else
+                                {
+                                    maxPoolStopping = true;
+                                    Interlocked.Increment(ref maxGeneration);
+                                    maxStart0.Set();
+                                    maxStart1.Set();
+                                    timedOut = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                if (timedOut) break;
+                seenGen = Volatile.Read(ref maxGeneration);
+                if (maxPoolStopping) break;
+
+                RunMaxWorkerFrame();
+            }
+        }
+        finally
+        {
+            if (Interlocked.Decrement(ref maxPoolAliveWorkers) == 0)
+            {
+                maxPoolWorkerCount = 0;
+                maxPoolStopping = false;
+                maxStart0.Reset();
+                maxStart1.Reset();
+                maxPoolEnded.Set();
+                Volatile.Write(ref maxPoolState, 0);
+            }
+        }
     }
 
     private SliceFrameOutcome TryRunFrameMax(Func<bool> commonFrontier, long requested)
@@ -92,10 +241,12 @@ public sealed partial class ExpansionFrontierDriver
         {
             scheduler.AdvanceTo(LogicalTime.Tick(intOn));
             var mainFaulted = Mmu is not null && Mmu.Faulted(ExpansionMmu.MainUnit);
-            if (!mainFaulted && (clock.IntAsserted || main.IntLine || controller.RowInterrupt?.LineAsserted == true) &&
-                (main.R.IFF1 || main.Halted))
+            // If Main had an already-prepared HALT-NOP frontier (or EI delay == 1), the first step retires it
+            // and the second step accepts the pending 50 Hz interrupt before IntOff clears the line.
+            for (var step = 0; step < 2 && !mainFaulted && MainHasPendingInterrupt(out _); step++)
             {
                 StepMainOneInstructionAtCurrentTime();
+                mainFaulted = Mmu is not null && Mmu.Faulted(ExpansionMmu.MainUnit);
             }
         }
         if (scheduler.Now < intOff && intOff < frameEnd)
@@ -111,6 +262,8 @@ public sealed partial class ExpansionFrontierDriver
         maxWallBudgetTicks = Math.Max(1L, (long)(Stopwatch.Frequency * (Math.Clamp(MaxFrameBudgetMs, 0.5, 250.0) / 1000.0)));
         maxWallDeadline = maxWallStart + maxWallBudgetTicks;
         maxStopRequested = false;
+        maxMainWantsController = false;
+        maxMainQueued = false;
         maxError = null;
         maxReadyHead = maxReadyTail = maxReadyCount = 0;
         maxRunningWorkers = 0;
@@ -126,21 +279,30 @@ public sealed partial class ExpansionFrontierDriver
         }
 
         var workerCount = Math.Max(1, maxParallelThreads);
-        if (maxWorkers.Length < workerCount)
+        if (Volatile.Read(ref maxPoolWorkerCount) > workerCount)
+            DisposeMaxWorkers();
+
+        AcquireMaxPool();
+        try
         {
-            var grown = new MaxWorker[workerCount];
-            Array.Copy(maxWorkers, grown, maxWorkers.Length);
-            for (var i = maxWorkers.Length; i < workerCount; i++) grown[i] = new MaxWorker(this);
-            maxWorkers = grown;
+            EnsureMaxWorkers(workerCount);
+            var prevGen = Volatile.Read(ref maxGeneration);
+            var wakeEvent = (prevGen & 1) == 0 ? maxStart0 : maxStart1;
+            var nextEvent = (prevGen & 1) == 0 ? maxStart1 : maxStart0;
+            nextEvent.Reset();
+            maxLiveWorkers = maxPoolWorkerCount;
+            maxDone.Reset();
+            Interlocked.Increment(ref maxGeneration);
+            if (Volatile.Read(ref maxParkedWorkers) > 0)
+                wakeEvent.Set();
+
+            // Emulation owner thread sleeps at 0% CPU until frame deadline or all CPUs idle for the frame.
+            maxDone.Wait();
         }
-
-        maxLiveWorkers = workerCount;
-        maxDone.Reset();
-        for (var i = 0; i < workerCount; i++)
-            ThreadPool.UnsafeQueueUserWorkItem(maxWorkers[i], preferLocal: false);
-
-        // Emulation owner thread sleeps at 0% CPU until frame deadline or all CPUs idle for the frame.
-        maxDone.Wait();
+        finally
+        {
+            Volatile.Write(ref maxPoolState, 0);
+        }
 
         if (maxError is { } error)
         {
@@ -183,8 +345,18 @@ public sealed partial class ExpansionFrontierDriver
     {
         if (maxCpuQueued[id]) return;
         maxCpuQueued[id] = true;
-        maxReadyRing[maxReadyTail] = id;
-        maxReadyTail = (maxReadyTail + 1) & 31;
+        if (id == 0)
+        {
+            maxMainQueued = true;
+            // Give Main (coordinator) strict priority at the head of the ring so side units never starve it.
+            maxReadyHead = (maxReadyHead - 1) & 31;
+            maxReadyRing[maxReadyHead] = 0;
+        }
+        else
+        {
+            maxReadyRing[maxReadyTail] = id;
+            maxReadyTail = (maxReadyTail + 1) & 31;
+        }
         maxReadyCount++;
         Monitor.Pulse(maxGate);
     }
@@ -195,6 +367,7 @@ public sealed partial class ExpansionFrontierDriver
         maxReadyHead = (maxReadyHead + 1) & 31;
         maxReadyCount--;
         maxCpuQueued[id] = false;
+        if (id == 0) maxMainQueued = false;
         maxCpuRunning[id] = true;
         return id;
     }
@@ -203,9 +376,8 @@ public sealed partial class ExpansionFrontierDriver
     {
         if (maxCpuQueued[0] || maxCpuRunning[0]) return;
         if (Mmu is not null && Mmu.Faulted(ExpansionMmu.MainUnit)) return;
-        var intLine = main.IntLine || clock.IntAsserted || controller.RowInterrupt?.LineAsserted == true;
-        var intOrNmi = main.NmiPendingState || (intLine && (main.R.IFF1 || main.Halted));
-        if (main.Halted && !intOrNmi) return;
+        var intOrNmi = MainHasPendingInterrupt(out _);
+        if (MainSleepingOrHalted && !intOrNmi) return;
         EnqueueMaxCpuLocked(0);
     }
 
@@ -220,7 +392,7 @@ public sealed partial class ExpansionFrontierDriver
         }
     }
 
-    private void RunMaxWorkerLoop()
+    private void RunMaxWorkerFrame()
     {
         var prevOwner = OwnerDelegation.Enter(owner);
         try
@@ -228,6 +400,12 @@ public sealed partial class ExpansionFrontierDriver
             while (true)
             {
                 ushort id;
+                ExpansionComputeUnit? preparedUnit = null;
+                MainQuantumBus? mainBus = null;
+                var mainGuarded = false;
+                var mainStopOnEi = false;
+                var mainRunPrivate = false;
+
                 lock (maxGate)
                 {
                     while (true)
@@ -265,31 +443,123 @@ public sealed partial class ExpansionFrontierDriver
                         }
                         Monitor.Wait(maxGate, 1);
                     }
+
+                    // Prepare work inside the SAME lock acquisition (eliminates double lock on every step).
+                    if (id == 0)
+                    {
+                        PrepareOrRunMainBoundaryLocked(out mainBus, out mainGuarded, out mainStopOnEi, out mainRunPrivate);
+                        if (!mainRunPrivate)
+                        {
+                            maxCpuRunning[0] = false;
+                            maxRunningWorkers--;
+                            if (!maxStopRequested) TryEnqueueMainLocked();
+                            if (maxRunningWorkers == 0 || maxStopRequested) Monitor.PulseAll(maxGate);
+                            continue;
+                        }
+                    }
+                    else
+                    {
+                        var unit = controller.GetUnit(id);
+                        if (!unit.Runnable || unit.Lifecycle == ExpansionLifecycle.Halted)
+                        {
+                            maxCpuRunning[id] = false;
+                            maxRunningWorkers--;
+                            if (maxRunningWorkers == 0 || maxStopRequested) Monitor.PulseAll(maxGate);
+                            continue;
+                        }
+                        var prepared = false;
+                        if (unit.CanBurst && controller.UnitIsolated(id))
+                        {
+                            prepared = Mmu is not null && Mmu.IsMapHolder(id)
+                                ? TryPrepareDriverSlice(id, unit)
+                                : unit.PrepareSlice();
+                        }
+                        if (prepared)
+                        {
+                            maxUnitInPrivateRun[id] = true;
+                            preparedUnit = unit;
+                        }
+                        else
+                        {
+                            AdvanceMaxSchedulerToRealTimeLocked();
+                            EnsureUnitPortView(id, unit);
+                            DeliverUnitBoundaryInMaxLocked(id, unit);
+                            maxCpuRunning[id] = false;
+                            maxRunningWorkers--;
+                            if (!maxStopRequested && unit.Runnable && unit.Lifecycle != ExpansionLifecycle.Halted && !maxCpuQueued[id])
+                                EnqueueMaxCpuLocked(id);
+                            if (maxRunningWorkers == 0 || maxStopRequested) Monitor.PulseAll(maxGate);
+                            continue;
+                        }
+                    }
                 }
 
-                try
+                if (id == 0)
                 {
-                    if (id == 0) RunMaxMainStep();
-                    else RunMaxUnitStep(id);
-                }
-                finally
-                {
-                    lock (maxGate)
+                    var stoppedEarly = false;
+                    try
                     {
-                        maxCpuRunning[id] = false;
-                        maxRunningWorkers--;
-                        if (!maxStopRequested)
+                        stoppedEarly = ExecuteMainUnrestrained(mainBus!, mainGuarded, mainStopOnEi, MaxMainChunkInstructions);
+                    }
+                    finally
+                    {
+                        lock (maxGate)
                         {
-                            if (id == 0) TryEnqueueMainLocked();
-                            else
-                            {
-                                var u = controller.GetUnit(id);
-                                if (u.Runnable && u.Lifecycle != ExpansionLifecycle.Halted && !maxCpuQueued[id] && !maxCpuRunning[id])
-                                    EnqueueMaxCpuLocked(id);
-                            }
+                            mainBus!.End();
+                            AdvanceMaxSchedulerToRealTimeLocked();
+                            mapper.Adopt(main.TStates, scheduler.LogicalNow);
+                            if (stoppedEarly && !maxStopRequested && Stopwatch.GetTimestamp() < maxWallDeadline)
+                                StepMaxMainBoundaryBurstLocked();
+                            maxCpuRunning[0] = false;
+                            maxRunningWorkers--;
+                            if (!maxStopRequested) TryEnqueueMainLocked();
+                            if (maxRunningWorkers == 0 || maxStopRequested) Monitor.PulseAll(maxGate);
                         }
-                        if (maxRunningWorkers == 0 || maxReadyCount > 0 || maxStopRequested)
-                            Monitor.PulseAll(maxGate);
+                    }
+                }
+                else
+                {
+                    var unit = preparedUnit!;
+                    var hitBoundary = false;
+                    try
+                    {
+                        // Run continuously across chunks with ZERO maxGate contention until this side Z80 actually
+                        // hits a boundary port/HALT, frame deadline expires, or Main requests controller access.
+                        while (true)
+                        {
+                            int ran;
+                            lock (maxUnitLocks![id])
+                            {
+                                ran = unit.ExecuteUnrestrained(MaxUnitChunkInstructions, TurboCore);
+                            }
+                            if (ran < MaxUnitChunkInstructions)
+                            {
+                                hitBoundary = true;
+                                break;
+                            }
+                            if (maxStopRequested || maxMainWantsController || maxMainQueued || Stopwatch.GetTimestamp() >= maxWallDeadline)
+                                break;
+                        }
+                    }
+                    finally
+                    {
+                        lock (maxGate)
+                        {
+                            maxUnitInPrivateRun[id] = false;
+                            AdvanceMaxSchedulerToRealTimeLocked();
+                            unit.FinishUnrestrained(scheduler.Now);
+                            if (hitBoundary && !maxStopRequested &&
+                                unit.Runnable && unit.Lifecycle != ExpansionLifecycle.Halted)
+                            {
+                                EnsureUnitPortView(id, unit);
+                                DeliverUnitBoundaryInMaxLocked(id, unit);
+                            }
+                            maxCpuRunning[id] = false;
+                            maxRunningWorkers--;
+                            if (!maxStopRequested && unit.Runnable && unit.Lifecycle != ExpansionLifecycle.Halted && !maxCpuQueued[id])
+                                EnqueueMaxCpuLocked(id);
+                            if (maxRunningWorkers == 0 || maxStopRequested) Monitor.PulseAll(maxGate);
+                        }
                     }
                 }
             }
@@ -308,83 +578,35 @@ public sealed partial class ExpansionFrontierDriver
         }
     }
 
-    private void RunMaxMainStep()
+    private void PrepareOrRunMainBoundaryLocked(out MainQuantumBus? bus, out bool guarded, out bool stopOnEi, out bool runPrivate)
     {
-        MainQuantumBus? bus = null;
-        var guarded = false;
-        var stopOnEi = false;
-        var runPrivate = false;
+        bus = null;
+        guarded = false;
+        stopOnEi = false;
+        runPrivate = false;
 
-        lock (maxGate)
+        AdvanceMaxSchedulerToRealTimeLocked();
+        if (Mmu is not null && Mmu.Faulted(ExpansionMmu.MainUnit)) return;
+        var intOrNmi = MainHasPendingInterrupt(out var intLine);
+        if (MainSleepingOrHalted && !intOrNmi) return;
+
+        if (!intOrNmi && (main.AtInstructionBoundary || main.FrontierUnstarted))
         {
-            var prevOwner = OwnerDelegation.Enter(owner);
-            try
+            bus = quantumBus ??= new MainQuantumBus(this);
+            guarded = bus.Begin();
+            if (MainNextVisible(bus, main.R.PC, allowLocalControl: true, stopOnEi: intLine) >= 0)
             {
-                AdvanceMaxSchedulerToRealTimeLocked();
-                if (Mmu is not null && Mmu.Faulted(ExpansionMmu.MainUnit)) return;
-                var intLine = main.IntLine || clock.IntAsserted || controller.RowInterrupt?.LineAsserted == true;
-                var intOrNmi = main.NmiPendingState || (intLine && (main.R.IFF1 || main.Halted));
-                if (main.Halted && !intOrNmi) return;
-
-                if (!mainIntOrNmiCheck(intOrNmi) && (main.AtInstructionBoundary || main.FrontierUnstarted))
-                {
-                    bus = quantumBus ??= new MainQuantumBus(this);
-                    guarded = bus.Begin();
-                    if (MainNextVisible(bus, main.R.PC, allowLocalControl: true, stopOnEi: intLine) >= 0)
-                    {
-                        if (main.FrontierUnstarted) main.DiscardUnstartedFrontier();
-                        stopOnEi = intLine;
-                        runPrivate = true;
-                    }
-                    else
-                    {
-                        bus.End();
-                        bus = null;
-                    }
-                }
-
-                if (!runPrivate)
-                {
-                    StepMaxMainBoundaryBurstLocked();
-                    return;
-                }
+                if (main.FrontierUnstarted) main.DiscardUnstartedFrontier();
+                stopOnEi = intLine;
+                runPrivate = true;
+                return;
             }
-            finally
-            {
-                OwnerDelegation.Exit(prevOwner);
-            }
+            bus.End();
+            bus = null;
         }
 
-        // Execute Main's private code flat out on this worker thread, concurrently with all side Z80s.
-        var stoppedEarly = false;
-        var prevExecOwner = OwnerDelegation.Enter(owner);
-        try
-        {
-            stoppedEarly = ExecuteMainUnrestrained(bus!, guarded, stopOnEi, MaxMainChunkInstructions);
-        }
-        finally
-        {
-            OwnerDelegation.Exit(prevExecOwner);
-            lock (maxGate)
-            {
-                var prevCommitOwner = OwnerDelegation.Enter(owner);
-                try
-                {
-                    bus!.End();
-                    AdvanceMaxSchedulerToRealTimeLocked();
-                    mapper.Adopt(main.TStates, scheduler.LogicalNow);
-                    if (stoppedEarly && !maxStopRequested && Stopwatch.GetTimestamp() < maxWallDeadline)
-                        StepMaxMainBoundaryBurstLocked();
-                }
-                finally
-                {
-                    OwnerDelegation.Exit(prevCommitOwner);
-                }
-            }
-        }
+        StepMaxMainBoundaryBurstLocked();
     }
-
-    private static bool mainIntOrNmiCheck(bool intOrNmi) => intOrNmi;
 
     private void StepMaxMainBoundaryBurstLocked()
     {
@@ -393,24 +615,31 @@ public sealed partial class ExpansionFrontierDriver
         {
             if (maxStopRequested || Stopwatch.GetTimestamp() >= maxWallDeadline) return;
             if (Mmu is not null && Mmu.Faulted(ExpansionMmu.MainUnit)) return;
-            var intLine = main.IntLine || clock.IntAsserted || controller.RowInterrupt?.LineAsserted == true;
-            var intOrNmi = main.NmiPendingState || (intLine && (main.R.IFF1 || main.Halted));
-            if (main.Halted && !intOrNmi) return;
+            var intOrNmi = MainHasPendingInterrupt(out var intLine);
+            if (MainSleepingOrHalted && !intOrNmi) return;
 
             AdvanceMaxSchedulerToRealTimeLocked();
 
-            // Wait for any concurrently-running side unit only if Main is about to execute a controller port op
-            // that might mutate a running unit's state; preserves strict global lock order maxGate -> maxUnitLocks[id].
+            // Wait for any concurrently-running side unit ONLY if Main is about to Submit (verb 2) a controller
+            // command that might mutate a running unit's state; 0x7bfd data staging and local 0x79fd verbs never
+            // touch running side units. Preserves strict global lock order maxGate -> maxUnitLocks[id].
             var effect = main.PeekNextFrontier();
-            if (effect.Kind is FrontierEffectKind.PortRead or FrontierEffectKind.PortWrite &&
-                (effect.Address == 0x79fd || effect.Address == 0x7bfd))
+            if (effect.Kind == FrontierEffectKind.PortWrite && effect.Address == 0x79fd && effect.WriteValue == 2)
             {
-                for (ushort u = 1; u <= UnitCount; u++)
+                maxMainWantsController = true;
+                try
                 {
-                    if (maxUnitInPrivateRun[u])
+                    for (ushort u = 1; u <= UnitCount; u++)
                     {
-                        lock (locks[u]) { }
+                        if (maxUnitInPrivateRun[u])
+                        {
+                            lock (locks[u]) { }
+                        }
                     }
+                }
+                finally
+                {
+                    maxMainWantsController = false;
                 }
             }
 
@@ -420,9 +649,8 @@ public sealed partial class ExpansionFrontierDriver
             if (main.TStates == tBefore) return;
             if (Mmu is not null && Mmu.Faulted(ExpansionMmu.MainUnit)) return;
 
-            intLine = main.IntLine || clock.IntAsserted || controller.RowInterrupt?.LineAsserted == true;
-            intOrNmi = main.NmiPendingState || (intLine && (main.R.IFF1 || main.Halted));
-            if (main.Halted && !intOrNmi) return;
+            intOrNmi = MainHasPendingInterrupt(out intLine);
+            if (MainSleepingOrHalted && !intOrNmi) return;
             if (intOrNmi) continue;
             if (!(main.AtInstructionBoundary || main.FrontierUnstarted)) return;
 
@@ -445,9 +673,10 @@ public sealed partial class ExpansionFrontierDriver
         {
             while (count < maxInstructions)
             {
-                if ((count & 255) == 0 && (maxStopRequested || Stopwatch.GetTimestamp() >= maxWallDeadline))
+                if ((count & 511) == 0 && (maxStopRequested || Stopwatch.GetTimestamp() >= maxWallDeadline))
                     break;
-                if (main.NmiPendingState || (main.IntLine && (main.R.IFF1 || main.Halted))) { stoppedEarly = true; break; }
+                if (main.NmiPendingState || main.Z180 is { HasPendingInternalInterrupt: true } ||
+                    (main.IntLine && (main.R.IFF1 || MainSleepingOrHalted))) { stoppedEarly = true; break; }
                 var prefixes = MainNextVisible(bus, main.R.PC, allowLocalControl: true, stopOnEi: stopOnEi);
                 if (prefixes < 0) { stoppedEarly = true; break; }
                 if (!guarded)
@@ -470,76 +699,6 @@ public sealed partial class ExpansionFrontierDriver
             main.SwapBus(previous);
         }
         return stoppedEarly;
-    }
-
-    private void RunMaxUnitStep(ushort id)
-    {
-        ExpansionComputeUnit unit;
-        var prepared = false;
-
-        lock (maxGate)
-        {
-            var prevOwner = OwnerDelegation.Enter(owner);
-            try
-            {
-                unit = controller.GetUnit(id);
-                if (!unit.Runnable || unit.Lifecycle == ExpansionLifecycle.Halted) return;
-                if (unit.CanBurst && controller.UnitIsolated(id))
-                {
-                    prepared = Mmu is not null && Mmu.IsMapHolder(id)
-                        ? TryPrepareDriverSlice(id, unit)
-                        : unit.PrepareSlice();
-                }
-                if (prepared)
-                {
-                    maxUnitInPrivateRun[id] = true;
-                }
-                else
-                {
-                    AdvanceMaxSchedulerToRealTimeLocked();
-                    EnsureUnitPortView(id, unit);
-                    DeliverUnitBoundaryInMaxLocked(id, unit);
-                    return;
-                }
-            }
-            finally
-            {
-                OwnerDelegation.Exit(prevOwner);
-            }
-        }
-
-        // Execute this side Z80 flat out on this worker thread with TurboCore and zero T-state ceiling.
-        var ran = 0;
-        try
-        {
-            lock (maxUnitLocks![id])
-            {
-                ran = unit.ExecuteUnrestrained(MaxUnitChunkInstructions, TurboCore);
-            }
-        }
-        finally
-        {
-            lock (maxGate)
-            {
-                maxUnitInPrivateRun[id] = false;
-                var prevOwner = OwnerDelegation.Enter(owner);
-                try
-                {
-                    AdvanceMaxSchedulerToRealTimeLocked();
-                    unit.FinishUnrestrained(scheduler.Now);
-                    if (ran < MaxUnitChunkInstructions && !maxStopRequested &&
-                        unit.Runnable && unit.Lifecycle != ExpansionLifecycle.Halted)
-                    {
-                        EnsureUnitPortView(id, unit);
-                        DeliverUnitBoundaryInMaxLocked(id, unit);
-                    }
-                }
-                finally
-                {
-                    OwnerDelegation.Exit(prevOwner);
-                }
-            }
-        }
     }
 
     private void DeliverUnitBoundaryInMaxLocked(ushort id, ExpansionComputeUnit unit)

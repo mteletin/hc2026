@@ -80,7 +80,8 @@ public sealed partial class StartupHardwarePanel : UserControl
     private readonly Dictionary<string, RadioButton> picks = new(StringComparer.Ordinal);
     private readonly Dictionary<string, RadioButton> turboPicks = new(StringComparer.Ordinal);
     private readonly Dictionary<string, RadioButton> cpuArchPicks = new(StringComparer.OrdinalIgnoreCase);
-    private readonly StackPanel turboRow, turboSegments, cpuArchRow, cpuArchSegments, extraOptions, extraDetails, driverRow;
+    private readonly StackPanel turboRow, turboSegments, cpuArchRow, extraOptions, extraDetails, driverRow;
+    private readonly WrapPanel cpuArchSegments;
     private readonly ComboBox driverCount;
     private readonly CheckBox x2Vga, x3Sound, x4Math, x6Net, x6Gateway;
     private readonly TextBlock turboUnavailable, turboReset, title, description, commandLine;
@@ -150,7 +151,7 @@ public sealed partial class StartupHardwarePanel : UserControl
         turboRow = Part<StackPanel>("TurboRow");
         turboSegments = Part<StackPanel>("TurboSegments");
         cpuArchRow = Part<StackPanel>("CpuArchRow");
-        cpuArchSegments = Part<StackPanel>("CpuArchSegments");
+        cpuArchSegments = Part<WrapPanel>("CpuArchSegments");
         driverRow = Part<StackPanel>("DriverRow");
         driverCount = Part<ComboBox>("DriverCount");
         x2Vga = Part<CheckBox>("X2Vga");
@@ -203,7 +204,7 @@ public sealed partial class StartupHardwarePanel : UserControl
         }
         foreach (var (arch, label) in new[] { ("z80", "Z80 (NMOS)"), ("z180", "Z180 (HD64180)"), ("ez80", "eZ80 (24-bit ADL)") })
         {
-            var segment = new RadioButton { Name = "cpuarch-" + arch, GroupName = "StartupCpuArch", Content = label, Classes = { "segment" } };
+            var segment = new RadioButton { Name = "cpuarch-" + arch, GroupName = "StartupCpuArch", Content = label, Classes = { "segment" }, Margin = new Avalonia.Thickness(0, 0, 0, 6) };
             var captured = arch;
             segment.IsCheckedChanged += (_, _) => { if (segment.IsChecked == true) OnCpuArch(captured); };
             cpuArchPicks[arch] = segment;
@@ -405,6 +406,12 @@ public sealed partial class StartupHardwarePanel : UserControl
             x6Gateway.IsEnabled = selectedX6Net;
             turboRow.IsVisible = values.Count > 1;
             turboUnavailable.IsVisible = values.Count <= 1;
+            if (turboUnavailable.IsVisible)
+            {
+                turboUnavailable.Text = MachineProfile.StartsCpm(selectedProfile)
+                    ? "Runs at unrestrained max host speed by default (auto); classic 3.5/7/14 MHz clocks are for classic HC-2000 setups."
+                    : "CPU turbo is not available for this machine.";
+            }
             cpuArchRow.IsVisible = MachineProfile.IsFullWorkstation(selectedProfile);
             foreach (var (arch, segment) in cpuArchPicks)
                 segment.IsChecked = string.Equals(arch, selectedCpuArch, StringComparison.OrdinalIgnoreCase);

@@ -44,8 +44,18 @@ internal sealed class ExpansionX3Streamer
 
     internal X3PlaybackState State(int channel) => playback.State(channel);
     internal int Buffered(int channel) => playback.Buffered(channel);
-    internal bool IsQuiescent => pumpToken == 0 && endpoint.SelectedChannel == -1 && dma.Status(cardId).State != X0DmaState.Queued &&
-        !Enumerable.Range(0, ExpansionX3Clock.ChannelCount).Any(channel => playback.State(channel) is X3PlaybackState.Priming or X3PlaybackState.Playing);
+    internal bool IsQuiescent
+    {
+        get
+        {
+            if (pumpToken != 0 || endpoint.SelectedChannel != -1 || dma.StateOf(cardId) == X0DmaState.Queued)
+                return false;
+            for (var channel = 0; channel < ExpansionX3Clock.ChannelCount; channel++)
+                if (playback.State(channel) is X3PlaybackState.Priming or X3PlaybackState.Playing)
+                    return false;
+            return true;
+        }
+    }
     internal X3ChannelView Inspect(int channel) => playback.Inspect(channel);
     internal bool SetParameters(int channel, ushort period, byte volume) => playback.SetRateAndVolume(channel, period, volume);
 
@@ -111,7 +121,14 @@ internal sealed class ExpansionX3Streamer
         return true;
     }
 
-    private bool SourcePermitted(ExpansionX3Sample sample) => SourcePermitted(sample, page => memory.TryDmaPageEpoch(page, out _));
+    private bool SourcePermitted(ExpansionX3Sample sample)
+    {
+        if (!sample.IsValid) return false;
+        var last = (long)sample.Page + ((long)sample.Offset + sample.Length - 1) / ExpansionDma.PageBytes;
+        for (var page = (int)sample.Page; page <= last; page++)
+            if (!memory.TryDmaPageEpoch((ushort)page, out _)) return false;
+        return true;
+    }
 
     private static bool SourcePermitted(ExpansionX3Sample sample, Func<ushort, bool> pageAllowed)
     {
@@ -135,10 +152,9 @@ internal sealed class ExpansionX3Streamer
     {
         if (endpoint.SelectedChannel == channel)
         {
-            if (dma.Status(cardId).State == X0DmaState.Queued)
+            if (dma.StateOf(cardId) == X0DmaState.Queued)
             {
-                var result = dma.Trigger(cardId, X0DmaTrigger.Cancel, scheduler.Now);
-                if (result.State != X0DmaState.Cancelled) return false;
+                if (dma.TriggerState(cardId, X0DmaTrigger.Cancel, scheduler.Now) != X0DmaState.Cancelled) return false;
             }
             else if (!endpoint.Abandon()) return false;
         }
@@ -147,7 +163,7 @@ internal sealed class ExpansionX3Streamer
 
     private void RequestPump()
     {
-        if (pumpToken != 0 || dma.Status(cardId).State == X0DmaState.Queued) return;
+        if (pumpToken != 0 || dma.StateOf(cardId) == X0DmaState.Queued) return;
         if (scheduler.Now == long.MaxValue) return;
         pumpToken = scheduler.Schedule(new(scheduler.Now + 1, EventPhase.Controller, pumpDevice, PumpKind,
             scheduler.Generation(pumpDevice)));
@@ -157,26 +173,25 @@ internal sealed class ExpansionX3Streamer
     {
         if (item.Kind != PumpKind || item.InsertionSequence != pumpToken) throw new InvalidOperationException("Unexpected X3 refill event.");
         pumpToken = 0;
-        var state = dma.Status(cardId).State;
+        var state = dma.StateOf(cardId);
         if (state == X0DmaState.Queued) return;
         if (state is X0DmaState.Done or X0DmaState.Error or X0DmaState.Cancelled or X0DmaState.TooLate)
-            dma.Trigger(cardId, X0DmaTrigger.Acknowledge, scheduler.Now);
-        if (dma.Status(cardId).State != X0DmaState.Idle) throw new InvalidOperationException("X3 DMA channel is not idle.");
+            dma.TriggerState(cardId, X0DmaTrigger.Acknowledge, scheduler.Now);
+        if (dma.StateOf(cardId) != X0DmaState.Idle) throw new InvalidOperationException("X3 DMA channel is not idle.");
         for (var offset = 0; offset < ExpansionX3Clock.ChannelCount; offset++)
         {
             var selected = (nextChannel + offset) % ExpansionX3Clock.ChannelCount;
             if (playback.Buffered(selected) > ExpansionX3Sample.MaximumSegment || !endpoint.Prepare(selected, out var segment)) continue;
             nextChannel = (selected + 1) % ExpansionX3Clock.ChannelCount;
-            var descriptor = new byte[ExpansionDma.DescriptorBytes];
+            Span<byte> descriptor = stackalloc byte[ExpansionDma.DescriptorBytes];
             descriptor[0] = 1; descriptor[1] = X0DmaDirection.RamToCard;
-            BinaryPrimitives.WriteUInt16LittleEndian(descriptor.AsSpan(4), segment.Page);
-            BinaryPrimitives.WriteUInt16LittleEndian(descriptor.AsSpan(6), segment.Offset);
-            BinaryPrimitives.WriteUInt32LittleEndian(descriptor.AsSpan(8), (uint)segment.Count);
-            BinaryPrimitives.WriteUInt32LittleEndian(descriptor.AsSpan(12), (uint)selected);
-            dma.Trigger(cardId, X0DmaTrigger.Begin, scheduler.Now);
-            foreach (var value in descriptor) dma.WriteDescriptor(cardId, value);
-            var result = dma.Trigger(cardId, X0DmaTrigger.Start, scheduler.Now);
-            if (result.State != X0DmaState.Queued)
+            BinaryPrimitives.WriteUInt16LittleEndian(descriptor[4..], segment.Page);
+            BinaryPrimitives.WriteUInt16LittleEndian(descriptor[6..], segment.Offset);
+            BinaryPrimitives.WriteUInt32LittleEndian(descriptor[8..], (uint)segment.Count);
+            BinaryPrimitives.WriteUInt32LittleEndian(descriptor[12..], (uint)selected);
+            dma.TriggerState(cardId, X0DmaTrigger.Begin, scheduler.Now);
+            dma.WriteDescriptorSpan(cardId, descriptor);
+            if (dma.TriggerState(cardId, X0DmaTrigger.Start, scheduler.Now) != X0DmaState.Queued)
             {
                 if (!endpoint.Abandon()) throw new InvalidOperationException("X3 refused DMA retained its staging.");
                 playback.FailDma(selected);
@@ -197,10 +212,10 @@ internal sealed class ExpansionX3Streamer
 
     private void OnTerminal(int channel, long tick)
     {
-        if (endpoint.SelectedChannel == channel && dma.Status(cardId).State == X0DmaState.Queued)
+        if (endpoint.SelectedChannel == channel && dma.StateOf(cardId) == X0DmaState.Queued)
         {
-            var result = dma.Trigger(cardId, X0DmaTrigger.Cancel, tick);
-            if (result.State != X0DmaState.Cancelled) throw new InvalidOperationException("X3 terminal could not cancel its refill.");
+            if (dma.TriggerState(cardId, X0DmaTrigger.Cancel, tick) != X0DmaState.Cancelled)
+                throw new InvalidOperationException("X3 terminal could not cancel its refill.");
         }
         RequestPump();
     }

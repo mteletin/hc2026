@@ -7,8 +7,8 @@ namespace Hc2000.Machine.Expansion;
 
 /// <summary>
 /// Deterministic fixed-slice parallel execution at 140 MHz and 280 MHz.
-/// Each frame (355,680 master ticks) is divided into fixed slices of <see cref="SliceTicks"/> (4,446 ticks = 1/80 frame,
-/// ~0.251 ms), clamped at non-CPU device events (50 Hz INT edges, X2/DMA completions, frame publish).
+/// Each frame (355,680 master ticks) is divided into fixed slices of <see cref="SliceTicks"/> (8,892 ticks = 1/40 frame,
+/// ~0.502 ms), clamped at non-CPU device events (50 Hz INT edges, X2/DMA completions, frame publish).
 /// Phase 1 executes Main (0), isolated compute units (1..16), and isolated driver units (17..24) concurrently on host
 /// worker threads while the emulation owner thread sleeps on the slice barrier.
 /// Phase 2 commits worker progress and delivers pending cross-CPU / boundary effects on the owner thread in strict fixed
@@ -16,8 +16,9 @@ namespace Hc2000.Machine.Expansion;
 /// </summary>
 public sealed partial class ExpansionFrontierDriver
 {
-    /// <summary>Fixed slice duration in master ticks (355,680 / 160 = 2,223 ticks, ~0.125 ms).</summary>
-    public const long SliceTicks = FrameTiming.FrameTicks / 160;
+    /// <summary>Fixed slice duration in master ticks (355,680 / 40 = 8,892 ticks, ~0.502 ms).</summary>
+    public const long SliceTicks = FrameTiming.FrameTicks / 40;
+    private const int SliceWorkerIdleTimeoutMs = 500;
     private const long DeliveryMarginTicks = 4;
     private const long MinParallelSliceTicks = 24;
     private const int MaxUnitBoundaryInstructions = 8;
@@ -44,35 +45,26 @@ public sealed partial class ExpansionFrontierDriver
 
     private enum SliceFrameOutcome { Completed, Suspended, Fallback }
 
-    private sealed class SliceWorker(ExpansionFrontierDriver driver) : IThreadPoolWorkItem
-    {
-        public void Execute()
-        {
-            try
-            {
-                while (true)
-                {
-                    var index = Interlocked.Increment(ref driver.sliceNextTask);
-                    if (index >= driver.sliceTaskCount) break;
-                    driver.RunSliceTask(index);
-                }
-            }
-            catch (Exception ex)
-            {
-                Interlocked.CompareExchange(ref driver.sliceError, ex, null);
-            }
-            finally
-            {
-                if (Interlocked.Decrement(ref driver.sliceRemainingWorkers) == 0)
-                    driver.sliceDone.Set();
-            }
-        }
-    }
-
+    private readonly ManualResetEventSlim sliceStart0 = new(false, spinCount: 0);
+    private readonly ManualResetEventSlim sliceStart1 = new(false, spinCount: 0);
     private readonly ManualResetEventSlim sliceDone = new(false, spinCount: 0);
+    private readonly ManualResetEventSlim sliceFrameEnded = new(true, spinCount: 0);
+    private readonly ManualResetEventSlim soloStart0 = new(false, spinCount: 0);
+    private readonly ManualResetEventSlim soloStart1 = new(false, spinCount: 0);
+    private readonly ManualResetEventSlim soloEnded = new(true, spinCount: 0);
     private readonly ushort[] sliceTaskIds = new ushort[1 + ExpansionArena.ComputeCount + ExpansionArena.DriverCount];
     private readonly ExpansionComputeUnit?[] sliceTaskUnits = new ExpansionComputeUnit?[1 + ExpansionArena.ComputeCount + ExpansionArena.DriverCount];
-    private SliceWorker[] sliceWorkers = [];
+    private int slicePoolState; // 0 = idle, 1 = active dispatch, 2 = stopping
+    private int sliceFrameWorkerCount;
+    private int sliceFrameAliveWorkers;
+    private int sliceGeneration;
+    private int sliceParkedWorkers;
+    private volatile bool sliceFrameStopping;
+    private int soloPoolState; // 0 = idle, 1 = active dispatch, 2 = stopping
+    private int soloAlive;
+    private int soloGeneration;
+    private int soloParked;
+    private volatile bool soloStopping;
     private int sliceTaskCount;
     private int sliceNextTask;
     private int sliceRemainingWorkers;
@@ -94,6 +86,7 @@ public sealed partial class ExpansionFrontierDriver
         var frameStart = checked((requested - 1) * FrameTiming.FrameTicks);
         var frameEnd = checked(requested * FrameTiming.FrameTicks);
 
+        var prevMainStoppedEarly = false;
         while (clock.CompletedFrames < requested)
         {
             if (!UseParallelSlices) { AlignAllAtCurrentTime(); return SliceFrameOutcome.Fallback; }
@@ -241,19 +234,27 @@ public sealed partial class ExpansionFrontierDriver
             }
 
             // --- Phase 1: Parallel Execute on worker threads (owner blocks at 0% CPU) ---
-            if (sliceTaskCount > 0)
+            if (sliceTaskCount == 1)
             {
-                if (sliceTaskCount == 1 && sliceTaskIds[0] == 0 && sliceMainStopTStates - main.TStates < 512)
+                // Run single-CPU slices inline when Main is in a tight port-I/O loop (prevMainStoppedEarly) or has a
+                // tiny tail (< 1024 T-states) so port bursts do not hit a barrier; offload full pure-CPU solo slices
+                // to a single worker without disturbing the multi-CPU worker pool.
+                var runInline = sliceTaskIds[0] == 0 && (prevMainStoppedEarly || sliceMainStopTStates - main.TStates < 1024);
+                if (runInline)
                 {
-                    // Tiny sub-512-T-state tail right before an event: cheaper inline than waking a worker.
                     ExecuteMainSlice(sliceMainBus!, sliceMainGuarded, sliceMainStopTStates);
                 }
                 else
                 {
-                    ParallelSliceCount++;
-                    DispatchSliceWorkers();
+                    DispatchSoloSliceWorker();
                 }
             }
+            else if (sliceTaskCount > 1)
+            {
+                ParallelSliceCount++;
+                DispatchSliceWorkers();
+            }
+            prevMainStoppedEarly = sliceMainRan && sliceMainStoppedEarly;
 
             // --- Phase 2: Commit Phase 1 progress in fixed order (0, 1..16, 17..24) ---
             if (sliceMainRan)
@@ -449,7 +450,7 @@ public sealed partial class ExpansionFrontierDriver
         var unitFollowUpCutoff = phase1Horizon - 64;
         var unitBoundaryThreshold = hasDeviceEventAtSliceEnd ? phase1Horizon - 8 : sliceEnd - 8;
 
-        for (var wave = 0; wave < 2; wave++)
+        for (var wave = 0; wave < 6; wave++)
         {
             sliceTaskCount = 0;
             slicePhase1Horizon = phase1Horizon;
@@ -506,8 +507,18 @@ public sealed partial class ExpansionFrontierDriver
 
             if (sliceTaskCount == 0) return false;
 
-            ParallelSliceCount++;
-            DispatchSliceWorkers();
+            if (sliceTaskCount == 1)
+            {
+                if (sliceTaskIds[0] == 0)
+                    ExecuteMainSlice(sliceMainBus!, sliceMainGuarded, sliceMainStopTStates);
+                else
+                    sliceTaskUnits[0]!.ExecuteSlice(slicePhase1Horizon, BurstInstructions, TurboCore);
+            }
+            else
+            {
+                ParallelSliceCount++;
+                DispatchSliceWorkers();
+            }
 
             if (waveMainRan)
             {
@@ -832,27 +843,341 @@ public sealed partial class ExpansionFrontierDriver
         }
     }
 
+    internal void DisposeSliceWorkers()
+    {
+        EndFrameSliceWorkers();
+        EndSoloSliceWorker();
+        DisposeMaxWorkers();
+    }
+
+    private void AcquireSlicePool()
+    {
+        while (true)
+        {
+            var state = Interlocked.CompareExchange(ref slicePoolState, 1, 0);
+            if (state == 0) return;
+            if (state == 2) sliceFrameEnded.Wait();
+            else Thread.Yield();
+        }
+    }
+
+    private void EnsureFrameSliceWorkers(int needed)
+    {
+        if (sliceFrameWorkerCount >= needed) return;
+        if (sliceFrameWorkerCount == 0)
+        {
+            sliceFrameStopping = false;
+            sliceFrameEnded.Reset();
+        }
+        var currentGen = Volatile.Read(ref sliceGeneration);
+        for (var i = sliceFrameWorkerCount; i < needed; i++)
+        {
+            var initialGen = currentGen;
+            var workerIndex = i;
+            Interlocked.Increment(ref sliceFrameAliveWorkers);
+            var thread = new Thread(() => RunFrameSliceWorkerLoop(initialGen))
+            {
+                IsBackground = true,
+                Name = $"HC2000-Slice-{workerIndex}"
+            };
+            thread.Start();
+        }
+        sliceFrameWorkerCount = needed;
+    }
+
+    private void EndFrameSliceWorkers()
+    {
+        while (true)
+        {
+            var state = Interlocked.CompareExchange(ref slicePoolState, 2, 0);
+            if (state == 0) break;
+            if (state == 2)
+            {
+                sliceFrameEnded.Wait();
+                while (Volatile.Read(ref slicePoolState) != 0) Thread.Yield();
+                return;
+            }
+            Thread.Yield();
+        }
+        if (sliceFrameWorkerCount == 0)
+        {
+            Volatile.Write(ref slicePoolState, 0);
+            return;
+        }
+        sliceFrameStopping = true;
+        Interlocked.Increment(ref sliceGeneration);
+        sliceStart0.Set();
+        sliceStart1.Set();
+        sliceFrameEnded.Wait();
+        while (Volatile.Read(ref slicePoolState) != 0) Thread.Yield();
+    }
+
+    private void RunFrameSliceWorkerLoop(int initialGeneration)
+    {
+        var seenGen = initialGeneration;
+        try
+        {
+            while (true)
+            {
+                var spin = new SpinWait();
+                var waitEvent = (seenGen & 1) == 0 ? sliceStart0 : sliceStart1;
+                var timedOut = false;
+                while (Volatile.Read(ref sliceGeneration) == seenGen)
+                {
+                    if (spin.Count < 40)
+                    {
+                        spin.SpinOnce(sleep1Threshold: -1);
+                    }
+                    else
+                    {
+                        Interlocked.Increment(ref sliceParkedWorkers);
+                        bool signaled;
+                        try
+                        {
+                            signaled = Volatile.Read(ref sliceGeneration) != seenGen || waitEvent.Wait(SliceWorkerIdleTimeoutMs);
+                        }
+                        finally
+                        {
+                            Interlocked.Decrement(ref sliceParkedWorkers);
+                        }
+                        if (!signaled && Volatile.Read(ref sliceGeneration) == seenGen)
+                        {
+                            if (Interlocked.CompareExchange(ref slicePoolState, 2, 0) == 0)
+                            {
+                                if (Volatile.Read(ref sliceGeneration) != seenGen)
+                                {
+                                    Volatile.Write(ref slicePoolState, 0);
+                                }
+                                else
+                                {
+                                    sliceFrameStopping = true;
+                                    Interlocked.Increment(ref sliceGeneration);
+                                    sliceStart0.Set();
+                                    sliceStart1.Set();
+                                    timedOut = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                if (timedOut) break;
+                seenGen = Volatile.Read(ref sliceGeneration);
+                if (sliceFrameStopping) break;
+
+                try
+                {
+                    while (true)
+                    {
+                        var index = Interlocked.Increment(ref sliceNextTask);
+                        if (index >= sliceTaskCount) break;
+                        RunSliceTask(index);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Interlocked.CompareExchange(ref sliceError, ex, null);
+                }
+                finally
+                {
+                    if (Interlocked.Decrement(ref sliceRemainingWorkers) == 0)
+                        sliceDone.Set();
+                }
+            }
+        }
+        finally
+        {
+            if (Interlocked.Decrement(ref sliceFrameAliveWorkers) == 0)
+            {
+                sliceFrameWorkerCount = 0;
+                sliceFrameStopping = false;
+                sliceStart0.Reset();
+                sliceStart1.Reset();
+                sliceFrameEnded.Set();
+                Volatile.Write(ref slicePoolState, 0);
+            }
+        }
+    }
+
+    private void AcquireSoloPool()
+    {
+        while (true)
+        {
+            var state = Interlocked.CompareExchange(ref soloPoolState, 1, 0);
+            if (state == 0) return;
+            if (state == 2) soloEnded.Wait();
+            else Thread.Yield();
+        }
+    }
+
+    private void EndSoloSliceWorker()
+    {
+        while (true)
+        {
+            var state = Interlocked.CompareExchange(ref soloPoolState, 2, 0);
+            if (state == 0) break;
+            if (state == 2)
+            {
+                soloEnded.Wait();
+                while (Volatile.Read(ref soloPoolState) != 0) Thread.Yield();
+                return;
+            }
+            Thread.Yield();
+        }
+        if (Volatile.Read(ref soloAlive) == 0)
+        {
+            Volatile.Write(ref soloPoolState, 0);
+            return;
+        }
+        soloStopping = true;
+        Interlocked.Increment(ref soloGeneration);
+        soloStart0.Set();
+        soloStart1.Set();
+        soloEnded.Wait();
+        while (Volatile.Read(ref soloPoolState) != 0) Thread.Yield();
+    }
+
+    private void RunSoloSliceWorkerLoop(int initialGeneration)
+    {
+        var seenGen = initialGeneration;
+        try
+        {
+            while (true)
+            {
+                var spin = new SpinWait();
+                var waitEvent = (seenGen & 1) == 0 ? soloStart0 : soloStart1;
+                var timedOut = false;
+                while (Volatile.Read(ref soloGeneration) == seenGen)
+                {
+                    if (spin.Count < 40)
+                    {
+                        spin.SpinOnce(sleep1Threshold: -1);
+                    }
+                    else
+                    {
+                        Interlocked.Increment(ref soloParked);
+                        bool signaled;
+                        try
+                        {
+                            signaled = Volatile.Read(ref soloGeneration) != seenGen || waitEvent.Wait(SliceWorkerIdleTimeoutMs);
+                        }
+                        finally
+                        {
+                            Interlocked.Decrement(ref soloParked);
+                        }
+                        if (!signaled && Volatile.Read(ref soloGeneration) == seenGen)
+                        {
+                            if (Interlocked.CompareExchange(ref soloPoolState, 2, 0) == 0)
+                            {
+                                if (Volatile.Read(ref soloGeneration) != seenGen)
+                                {
+                                    Volatile.Write(ref soloPoolState, 0);
+                                }
+                                else
+                                {
+                                    soloStopping = true;
+                                    Interlocked.Increment(ref soloGeneration);
+                                    soloStart0.Set();
+                                    soloStart1.Set();
+                                    timedOut = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                if (timedOut) break;
+                seenGen = Volatile.Read(ref soloGeneration);
+                if (soloStopping) break;
+
+                try { RunSliceTask(0); }
+                catch (Exception ex) { Interlocked.CompareExchange(ref sliceError, ex, null); }
+                finally { sliceDone.Set(); }
+            }
+        }
+        finally
+        {
+            if (Interlocked.Decrement(ref soloAlive) == 0)
+            {
+                soloStopping = false;
+                soloStart0.Reset();
+                soloStart1.Reset();
+                soloEnded.Set();
+                Volatile.Write(ref soloPoolState, 0);
+            }
+        }
+    }
+
+    private void DispatchSoloSliceWorker()
+    {
+        AcquireSoloPool();
+        try
+        {
+            if (Volatile.Read(ref soloAlive) == 0)
+            {
+                soloStopping = false;
+                soloEnded.Reset();
+                var initialGen = Volatile.Read(ref soloGeneration);
+                Interlocked.Increment(ref soloAlive);
+                var thread = new Thread(() => RunSoloSliceWorkerLoop(initialGen))
+                {
+                    IsBackground = true,
+                    Name = "HC2000-SoloSlice"
+                };
+                thread.Start();
+            }
+            var prevGen = Volatile.Read(ref soloGeneration);
+            var wakeEvent = (prevGen & 1) == 0 ? soloStart0 : soloStart1;
+            var nextEvent = (prevGen & 1) == 0 ? soloStart1 : soloStart0;
+            nextEvent.Reset();
+            sliceError = null;
+            sliceDone.Reset();
+            Interlocked.Increment(ref soloGeneration);
+            if (Volatile.Read(ref soloParked) > 0)
+                wakeEvent.Set();
+            sliceDone.Wait();
+            if (sliceError is { } error)
+            {
+                sliceError = null;
+                ExceptionDispatchInfo.Throw(error);
+            }
+        }
+        finally
+        {
+            Volatile.Write(ref soloPoolState, 0);
+        }
+    }
+
     private void DispatchSliceWorkers()
     {
-        var workerCount = Math.Min(sliceTaskCount, maxParallelThreads);
-        if (sliceWorkers.Length < workerCount)
+        var needed = Math.Min(sliceTaskCount, maxParallelThreads);
+        if (Volatile.Read(ref sliceFrameWorkerCount) > maxParallelThreads)
+            EndFrameSliceWorkers();
+        AcquireSlicePool();
+        try
         {
-            var grown = new SliceWorker[workerCount];
-            Array.Copy(sliceWorkers, grown, sliceWorkers.Length);
-            for (var i = sliceWorkers.Length; i < workerCount; i++) grown[i] = new SliceWorker(this);
-            sliceWorkers = grown;
-        }
-        sliceError = null;
-        sliceNextTask = -1;
-        sliceRemainingWorkers = workerCount;
-        sliceDone.Reset();
-        for (var i = 0; i < workerCount; i++)
-            ThreadPool.UnsafeQueueUserWorkItem(sliceWorkers[i], preferLocal: false);
-        sliceDone.Wait();
-        if (sliceError is { } error)
-        {
+            EnsureFrameSliceWorkers(needed);
+            var prevGen = Volatile.Read(ref sliceGeneration);
+            var wakeEvent = (prevGen & 1) == 0 ? sliceStart0 : sliceStart1;
+            var nextEvent = (prevGen & 1) == 0 ? sliceStart1 : sliceStart0;
+            nextEvent.Reset();
             sliceError = null;
-            ExceptionDispatchInfo.Throw(error);
+            sliceNextTask = -1;
+            sliceRemainingWorkers = sliceFrameWorkerCount;
+            sliceDone.Reset();
+            Interlocked.Increment(ref sliceGeneration);
+            if (Volatile.Read(ref sliceParkedWorkers) > 0)
+                wakeEvent.Set();
+            sliceDone.Wait();
+            if (sliceError is { } error)
+            {
+                sliceError = null;
+                ExceptionDispatchInfo.Throw(error);
+            }
+        }
+        finally
+        {
+            Volatile.Write(ref slicePoolState, 0);
         }
     }
 
@@ -932,18 +1257,28 @@ public sealed partial class ExpansionFrontierDriver
 
     private void SkipMainHaltUpTo(LogicalTime limit)
     {
+        if (!main.SteadyHalt || main.IntLine)
+        {
+            while (main.Halted && !main.IntLine && !main.NmiPendingState && mapper.ExactTime() < limit)
+            {
+                var beforeT = main.TStates;
+                StepMainOneInstruction(limit);
+                if (main.TStates == beforeT) break;
+            }
+            return;
+        }
         var start = main.TStates;
-        if (mapper.ExactTimeAt(checked(start + 4)) >= limit) return;
+        var haltT = (long)main.HaltCycleTStates;
+        if (mapper.ExactTimeAt(checked(start + haltT)) >= limit) return;
         long low = 1, high = 2;
-        while (mapper.ExactTimeAt(checked(start + 4 * high)) < limit) { low = high; high = checked(high * 2); }
+        while (mapper.ExactTimeAt(checked(start + haltT * high)) < limit) { low = high; high = checked(high * 2); }
         while (high - low > 1)
         {
             var mid = low + (high - low) / 2;
-            if (mapper.ExactTimeAt(checked(start + 4 * mid)) < limit) low = mid; else high = mid;
+            if (mapper.ExactTimeAt(checked(start + haltT * mid)) < limit) low = mid; else high = mid;
         }
         if (low > 0)
         {
-            if (main.FrontierUnstarted) main.DiscardUnstartedFrontier();
             main.SkipHaltCycles(low);
             mapper.Map(main.TStates);
         }

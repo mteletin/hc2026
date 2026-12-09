@@ -87,7 +87,6 @@ internal static class ExpansionX3Schema
             state.Streamer.Playback is not { Version: 1, Channels.Length: ExpansionX3Clock.ChannelCount } ||
             state.Streamer.Playback.Clock is not { Version: 1, Channels.Length: ExpansionX3Clock.ChannelCount } ||
             state.Streamer.Playback.Channels.Any(channel => channel is null || !ExpansionX3Fifo.ValidState(channel.Fifo)) ||
-            state.Streamer.Playback.Clock.Channels.Any(channel => channel is null) ||
             state.Port is not { Version: 1 } || state.Port.CardId != state.CardId ||
             state.Port.Staging is not { Length: <= 32 } || state.Port.Reply is { Length: > 48 }) throw Invalid();
     }

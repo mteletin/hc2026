@@ -14,8 +14,8 @@ public static class AgentModels
     /// <summary>The App's own choice, when its settings name one (set by the main window).</summary>
     public static Func<AgentChoice?>? Configured { get; set; }
 
-    /// <summary>An endpoint, a model's name, its key (or none) and whether Qwen's thinking is on.</summary>
-    public sealed record AgentChoice(string Endpoint, string Model, string? Key, bool Thinking = false);
+    /// <summary>An endpoint, a model's name, its key (or none) and an optional Qwen thinking override.</summary>
+    public sealed record AgentChoice(string Endpoint, string Model, string? Key, bool? Thinking = null);
     private static readonly object Sync = new();
     private static (string Key, OpenAiChatModel Model)? cached;
 
@@ -45,7 +45,9 @@ public static class AgentModels
             var model = root.TryGetProperty("model", out var m) ? m.GetString() : null;
             if (string.IsNullOrWhiteSpace(endpoint) || string.IsNullOrWhiteSpace(model) || !Uri.TryCreate(endpoint, UriKind.Absolute, out _)) return null;
             var key = root.TryGetProperty("key", out var k) ? k.GetString() : null;
-            var thinking = root.TryGetProperty("thinking", out var t) && t.ValueKind == JsonValueKind.True;
+            bool? thinking = root.TryGetProperty("thinking", out var t) && t.ValueKind is JsonValueKind.True or JsonValueKind.False
+                ? t.ValueKind == JsonValueKind.True
+                : null;
             return new AgentChoice(endpoint, model, string.IsNullOrEmpty(key) ? null : key, thinking);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)

@@ -406,8 +406,13 @@ public sealed class ExpansionMemoryLease
     internal (byte[] Ram, int[] Bases) Direct()
     {
         var bases = new int[4];
-        for (var slot = 0; slot < 4; slot++) bases[slot] = arena.Resolve(grant, (ushort)(slot << 14));
+        Direct(bases);
         return (arena.Ram, bases);
+    }
+    internal byte[] Direct(Span<int> bases)
+    {
+        for (var slot = 0; slot < 4; slot++) bases[slot] = arena.Resolve(grant, (ushort)(slot << 14));
+        return arena.Ram;
     }
     public byte[] Copy()
     {

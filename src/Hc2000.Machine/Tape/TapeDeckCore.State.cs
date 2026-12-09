@@ -102,8 +102,8 @@ internal sealed partial class TapeDeckCore
                 var plan = candidate.Plan();
                 if (candidate.token <= 0 || candidate.nextPosition != plan.Position || candidate.pendingKind != plan.Kind || candidate.idealDue != plan.Due
                     || plan.Due.Ceiling() <= candidate.anchorTick) throw new ArgumentException("Pending logical boundary invariant.");
-                if (pending is not null && (pending.DeviceId != deviceId || pending.Phase != EventPhase.SignalEdge || pending.Kind != plan.Kind
-                    || pending.Payload != 0 || pending.DueTick != plan.Due.Ceiling() || pending.InsertionSequence != candidate.token || pending.Generation != generation))
+                if (pending is { } pe && (pe.DeviceId != deviceId || pe.Phase != EventPhase.SignalEdge || pe.Kind != plan.Kind
+                    || pe.Payload != 0 || pe.DueTick != plan.Due.Ceiling() || pe.InsertionSequence != candidate.token || pe.Generation != generation))
                     throw new ArgumentException("Pending scheduler pairing.");
                 if (now is not null && pending is null) throw new ArgumentException("Missing scheduler event.");
             }

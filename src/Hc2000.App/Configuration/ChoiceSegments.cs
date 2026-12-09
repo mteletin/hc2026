@@ -29,14 +29,19 @@ internal static class ChoiceSegments
     {
         (DisplayPolishOptions.PixelExact, "Pixel-exact", "Original machine pixels with no upscaler, colour calibration or CRT look."),
         (DisplayPolishOptions.Smooth, "Smooth", "Calibrated period-monitor colours with xBR smooth pixel-art edges (default)."),
+        (DisplayPolishOptions.Dithered4x, "Dithered 4x", "Calibrated colours upscaled 4x with ordered Bayer sub-pixel dithering between neighbouring pixels."),
+        (DisplayPolishOptions.Dithered8x, "Dithered 8x", "Calibrated colours upscaled 8x with finer 8x8 ordered Bayer sub-pixel dithering."),
         (DisplayPolishOptions.Crt, "CRT", "Calibrated period-monitor colours with CRT scanlines, shadow mask, slight curvature and glow."),
-        (DisplayPolishOptions.SmoothCrt, "Smooth + CRT", "Calibrated colours with both xBR smooth pixel-art edges and the CRT look.")
+        (DisplayPolishOptions.SmoothCrt, "Smooth + CRT", "Calibrated colours with both xBR smooth pixel-art edges and the CRT look."),
+        (DisplayPolishOptions.Dithered4xCrt, "Dithered 4x + CRT", "4x ordered Bayer sub-pixel dithering combined with the CRT look."),
+        (DisplayPolishOptions.Dithered8xCrt, "Dithered 8x + CRT", "8x ordered Bayer sub-pixel dithering combined with the CRT look.")
     });
 
     public static Control PhosphorFade(StackPanel target, TextBox bound) => Build(target, "Phosphor fade", bound, new[]
     {
         (DisplayPolishOptions.PhosphorOff, "Off", "Pixels turn off immediately with no phosphor persistence."),
         (DisplayPolishOptions.PhosphorLow, "Low", "Short CRT phosphor persistence (about 2 frames) for subtle motion and FLASH softening."),
+        (DisplayPolishOptions.PhosphorMedium, "Medium", "Medium CRT phosphor persistence (about 3 frames) for classic monitor trail."),
         (DisplayPolishOptions.PhosphorHeavy, "Heavy", "Longer CRT phosphor persistence (about 4 frames, twice Low) like older monitors.")
     });
 

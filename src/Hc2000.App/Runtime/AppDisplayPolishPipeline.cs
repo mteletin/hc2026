@@ -66,6 +66,12 @@ public sealed class AppDisplayPolishPipeline
     {
         if (mode == DisplayPolishMode.PixelExact) return 1;
         if (alreadyPolished || srcWidth >= 1024 || srcHeight >= 900) return 1;
+        if (DisplayPolishOptions.DitherFactor(mode) == 8)
+        {
+            if (srcWidth <= 352 && srcHeight <= 320) return 8;
+            if (srcWidth <= 704 && srcHeight <= 600) return 4;
+            return 1;
+        }
         if (srcWidth <= 352 && srcHeight <= 320) return 4;
         if (srcWidth <= 704 && srcHeight <= 600) return 2;
         return 1;
@@ -217,8 +223,9 @@ public sealed class AppDisplayPolishPipeline
         OutputWidth = outW;
         OutputHeight = outH;
 
-        bool useSmooth = (mode == DisplayPolishMode.Smooth || mode == DisplayPolishMode.SmoothCrt) && scale > 1;
-        bool useCrt = mode == DisplayPolishMode.Crt || mode == DisplayPolishMode.SmoothCrt;
+        bool useSmooth = DisplayPolishOptions.UsesSmooth(mode) && scale > 1;
+        int ditherOrder = scale > 1 ? DisplayPolishOptions.DitherFactor(mode) : 0;
+        bool useCrt = DisplayPolishOptions.UsesCrt(mode);
 
         ReadOnlySpan<uint> upscaled;
         if (scale == 1)
@@ -234,6 +241,10 @@ public sealed class AppDisplayPolishPipeline
             {
                 if (scale == 4) UpscaleXbr4x(preparedPixels, srcWidth, srcHeight, upscaledBuffer);
                 else UpscaleXbr2x(preparedPixels, srcWidth, srcHeight, upscaledBuffer);
+            }
+            else if (ditherOrder > 0)
+            {
+                UpscaleDithered(preparedPixels, srcWidth, srcHeight, scale, ditherOrder, upscaledBuffer);
             }
             else
             {
@@ -277,6 +288,103 @@ public sealed class AppDisplayPolishPipeline
             }
             for (int sy = 1; sy < scale; sy++)
                 Array.Copy(dst, dstRow0, dst, dstRow0 + sy * dstW, dstW);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int Bayer2(int x, int y)
+    {
+        int qx = x & 1;
+        int qy = y & 1;
+        return qy * 3 + qx * (2 - 4 * qy);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static float BayerThreshold(int x, int y, int order)
+    {
+        if (order == 8)
+        {
+            int v = 16 * Bayer2(x, y) + 4 * Bayer2(x >> 1, y >> 1) + Bayer2(x >> 2, y >> 2);
+            return (v + 0.5f) * (1f / 64f);
+        }
+        int v4 = 4 * Bayer2(x, y) + Bayer2(x >> 1, y >> 1);
+        return (v4 + 0.5f) * (1f / 16f);
+    }
+
+    /// <summary>
+    /// High-resolution ordered Bayer sub-pixel dithering upscaler (4x or 8x): keeps flat regions crisp and solid
+    /// while synthesizing extra sub-pixel detail along edges and gradients by picking real neighbouring source colours
+    /// through decorrelated ordered Bayer matrices.
+    /// </summary>
+    private static void UpscaleDithered(ReadOnlySpan<uint> src, int srcW, int srcH, int scale, int bayerOrder, uint[] dst)
+    {
+        int dstW = srcW * scale;
+        float invScale = 1f / scale;
+        int halfOrder = bayerOrder >> 1;
+        int maxX = srcW - 1;
+        int maxY = srcH - 1;
+
+        for (int y = 0; y < srcH; y++)
+        {
+            int ym1 = y > 0 ? y - 1 : 0;
+            int yp1 = y < maxY ? y + 1 : maxY;
+            int rowM1 = ym1 * srcW;
+            int row0 = y * srcW;
+            int rowP1 = yp1 * srcW;
+            int dy0 = y * scale;
+
+            for (int x = 0; x < srcW; x++)
+            {
+                uint c = src[row0 + x];
+                int xm1 = x > 0 ? x - 1 : 0;
+                int xp1 = x < maxX ? x + 1 : maxX;
+                int dx0 = x * scale;
+
+                // Fast path: completely flat 3x3 neighbourhood needs no sub-pixel dithering.
+                if (src[rowM1 + xm1] == c && src[rowM1 + x] == c && src[rowM1 + xp1] == c &&
+                    src[row0 + xm1] == c && src[row0 + xp1] == c &&
+                    src[rowP1 + xm1] == c && src[rowP1 + x] == c && src[rowP1 + xp1] == c)
+                {
+                    for (int sy = 0; sy < scale; sy++)
+                    {
+                        int outRow = (dy0 + sy) * dstW + dx0;
+                        for (int sx = 0; sx < scale; sx++)
+                            dst[outRow + sx] = c;
+                    }
+                    continue;
+                }
+
+                for (int sy = 0; sy < scale; sy++)
+                {
+                    int oy = dy0 + sy;
+                    float fySrc = (oy + 0.5f) * invScale - 0.5f;
+                    if (fySrc < 0f) fySrc = 0f;
+                    else if (fySrc > maxY) fySrc = maxY;
+                    int y0 = (int)fySrc;
+                    int y1 = y0 < maxY ? y0 + 1 : maxY;
+                    float fy = Math.Clamp((fySrc - y0 - 0.10f) * 1.25f, 0f, 1f);
+                    int srcRow0 = y0 * srcW;
+                    int srcRow1 = y1 * srcW;
+                    int outRow = oy * dstW;
+
+                    for (int sx = 0; sx < scale; sx++)
+                    {
+                        int ox = dx0 + sx;
+                        float fxSrc = (ox + 0.5f) * invScale - 0.5f;
+                        if (fxSrc < 0f) fxSrc = 0f;
+                        else if (fxSrc > maxX) fxSrc = maxX;
+                        int x0 = (int)fxSrc;
+                        int x1 = x0 < maxX ? x0 + 1 : maxX;
+                        float fx = Math.Clamp((fxSrc - x0 - 0.10f) * 1.25f, 0f, 1f);
+
+                        float tx = BayerThreshold(ox, oy, bayerOrder);
+                        float ty = BayerThreshold(ox + halfOrder, oy + halfOrder, bayerOrder);
+                        int px = fx > tx ? x1 : x0;
+                        int srcRow = fy > ty ? srcRow1 : srcRow0;
+                        dst[outRow + ox] = src[srcRow + px];
+                    }
+                }
+            }
         }
     }
 

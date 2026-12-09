@@ -45,6 +45,94 @@ public static class TurboHelper
         var hl = ctx.HL;
         var bc = ctx.BC;
 
+        // Bulk SIMD fast path for fixed-slice / unrestrained execution (no undo log) when copying >= 8 bytes.
+        if (!pages.LogUndo && bc >= 8)
+        {
+            var maxByTStates = (ctx.TStatesLimit - 1 - ctx.TStates) / 21;
+            var maxByInstrs = (long)(ctx.MaxInstructions - ctx.InstructionsRan);
+            var budget = Math.Min((long)bc, Math.Min(maxByTStates, maxByInstrs));
+            var cache = pages.Cache;
+            var codePages = cache?.codePages;
+            var ram = pages.Ram;
+            var bases = pages.Bases;
+            var writable = pages.Writable;
+
+            while (budget >= 8)
+            {
+                var srcSlot = hl >> 14;
+                var dstSlot = de >> 14;
+                var srcIntra = hl & 0x3fff;
+                var dstIntra = de & 0x3fff;
+                var chunk = (int)Math.Min(budget, Math.Min(0x4000 - srcIntra, 0x4000 - dstIntra));
+                if (chunk < 8) break;
+
+                if (!writable[dstSlot])
+                {
+                    // Read-only destination: writes are no-ops; advance pointers & counters in O(1).
+                    hl = unchecked((ushort)(hl + chunk));
+                    de = unchecked((ushort)(de + chunk));
+                    bc = unchecked((ushort)(bc - chunk));
+                    ctx.InstructionsRan += chunk;
+                    ctx.TStates += 21L * chunk;
+                    budget -= chunk;
+                    if (bc == 0)
+                    {
+                        ctx.TStates -= 5;
+                        ctx.DE = de; ctx.HL = hl; ctx.BC = 0;
+                        ctx.F = (byte)(ctx.F & (Sign | Zero | Carry));
+                        return nextPc;
+                    }
+                    continue;
+                }
+
+                // Check whether any destination 256-byte page contains compiled turbo blocks.
+                var touchesCode = false;
+                if (codePages is not null)
+                {
+                    var p0 = de >> 8;
+                    var p1 = (de + chunk - 1) >> 8;
+                    for (var p = p0; p <= p1; p++)
+                    {
+                        if ((codePages[p >> 6] & (1UL << (p & 63))) != 0) { touchesCode = true; break; }
+                    }
+                }
+                if (touchesCode) break;
+
+                var srcPhys = bases[srcSlot] + srcIntra;
+                var dstPhys = bases[dstSlot] + dstIntra;
+                if (dstPhys == srcPhys + 1)
+                {
+                    // Classic Z80 LDIR memset idiom (DE == HL + 1): propagate byte at HL across chunk bytes.
+                    var fillByte = ram[srcPhys];
+                    ram.AsSpan(dstPhys, chunk).Fill(fillByte);
+                }
+                else if (dstPhys <= srcPhys || dstPhys >= srcPhys + chunk)
+                {
+                    // Non-overlapping or backward-overlapping forward copy: identical to byte-by-byte forward copy.
+                    ram.AsSpan(srcPhys, chunk).CopyTo(ram.AsSpan(dstPhys, chunk));
+                }
+                else
+                {
+                    // Overlapping forward pattern copy (srcPhys < dstPhys < srcPhys + chunk): fall back to byte loop.
+                    break;
+                }
+
+                hl = unchecked((ushort)(hl + chunk));
+                de = unchecked((ushort)(de + chunk));
+                bc = unchecked((ushort)(bc - chunk));
+                ctx.InstructionsRan += chunk;
+                ctx.TStates += 21L * chunk;
+                budget -= chunk;
+                if (bc == 0)
+                {
+                    ctx.TStates -= 5;
+                    ctx.DE = de; ctx.HL = hl; ctx.BC = 0;
+                    ctx.F = (byte)(ctx.F & (Sign | Zero | Carry));
+                    return nextPc;
+                }
+            }
+        }
+
         while (ctx.TStates + 21 < ctx.TStatesLimit && ctx.InstructionsRan < ctx.MaxInstructions)
         {
             var b = pages.Read(hl);

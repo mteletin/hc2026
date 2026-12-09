@@ -152,7 +152,7 @@ public sealed partial class ExpansionController
     }
 
     internal ExpansionRootState CaptureState() => new(selected, latched, staging.AsSpan(0, stagingCount).ToArray(),
-        collecting, overflow, response?.ToArray(), responseCursor, pendingId, pendingOperation, lastResult,
+        collecting, overflow, hasResponse ? responseBuf.AsSpan(0, responseLength).ToArray() : null, responseCursor, pendingId, pendingOperation, lastResult,
         RowInterrupt is { } row ? row.CaptureState() : null,
         arena.CaptureLoans() is { Length: > 0 } loans ? loans : null,
         Mouse?.CaptureState(),
@@ -212,7 +212,20 @@ public sealed partial class ExpansionController
         for (var i = 0; i < units.Length; i++) units[i].AdoptState(states[i], leases[i]);
         var r = root; selected = r.Selected; latched = r.Latched;
         Array.Clear(staging); r.Staging.CopyTo(staging, 0); stagingCount = r.Staging.Length;
-        collecting = r.Collecting; overflow = r.Overflow; response = r.Response; responseCursor = r.ResponseCursor;
+        collecting = r.Collecting; overflow = r.Overflow;
+        if (r.Response is { } savedResp)
+        {
+            if (responseBuf.Length < savedResp.Length) responseBuf = new byte[savedResp.Length];
+            savedResp.CopyTo(responseBuf, 0);
+            hasResponse = true;
+            responseLength = savedResp.Length;
+        }
+        else
+        {
+            hasResponse = false;
+            responseLength = 0;
+        }
+        responseCursor = r.ResponseCursor;
         pendingId = r.PendingId; pendingOperation = r.PendingOperation; lastResult = r.LastResult;
         if (r.RowInterrupt is { } rowState) RowInterrupt?.AdoptState(rowState);
         AdoptProcessPages(r.ProcessPages, r.ProcessStarts);

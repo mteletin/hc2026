@@ -90,7 +90,41 @@ public static class Cpm3BootVolume
             extraSlot++;
             extraBlock++;
         }
-        foreach (var file in files ?? [])
+        PutFiles(volume, ref extraSlot, ref extraBlock, files ?? []);
+        return volume;
+    }
+
+    /// <summary>A data volume for C:-F: on the same DPB as the bootable C: (16 KiB blocks, one directory block, every
+    /// fourth entry an SFCB, a label with stamps on): no system, the files from block 1, each in its user area and of any
+    /// size as in <see cref="Build"/> (CP/M 3.9's D:, the documents and the house library).</summary>
+    public static byte[] BuildData(string label, IReadOnlyList<Cpm3VolumeFile> files)
+    {
+        ArgumentNullException.ThrowIfNull(label);
+        ArgumentNullException.ThrowIfNull(files);
+        if (label.Length is 0 or > 11 || label.Any(c => c is < ' ' or > '~'))
+            throw new ArgumentException("Expected a label of 1-11 printable characters.", nameof(label));
+        var volume = new byte[8 * 1024 * 1024];
+        volume.AsSpan(0, BlockSize).Fill(0xe5);
+        for (var slot = 3; slot < BlockSize / 32; slot += 4)
+        {
+            var sfcb = volume.AsSpan(slot * 32, 32);
+            sfcb.Clear();
+            sfcb[0] = 0x21;
+        }
+        var entry = volume.AsSpan(0, 32);
+        entry.Clear();
+        entry[0] = 0x20;
+        System.Text.Encoding.ASCII.GetBytes(label.ToUpperInvariant().PadRight(11)).CopyTo(entry[1..]);
+        entry[12] = 0x31;
+        var slotAt = 1;
+        var blockAt = 1;
+        PutFiles(volume, ref slotAt, ref blockAt, files);
+        return volume;
+    }
+
+    private static void PutFiles(byte[] volume, ref int extraSlot, ref int extraBlock, IReadOnlyList<Cpm3VolumeFile> files)
+    {
+        foreach (var file in files)
         {
             if (file.User is < 0 or > 15) throw new ArgumentException($"{file.Name}: user {file.User} is not 0-15.", nameof(files));
             if (file.Bytes.Length == 0) throw new ArgumentException($"{file.Name} is empty.", nameof(files));
@@ -118,7 +152,6 @@ public static class Cpm3BootVolume
             }
             extraBlock += blocks;
         }
-        return volume;
     }
 
     private static byte[] FcbName(string name)

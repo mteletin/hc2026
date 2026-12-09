@@ -1132,7 +1132,9 @@ public sealed class PreparedBasicMachine
     {
         var updatedProfile = Roms.Profile with { MainCpuArchitecture = main, SideCpuArchitecture = side };
         updatedProfile.Validate();
-        return new((updatedProfile, Roms.Basic, Roms.Cpm, Roms.If1), InitialHdd, ColdAdmission, SnapshotPolicy, X2Vga, X3Sound, X4Math, X6Net);
+        var next = new PreparedBasicMachine((updatedProfile, Roms.Basic, Roms.Cpm, Roms.If1), InitialHdd, ColdAdmission, SnapshotPolicy, X2Vga, X3Sound, X4Math, X6Net);
+        ColdAdmission?.RebindPrepared(this, next);
+        return next;
     }
 }
 

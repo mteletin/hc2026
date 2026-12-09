@@ -69,14 +69,24 @@ public sealed partial class Z80
         (ez80 is not null && !ez80.Sleeping && frontierStage is FrontierStage.Ez80Bank0Fetch or FrontierStage.Ez80AdlStep) ||
         (ez80 is null && frontierStage == FrontierStage.Fetch && frontierFamily == PrefixFamily.Base && !frontierOpcodePresent && FT[22] == 0));
 
-    /// <summary>True when the CPU is halted in a steady state: its next effect is an ordinary halt cycle (no interrupt or
-    /// NMI being accepted, no EI delay, nothing of an instruction committed, Q and the LD A,I/R flag settled), so a run of
-    /// halt cycles changes nothing but the T-states and the refresh register.</summary>
-    public bool SteadyHalt => Halted && z180 is null && ez80 is null && !nmiPending && eiDelay == 0 && R.Q == 0 && !lastLdAiOrR &&
-        (!frontierActive || (frontierPrepared && frontierStage == FrontierStage.Retire && FT[22] == 0 && FT[31] == 1));
+    /// <summary>T-states consumed by one HALT cycle for the active CPU architecture (4 on Z80, 3 on Z180, 2 on eZ80).</summary>
+    public int HaltCycleTStates => z180 is not null ? 3 : ez80 is not null ? Ez80Timings.HaltCycle : 4;
 
-    /// <summary>Commits <paramref name="cycles"/> halt cycles at once (4 T-states and one refresh each) and leaves the
-    /// CPU at the boundary after the last; exactly what committing them one by one with the INT line low gives.</summary>
+    /// <summary>True when the CPU is halted in a steady state: its next effect is an ordinary halt cycle (no interrupt or
+    /// NMI being accepted, no EI delay, nothing of an instruction committed, Q and the LD A,I/R flag settled, and for Z180
+    /// no active PRT down-counters or internal interrupt pending), so a run of halt cycles changes nothing but T-states,
+    /// the refresh register, and (on Z180) the free-running counter.</summary>
+    public bool SteadyHalt => Halted && !nmiPending && eiDelay == 0 && R.Q == 0 && !lastLdAiOrR &&
+        (z180 is not null
+            ? (!z180.Sleeping && !z180.HasPendingInternalInterrupt && (z180.Tcr & 0x03) == 0 &&
+               (!frontierActive || (frontierPrepared && frontierStage == FrontierStage.Retire && FT[22] == 0 && FT[31] == 1)))
+            : ez80 is not null
+                ? (!ez80.Sleeping && (!frontierActive || (frontierPrepared && frontierStage == FrontierStage.Ez80Halt)))
+                : (!frontierActive || (frontierPrepared && frontierStage == FrontierStage.Retire && FT[22] == 0 && FT[31] == 1)));
+
+    /// <summary>Commits <paramref name="cycles"/> halt cycles at once (<see cref="HaltCycleTStates"/> T-states and one
+    /// refresh each) and leaves the CPU at the boundary after the last; exactly what committing them one by one with the
+    /// INT line low gives.</summary>
     public void SkipHaltCycles(long cycles)
     {
         if (!SteadyHalt || IntLine) throw new InvalidOperationException("Only a steady halt with INT low can skip cycles.");
@@ -87,8 +97,10 @@ public sealed partial class Z80
         frontierStage = FrontierStage.None;
         frontierEffect = default;
         Array.Clear(FT);
-        TStates = checked(TStates + 4 * cycles);
+        var addedTStates = checked(HaltCycleTStates * cycles);
+        TStates = checked(TStates + addedTStates);
         R.R = (byte)((R.R & 0x80) | ((R.R + (int)(cycles & 0x7f)) & 0x7f));
+        z180?.TickFrcOnly(addedTStates);
     }
 
     /// <summary>Back to the instruction boundary from an unstarted frontier (see <see cref="FrontierUnstarted"/>), so the

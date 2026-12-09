@@ -163,6 +163,7 @@ public sealed class Machine : IDisposable
     /// must not run afterwards. A second call does nothing.</summary>
     public void Dispose()
     {
+        expansion?.DisposeSliceWorkers();
         expansion?.X2?.Engine.DisposePresenter();
         foreach (var resource in owned) resource.Dispose();
         owned.Clear();
@@ -205,6 +206,7 @@ public sealed class Machine : IDisposable
     /// owns is disposed. A second call does nothing.</summary>
     public void Retire()
     {
+        expansion?.DisposeSliceWorkers();
         expansion?.X2?.Engine.DisposePresenter();
         foreach (var resource in owned)
             if (resource is HcMemory memory) memory.Retire();
@@ -456,7 +458,7 @@ public sealed class Machine : IDisposable
     }
     private void VerifyOwner()
     {
-        if (owner != Environment.CurrentManagedThreadId)
+        if (owner != Environment.CurrentManagedThreadId && !OwnerDelegation.IsDelegatedFor(owner))
             throw new InvalidOperationException("Live machine access belongs to the emulation owner.");
     }
     public VideoFrame RunFrame(Action? instructionBoundary = null)
@@ -526,10 +528,13 @@ public sealed class Machine : IDisposable
         output.Add(TakeCompletedFrame());
     }
 
+    private static readonly System.Collections.ObjectModel.ReadOnlyCollection<BeeperEdge> EmptyBeeperEdges = Array.AsReadOnly(Array.Empty<BeeperEdge>());
+
     private MachineFrameResult TakeCompletedFrame()
     {
         var frame = pending.Dequeue();
-        var result = new MachineFrameResult(startTick, scheduler.Now, frame.Video, Array.AsReadOnly(edges.ToArray()))
+        var result = new MachineFrameResult(startTick, scheduler.Now, frame.Video,
+            edges.Count == 0 ? EmptyBeeperEdges : Array.AsReadOnly(edges.ToArray()))
             { PendingExpansion = frame.PendingExpansion, ExpansionShowsUla = frame.ExpansionShowsUla };
         edges.Clear(); startTick = scheduler.Now;
         completedFrameBoundary = scheduler.LogicalNow;

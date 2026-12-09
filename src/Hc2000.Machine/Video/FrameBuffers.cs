@@ -16,7 +16,7 @@ namespace Hc2000.Machine.Video;
 public sealed class FrameBuffers
 {
     /// <summary>The most arrays of one size kept for reuse; a consumer that hands back more drops the rest.</summary>
-    public const int KeepPerSize = 4;
+    public const int KeepPerSize = 8;
 
     private sealed class Lease { public VideoFrame? Holder; }
 

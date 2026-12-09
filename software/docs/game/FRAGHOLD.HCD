@@ -3,7 +3,8 @@
 FRAGHOLD is a first-person arena deathmatch for the full HC2000 workstation. You fight up to seven
 bots (or other players over the game link) across five arenas with six weapons, health, armor, a
 shield and invisibility. Run `FRAGHOLD` from `C:/prog/games`, where the five `.W3D` arenas and
-`FRAGHOLD.SND` live beside it.
+`FRAGHOLD.SND` live beside it. The same FRAGHOLD runs on CP/M 2.9 and on CP/M 3.9: it
+ends below A300h and keeps the arena and the bots' map in paged RAM.
 
 ## The start menu
 Run `FRAGHOLD` with no arena number to open the graphical start menu on the X2 card. Drive the menu

@@ -3,7 +3,7 @@ namespace Hc2000.Machine.Timing;
 public enum EventPhase { ExternalInput = 0, SignalEdge = 1, Controller = 2, Video = 3, Frame = 4, Cpu = 5 }
 
 /// <summary>Logical event data; callbacks belong to registered devices, not queue identity.</summary>
-public sealed record DeviceEvent(long DueTick, EventPhase Phase, int DeviceId, int Kind,
+public readonly record struct DeviceEvent(long DueTick, EventPhase Phase, int DeviceId, int Kind,
     long Generation = 0, long Payload = 0, long InsertionSequence = 0, LogicalTime? DueTime = null);
 
 /// <summary>Single emulation-thread scheduler. Device ids and generations are local to this machine.</summary>
@@ -101,7 +101,6 @@ public sealed class DeviceScheduler
     public long Schedule(DeviceEvent item)
     {
         VerifyDrainAccess(null, deviceMutation: true);
-        ArgumentNullException.ThrowIfNull(item);
         var due = TimeOf(item);
         if (due <= logicalNow) throw new ArgumentOutOfRangeException(nameof(item), "Schedule strictly after Now.");
         if ((uint)item.Phase > (uint)EventPhase.Cpu || item.InsertionSequence != 0)

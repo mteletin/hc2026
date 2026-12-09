@@ -33,15 +33,29 @@ public sealed class SettingsWindow : Window
         // hc2000-accelerated-clock-domains: the main-Z80 clock choice, saved for the next startup;
         // the running machine can also switch it live (Reconfigure panel) without a reset.
         // 280 MHz is a target, not a promise: the running UI shows achieved speed or overload.
+        var mainCpuItems = Hc2000.Machine.MainCpuSpeedInfo.UiSettingChoicesFor(profile.Text);
+        var initialMainCpu = mainCpuItems.Contains(draft.MainCpuTarget, StringComparer.OrdinalIgnoreCase)
+            ? mainCpuItems.First(item => string.Equals(item, draft.MainCpuTarget, StringComparison.OrdinalIgnoreCase))
+            : Hc2000.Machine.MainCpuSpeedInfo.Auto;
         var mainCpu = new ComboBox
         {
             Name = "SettingsMainCpu",
-            ItemsSource = new[] { Hc2000.Machine.MainCpuSpeedInfo.Auto }.Concat(Hc2000.Machine.MainCpuSpeedInfo.All.Select(speed => Hc2000.Machine.MainCpuSpeedInfo.Setting(speed))).ToArray(),
-            SelectedItem = draft.MainCpuTarget
+            ItemsSource = mainCpuItems,
+            SelectedItem = initialMainCpu
+        };
+        profile.PropertyChanged += (_, change) =>
+        {
+            if (change.Property != TextBox.TextProperty) return;
+            var nextItems = Hc2000.Machine.MainCpuSpeedInfo.UiSettingChoicesFor(profile.Text);
+            var current = mainCpu.SelectedItem as string ?? Hc2000.Machine.MainCpuSpeedInfo.Auto;
+            mainCpu.ItemsSource = nextItems;
+            mainCpu.SelectedItem = nextItems.Contains(current, StringComparer.OrdinalIgnoreCase)
+                ? nextItems.First(item => string.Equals(item, current, StringComparison.OrdinalIgnoreCase))
+                : Hc2000.Machine.MainCpuSpeedInfo.Auto;
         };
         form.Children.Add(new TextBlock
         {
-            Text = "Main CPU clock (auto: 140 MHz on the CP/M workstations, faithful on Classic and the BASIC expansion machines; or faithful 3.5 MHz class, or a 7/14/28/140/280 MHz target; from 140 MHz up timing is relaxed for speed, and the target is not a promise)",
+            Text = "Main CPU clock (auto: max host speed on CP/M workstations, faithful 3.5 MHz on Classic and BASIC expansion machines; classic 3.5/7/14 MHz clocks are shown for classic setups)",
             TextWrapping = Avalonia.Media.TextWrapping.Wrap
         });
         form.Children.Add(mainCpu);
@@ -135,7 +149,7 @@ public sealed class SettingsWindow : Window
                 draft.Theme = theme.SelectedItem as string ?? "Dark";
                 draft.Border = border.SelectedItem as string ?? "Thin";
                 draft.Profile = profile.Text ?? "";
-                draft.MainCpuTarget = mainCpu.SelectedItem as string ?? "faithful";
+                draft.MainCpuTarget = mainCpu.SelectedItem as string ?? Hc2000.Machine.MainCpuSpeedInfo.Auto;
                 draft.RomSet = rom.Text ?? "";
                 draft.SpeedPercent = speed.Text ?? "";
                 draft.Scale = scale.Text ?? "";

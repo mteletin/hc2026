@@ -201,6 +201,24 @@ internal sealed class ExpansionX2Engine
         return Submit(new X2Command(X2CommandKind.DrawSpans, Width: work), tag);
     }
 
+    internal X2CommandResult DrawSpansDirect(ReadOnlySpan<ushort> pages, ExpansionArena arena, ushort cardId, uint tag)
+    {
+        if (!IsQuiescent || canSubmit is not null && !canSubmit(X2CommandKind.DrawSpans)) return X2CommandResult.Busy;
+        if (surface.Mode != 0) return X2CommandResult.Invalid;
+        var frame = surface.CurrentPixels.Span;
+        for (var i = 0; i < pages.Length; i++)
+            if (!X2SpanProgram.Check(arena.LentPageBytes(pages[i]), X2SpanProgram.StorePages)) return X2CommandResult.Invalid;
+        var work = 0;
+        var store = arena.StoreBytes;
+        for (var i = 0; i < pages.Length; i++)
+        {
+            X2SpanProgram.Run(arena.LentPageBytes(pages[i]), frame, store, out var pixels, out var exact);
+            work += 64 + pixels + 4 * exact;
+        }
+        for (var i = 0; i < pages.Length; i++) arena.EndLentPage(cardId, pages[i]);
+        return Submit(new X2Command(X2CommandKind.DrawSpans, Width: work), tag);
+    }
+
     public bool Cancel()
     {
         if (State != X2CommandState.Pending) return false;

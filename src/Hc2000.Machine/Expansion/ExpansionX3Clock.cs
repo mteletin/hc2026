@@ -2,7 +2,7 @@ using Hc2000.Machine.Timing;
 
 namespace Hc2000.Machine.Expansion;
 
-internal sealed record X3ClockChannel(bool Running, ushort Period, ushort PendingPeriod, long DueTick, long Token);
+internal readonly record struct X3ClockChannel(bool Running, ushort Period, ushort PendingPeriod, long DueTick, long Token);
 internal sealed record X3ClockState(int Version, X3ClockChannel[] Channels);
 
 /// <summary>Four independent, master-tick sample clocks. The owner supplies the actual FIFO
@@ -14,7 +14,7 @@ internal sealed class ExpansionX3Clock
     private readonly int deviceId;
     private readonly Func<int, long, bool> edge;
     private readonly Action<int, long> exhausted;
-    private readonly X3ClockChannel[] channels = Enumerable.Repeat(new X3ClockChannel(false, 0, 0, 0, 0), ChannelCount).ToArray();
+    private readonly X3ClockChannel[] channels = new X3ClockChannel[ChannelCount];
     private readonly bool[] dispatching = new bool[ChannelCount];
 
     internal ExpansionX3Clock(DeviceScheduler scheduler, int deviceId, Func<int, long, bool> edge, Action<int, long> exhausted)
@@ -64,7 +64,6 @@ internal sealed class ExpansionX3Clock
         for (var index = 0; index < ChannelCount; index++)
         {
             var channel = state.Channels[index];
-            if (channel is null) return false;
             if (!channel.Running)
             {
                 if (channel != new X3ClockChannel(false, 0, 0, 0, 0)) return false;

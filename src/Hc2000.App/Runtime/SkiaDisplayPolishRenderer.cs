@@ -68,8 +68,9 @@ internal static class SkiaDisplayPolishRenderer
 
         bool effectiveAlreadyPolished = AppDisplayPolishPipeline.IsAlreadyPolishedSource(srcWidth, srcHeight, alreadyPolished);
         int scale = AppDisplayPolishPipeline.ComputeUpscaleFactor(srcWidth, srcHeight, mode, effectiveAlreadyPolished);
-        bool smooth = (mode == DisplayPolishMode.Smooth || mode == DisplayPolishMode.SmoothCrt) && scale > 1;
-        bool crt = mode == DisplayPolishMode.Crt || mode == DisplayPolishMode.SmoothCrt;
+        bool smooth = DisplayPolishOptions.UsesSmooth(mode) && scale > 1;
+        int ditherOrder = scale > 1 ? DisplayPolishOptions.DitherFactor(mode) : 0;
+        bool crt = DisplayPolishOptions.UsesCrt(mode);
 
         using var srcShader = sourceImage.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
         var uniforms = new SKRuntimeEffectUniforms(effect)
@@ -77,6 +78,7 @@ internal static class SkiaDisplayPolishRenderer
             ["uSrcSize"] = new[] { (float)srcWidth, (float)srcHeight },
             ["uDstSize"] = new[] { MathF.Max(1f, dstWidth), MathF.Max(1f, dstHeight) },
             ["uSmooth"] = smooth ? 1f : 0f,
+            ["uDither"] = (float)ditherOrder,
             ["uCrt"] = crt ? 1f : 0f
         };
         var children = new SKRuntimeEffectChildren(effect)
@@ -160,6 +162,7 @@ uniform shader uSource;
 uniform float2 uSrcSize;
 uniform float2 uDstSize;
 uniform float uSmooth;
+uniform float uDither;
 uniform float uCrt;
 
 float yuvDist(float3 a, float3 b) {
@@ -233,10 +236,40 @@ float3 sampleXbr(float2 srcPos) {
     return mix(pe, px, blend);
 }
 
+float bayer2(float2 p) {
+    float2 q = floor(mod(p, 2.0));
+    return q.y * 3.0 + q.x * (2.0 - 4.0 * q.y);
+}
+
+float bayerThreshold(float2 p, float order) {
+    if (order > 6.0) {
+        float v = 16.0 * bayer2(p) + 4.0 * bayer2(floor(p * 0.5)) + bayer2(floor(p * 0.25));
+        return (v + 0.5) / 64.0;
+    }
+    float v4 = 4.0 * bayer2(p) + bayer2(floor(p * 0.5));
+    return (v4 + 0.5) / 16.0;
+}
+
+float3 sampleDithered(float2 srcPos, float order) {
+    float2 sub = floor(srcPos * order);
+    float2 centerPos = clamp((sub + float2(0.5)) / order - float2(0.5), float2(0.0), uSrcSize - float2(1.0));
+    float2 cell0 = floor(centerPos);
+    float2 cell1 = min(cell0 + float2(1.0), uSrcSize - float2(1.0));
+    float2 f = clamp((centerPos - cell0 - float2(0.10)) * 1.25, float2(0.0), float2(1.0));
+    float halfOrder = order * 0.5;
+    float tx = bayerThreshold(sub, order);
+    float ty = bayerThreshold(sub + float2(halfOrder), order);
+    float2 picked = float2(f.x > tx ? cell1.x : cell0.x, f.y > ty ? cell1.y : cell0.y);
+    return sampleTexel(picked);
+}
+
 float3 sampleBase(float2 uv) {
     float2 srcPos = uv * uSrcSize;
     if (uSmooth > 0.5) {
         return sampleXbr(srcPos);
+    }
+    if (uDither > 0.5) {
+        return sampleDithered(srcPos, uDither);
     }
     return sampleTexel(floor(srcPos));
 }

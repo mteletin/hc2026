@@ -798,7 +798,7 @@ public sealed class MachineSnapshot(
             if (!tape.CanAdoptHcs) Fail(HcsError.StateInconsistent, "fresh tape");
             var tp = components["tape"];
             var gen = generations.Single(g => g.Device == tape.DeviceId).Generation;
-            var pending = tapeEvents.SingleOrDefault();
+            DeviceEvent? pending = tapeEvents.Length == 1 ? tapeEvents[0] : null;
             TapeDeckState detached;
             if (versions["tape"] == 1)
             {
@@ -825,7 +825,7 @@ public sealed class MachineSnapshot(
                 pending = detached.Component.PendingKind is { } kind ? new DeviceEvent(
                     TapeNativeCodec.Rational(detached.Component.IdealDue!).Ceiling(), EventPhase.SignalEdge, tape.DeviceId, (int)kind,
                     gen, 0, checked((long)TapeNativeCodec.Unsigned(detached.Component.PendingToken))) : null;
-                if (pending is not null) events.Add(pending);
+                if (pending is { } pendingEvent) events.Add(pendingEvent);
             }
             else
             {

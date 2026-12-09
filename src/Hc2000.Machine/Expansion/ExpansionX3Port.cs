@@ -50,8 +50,15 @@ internal sealed class ExpansionX3Port : IOriginPortDevice
         if (!Allowed(in origin, port, PortAccess.Read, masterTick)) return 0xff;
         if (port == CommandPort)
         {
-            var active = Enumerable.Range(0, ExpansionX3Clock.ChannelCount)
-                .Any(channel => streamer.State(channel) is X3PlaybackState.Priming or X3PlaybackState.Playing);
+            var active = false;
+            for (var channel = 0; channel < ExpansionX3Clock.ChannelCount; channel++)
+            {
+                if (streamer.State(channel) is X3PlaybackState.Priming or X3PlaybackState.Playing)
+                {
+                    active = true;
+                    break;
+                }
+            }
             return (byte)(0x10 | (active ? 1 : 0) | (collecting ? 2 : 0) | (error ? 4 : 0) | (reply is not null ? 8 : 0));
         }
         if (port == DataPort && reply is not null && cursor < reply.Length) return reply[cursor++];

@@ -119,7 +119,7 @@ internal static class TapeLegacyMigration
         TapeNativeCodec.Decimal((ulong)input.Cursor.MediaIdentity), TapeNativeCodec.Decimal((ulong)input.Now), TapeNativeCodec.Rational(pos),
         input.Cursor.State == TapeState.Playing && input.Cursor.WaveformLevel, false, null, null, false,
         next is { } n ? TapeNativeCodec.Rational(n) : null, ideal is { } i ? TapeNativeCodec.Rational(i) : null, kind,
-        input.Cursor.State == TapeState.Playing ? TapeNativeCodec.Decimal((ulong)input.PendingEvent!.InsertionSequence) : "0");
+        input.Cursor.State == TapeState.Playing ? TapeNativeCodec.Decimal((ulong)input.PendingEvent!.Value.InsertionSequence) : "0");
     private static int BitWidth(byte[] frame, int bit) => (frame[bit / 8] & (0x80 >> (bit % 8))) == 0 ? 855 : 1710;
     private static long DataTicks(byte[] frame, int bits)
     { long sum = 0; for (int bit = 0; bit < bits; bit++) sum += 2 * BitWidth(frame, bit); return sum; }

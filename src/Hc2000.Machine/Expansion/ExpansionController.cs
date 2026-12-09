@@ -61,8 +61,11 @@ public sealed partial class ExpansionController : IOriginPortDevice, IPortOrigin
     private readonly byte[] staging = new byte[HeaderBytes + MaxRequestPayload];
     private readonly IReadOnlyList<PortMapping> mappings;
     private readonly JsonSerializerOptions jsonOptions = new() { IncludeFields = true };
-    private byte[]? response;
-    private int stagingCount, responseCursor;
+    private readonly byte[] receipt4Scratch = new byte[4];
+    private readonly byte[] query32Scratch = new byte[32];
+    private byte[] responseBuf = new byte[HeaderBytes + 64];
+    private bool hasResponse;
+    private int stagingCount, responseLength, responseCursor;
     private bool collecting, overflow;
     private ushort selected, latched, pendingId;
     private byte pendingOperation;
@@ -169,8 +172,8 @@ public sealed partial class ExpansionController : IOriginPortDevice, IPortOrigin
         return port switch
         {
             0x7bfd => (byte)selected, 0x7afd => (byte)(selected >> 8), 0x76fd => 1,
-            0x78fd => response is not null && responseCursor < response.Length ? response[responseCursor++] : (byte)0xff,
-            0x77fd => (byte)((collecting ? 1 : 0) | (response is null ? 0 : 2) | (pendingId == 0 ? 0 : 4) |
+            0x78fd => hasResponse && responseCursor < responseLength ? responseBuf[responseCursor++] : (byte)0xff,
+            0x77fd => (byte)((collecting ? 1 : 0) | (!hasResponse ? 0 : 2) | (pendingId == 0 ? 0 : 4) |
                 ((selected > 0 && selected <= units.Length && units[selected - 1].Lifecycle == ExpansionLifecycle.Faulted ? 8 : 0)) |
                 ((byte)lastResult << 4)),
             // The row's status/ack register (7F9D, main-only, design contract 2/3): one byte per read -
@@ -201,12 +204,12 @@ public sealed partial class ExpansionController : IOriginPortDevice, IPortOrigin
         switch (verb)
         {
             case 1:
-                if (response is not null || pendingId != 0 || collecting) { lastResult = ExpansionResult.Busy; break; }
+                if (hasResponse || pendingId != 0 || collecting) { lastResult = ExpansionResult.Busy; break; }
                 Array.Clear(staging); stagingCount = 0; overflow = false; collecting = true; latched = selected;
                 lastResult = ExpansionResult.Accepted;
                 break;
             case 2:
-                if (response is not null || pendingId != 0) { lastResult = ExpansionResult.Busy; break; }
+                if (hasResponse || pendingId != 0) { lastResult = ExpansionResult.Busy; break; }
                 if (!collecting) { lastResult = ExpansionResult.InvalidFrame; break; }
                 collecting = false; Submit(tick);
                 break;
@@ -214,7 +217,7 @@ public sealed partial class ExpansionController : IOriginPortDevice, IPortOrigin
                 if (collecting) { Array.Clear(staging); collecting = overflow = false; stagingCount = 0; }
                 break;
             case 4: responseCursor = 0; break;
-            case 5: response = null; responseCursor = 0; break;
+            case 5: hasResponse = false; responseLength = 0; responseCursor = 0; break;
             // The row's enable bit (design contract 2): it gates the row's contribution to the machine
             // INT line only; a queue that fills while disabled asserts the line when enabled.
             case 6:
@@ -480,10 +483,9 @@ public sealed partial class ExpansionController : IOriginPortDevice, IPortOrigin
             deviceOwners[device] = (byte)target;
             ownerEpoch++;
         }
-        var receipt = new byte[4];
-        BinaryPrimitives.WriteUInt16LittleEndian(receipt, target);
-        BinaryPrimitives.WriteUInt16LittleEndian(receipt.AsSpan(2), device);
-        Emit(ExpansionResult.Accepted, receipt);
+        BinaryPrimitives.WriteUInt16LittleEndian(receipt4Scratch, target);
+        BinaryPrimitives.WriteUInt16LittleEndian(receipt4Scratch.AsSpan(2), device);
+        Emit(ExpansionResult.Accepted, receipt4Scratch);
     }
 
     /// <summary>MAIL SEND SET (op 20, hc2000-3d-engine doc spec-hardware): one root request mails the same frame to a
@@ -697,7 +699,8 @@ public sealed partial class ExpansionController : IOriginPortDevice, IPortOrigin
     }
     private byte[] Query()
     {
-        var data = new byte[32];
+        var data = query32Scratch;
+        data.AsSpan().Clear();
         BinaryPrimitives.WriteUInt16LittleEndian(data, latched);
         data[2] = (byte)(latched == 0 ? CpuPortRole.Main : latched <= ExpansionArena.ComputeCount ? CpuPortRole.Compute : CpuPortRole.Driver);
         BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(4), ExpansionArena.ComputeCount);
@@ -710,11 +713,15 @@ public sealed partial class ExpansionController : IOriginPortDevice, IPortOrigin
     }
     private void Emit(ExpansionResult result, byte[]? payload = null)
     {
-        if (response is not null) throw new InvalidOperationException("An unread receipt cannot be overwritten.");
-        payload ??= [];
-        if (payload.Length > MaxObservePayload) throw new InvalidOperationException("Expansion response exceeds admission.");
-        var next = new byte[HeaderBytes + payload.Length]; next[0] = 1; next[1] = (byte)result;
-        BinaryPrimitives.WriteUInt32LittleEndian(next.AsSpan(4), (uint)payload.Length);
+        if (hasResponse) throw new InvalidOperationException("An unread receipt cannot be overwritten.");
+        var payloadLen = payload?.Length ?? 0;
+        if (payloadLen > MaxObservePayload) throw new InvalidOperationException("Expansion response exceeds admission.");
+        var totalLen = HeaderBytes + payloadLen;
+        if (responseBuf.Length < totalLen) responseBuf = new byte[totalLen];
+        var next = responseBuf;
+        next.AsSpan(0, HeaderBytes).Clear();
+        next[0] = 1; next[1] = (byte)result;
+        BinaryPrimitives.WriteUInt32LittleEndian(next.AsSpan(4), (uint)payloadLen);
         if (stagingCount >= 16) BinaryPrimitives.WriteUInt64LittleEndian(next.AsSpan(8), U64(8));
         if (latched == 0)
         {
@@ -731,8 +738,8 @@ public sealed partial class ExpansionController : IOriginPortDevice, IPortOrigin
             BinaryPrimitives.WriteUInt64LittleEndian(next.AsSpan(24), unit.ExecutionEpoch);
             BinaryPrimitives.WriteUInt64LittleEndian(next.AsSpan(32), grant.MapEpoch);
         }
-        payload.CopyTo(next, HeaderBytes);
-        response = next; responseCursor = 0; lastResult = result;
+        if (payload is not null && payloadLen > 0) payload.CopyTo(next, HeaderBytes);
+        hasResponse = true; responseLength = totalLen; responseCursor = 0; lastResult = result;
     }
     private uint U32(int offset) => BinaryPrimitives.ReadUInt32LittleEndian(staging.AsSpan(offset));
     private ulong U64(int offset) => BinaryPrimitives.ReadUInt64LittleEndian(staging.AsSpan(offset));

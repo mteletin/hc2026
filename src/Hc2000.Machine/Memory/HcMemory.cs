@@ -209,13 +209,26 @@ public sealed partial class HcMemory : IDisposable
     private bool PagedPortsActive => Profile.RamPaged is { } device && Latches.PagedEnabled
         && (!device.BoundCpmWindow || Latches.Cpm);
 
+    private readonly (PagingLatches Latches, PagedMemoryRange? Session, IReadOnlyList<MemoryPage>? Pages)[] pageCache = new (PagingLatches, PagedMemoryRange?, IReadOnlyList<MemoryPage>?)[32];
+
+    private IReadOnlyList<MemoryPage> BuildPagesCached(PagingLatches latches, PagedMemoryRange? range)
+    {
+        var slot = (latches.GetHashCode() ^ (range?.GetHashCode() ?? 0)) & 31;
+        ref var entry = ref pageCache[slot];
+        if (entry.Pages is not null && entry.Latches == latches && entry.Session == range)
+            return entry.Pages;
+        var built = MemoryPaging.Build(Profile, latches, range);
+        entry = (latches, range, built);
+        return built;
+    }
+
     internal void SetSessionPagingEngaged(bool engaged, PagedMemoryRange? range = null)
     {
         if (engaged && (range is null || !pagedClaims.Any(c => c.Range == range)))
             throw new InvalidOperationException("Engagement requires the session's claimed range.");
         sessionRange = engaged ? range : null;
         Latches = Latches with { PagedEnabled = engaged || sessionPagingAlwaysOn };
-        Pages = MemoryPaging.Build(Profile, Latches, sessionRange);
+        Pages = BuildPagesCached(Latches, sessionRange);
     }
 
     private void Update(PagingLatches value)
@@ -223,7 +236,7 @@ public sealed partial class HcMemory : IDisposable
         if (value == Latches) return;
         if (expansionArena is not null && !expansionArena.TrySelectMainBank(value.PagedBank)) return;
         Latches = value;
-        Pages = MemoryPaging.Build(Profile, value, sessionRange);
+        Pages = BuildPagesCached(value, sessionRange);
     }
 
     /// <summary>Restores the page-table inputs of a captured snapshot (snapshot restore).</summary>

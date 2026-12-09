@@ -46,6 +46,16 @@ internal sealed class HddColdAdmission : IDisposable
             prepared = value; state = State.Prepared;
         }
     }
+    internal void RebindPrepared(PreparedBasicMachine previous, PreparedBasicMachine replacement)
+    {
+        lock (sync)
+        {
+            if (state != State.Prepared || !ReferenceEquals(prepared, previous))
+                throw new InvalidOperationException("Cold candidate was reused or is not prepared.");
+            RequireAdmittedPayload(replacement);
+            prepared = replacement;
+        }
+    }
     private static void RequireAdmittedPayload(PreparedBasicMachine value)
     {
         if (value.InitialHdd.Length is < 1 or > 4 || value.InitialHdd.Any(image =>

@@ -31,6 +31,9 @@ E3D_P_OLDIOB    EQU E3D_RAM+0x192
 ; e3d_out_take: CF = 1 when BDOS 115 will not set MODE 0. Keeps the console's
 ; MODE (0..4), its attribute and the IOBYTE.
 e3d_out_take:
+    IF E3D_THINGS
+    CALL e3d_page_close
+    ENDIF
     LD C,115
     LD E,0xFF
     CALL 5
@@ -53,6 +56,9 @@ e3d_out_take:
 ; e3d_out_give: the card's last command finished, then the console's colours,
 ; its MODE (MODE 4 last: it gives the screen back to the ULA) and the IOBYTE.
 e3d_out_give:
+    IF E3D_THINGS
+    CALL e3d_page_close
+    ENDIF
     LD BC,0x759D
     IN A,(C)
     AND 1

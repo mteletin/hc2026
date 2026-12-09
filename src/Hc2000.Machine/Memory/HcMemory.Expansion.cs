@@ -38,15 +38,24 @@ public sealed partial class HcMemory
     private void SetExpansionBank(ushort bank)
     {
         var next = Latches with { PagedBank = bank };
-        var pages = MemoryPaging.Build(Profile, next, sessionRange);
+        var pages = BuildPagesCached(next, sessionRange);
         Latches = next; Pages = pages;
+    }
+
+    private bool HasPagedClaim(ushort page)
+    {
+        for (var i = 0; i < pagedClaims.Count; i++)
+        {
+            var range = pagedClaims[i].Range;
+            if (page >= range.FirstPage && page < range.FirstPage + range.PageCount) return true;
+        }
+        return false;
     }
 
     internal bool TryDmaPageEpoch(ushort page, out ulong epoch)
     {
         epoch = 0;
-        if (expansionArena is null || !expansionArena.MainCanDma(page) ||
-            pagedClaims.Any(c => page >= c.Range.FirstPage && page < c.Range.FirstPage + c.Range.PageCount))
+        if (expansionArena is null || !expansionArena.MainCanDma(page) || HasPagedClaim(page))
             return false;
         epoch = expansionArena.PageEpoch(page);
         return true;
@@ -56,8 +65,7 @@ public sealed partial class HcMemory
     {
         epoch = 0;
         if (expansionArena is null || !expansionArena.MainOwns(page) && !expansionArena.PageLentTo(page, cardId) ||
-            !expansionArena.AllowsDma(cardId, direction, page, offset, count) ||
-            pagedClaims.Any(c => page >= c.Range.FirstPage && page < c.Range.FirstPage + c.Range.PageCount))
+            !expansionArena.AllowsDma(cardId, direction, page, offset, count) || HasPagedClaim(page))
             return false;
         epoch = expansionArena.PageEpoch(page);
         return true;

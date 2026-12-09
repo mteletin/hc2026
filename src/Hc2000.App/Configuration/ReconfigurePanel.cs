@@ -22,6 +22,7 @@ internal sealed class ReconfigurePanel : UserControl
     private readonly TextBlock status = new() { Text = "Apply keeps mounted media and restarts only this machine.", TextWrapping = Avalonia.Media.TextWrapping.Wrap, Classes = { "notice" } };
     private readonly Button apply = new() { Name = "ReconfigureApply", Content = "Apply and reset this machine", Focusable = true, Classes = { "primaryAction" } };
     private readonly SoundSpeedNotice soundNotice;
+    private readonly StackPanel mainCpuChoices = new() { Spacing = 6 };
     private readonly StackPanel turboChoices = new() { Spacing = 6 };
     private MachineDraftTarget? target;
     private MachineConfiguration? original;
@@ -85,16 +86,8 @@ internal sealed class ReconfigurePanel : UserControl
         // and state are kept. 280 MHz is a target: the status line shows achieved speed or overload.
         mainCpu = new TextBox { Name = "ReconfigureMainCpu", Text = Hc2000.Machine.MainCpuSpeedInfo.Auto, IsVisible = false };
         hardware.Children.Add(mainCpu);
-        ChoiceSegments.Build(hardware, "Main CPU clock", mainCpu, new[]
-        {
-            ("auto", "Auto", "The machine's own speed: 140 MHz on the CP/M workstations, the faithful 3.5 MHz on Classic and on the BASIC expansion machines, whose tape loading needs it."),
-            ("faithful", "Faithful", "The original 3.5 MHz class (3,546,895 T/s); video and the frame interrupt stay at the faithful cadence."),
-            ("7MHz", "7 MHz (target)", "A 7,000,000 T/s target; video and the frame interrupt stay at the faithful cadence. The status line shows the achieved speed."),
-            ("14MHz", "14 MHz (target)", "A 14,000,000 T/s target; video and the frame interrupt stay at the faithful cadence. The status line shows the achieved speed."),
-            ("28MHz", "28 MHz (target)", "A 28,000,000 T/s target; video and the frame interrupt stay at the faithful cadence. The status line shows the achieved speed."),
-            ("140MHz", "140 MHz (target)", "A 140,000,000 T/s target, off spec: from 140 MHz up timing is relaxed for speed. The status line shows the achieved speed or overload."),
-            ("280MHz", "280 MHz (target)", "A 280,000,000 T/s target, not a promise, off spec like 140 MHz: the status line shows the achieved speed or overload.")
-        });
+        hardware.Children.Add(mainCpuChoices);
+        RebuildMainCpuChoices(null);
         // The running machine's speed is what its beeper hears, so the silence is stated here, beside
         // the field, and its one control puts the field back to 100 and applies it to this machine.
         soundNotice = new SoundSpeedNotice(speed);
@@ -125,14 +118,14 @@ internal sealed class ReconfigurePanel : UserControl
         {
             if (change.Property != TextBox.TextProperty || syncingDisplayPolish) return;
             var next = (displayPolish.Text ?? "").Trim();
-            if (next is DisplayPolishOptions.PixelExact or DisplayPolishOptions.Smooth or DisplayPolishOptions.Crt or DisplayPolishOptions.SmoothCrt)
+            if (DisplayPolishOptions.IsValidDisplay(next))
                 DisplayPolishChanged?.Invoke(next);
         };
         phosphorFade.PropertyChanged += (_, change) =>
         {
             if (change.Property != TextBox.TextProperty || syncingDisplayPolish) return;
             var next = (phosphorFade.Text ?? "").Trim();
-            if (next is DisplayPolishOptions.PhosphorOff or DisplayPolishOptions.PhosphorLow or DisplayPolishOptions.PhosphorHeavy)
+            if (DisplayPolishOptions.IsValidPhosphorFade(next))
                 PhosphorFadeChanged?.Invoke(next);
         };
         input.Children.Add(new TextBlock { Text = "Keyboard mapping" });
@@ -161,6 +154,7 @@ internal sealed class ReconfigurePanel : UserControl
         scale.Text = editor.Scale;
         keyboard.SelectedIndex = configuration.KeyboardMode == "Positional" ? 0 : 1;
         mainCpu.Text = configuration.MainCpuTarget;
+        RebuildMainCpuChoices(configuration.Profile);
         SyncDisplayPolish(configuration.DisplayPolish, configuration.PhosphorFade);
         turboChoices.Children.Clear();
         var turbo = new TextBox { Name = "ReconfigureTurbo", Text = configuration.CpuTurboMultiplier.ToString(CultureInfo.InvariantCulture), IsVisible = false };
@@ -236,6 +230,31 @@ internal sealed class ReconfigurePanel : UserControl
             apply.IsEnabled = true;
         }
     }
+
+    private void RebuildMainCpuChoices(string? profile)
+    {
+        mainCpuChoices.Children.Clear();
+        var allowed = Hc2000.Machine.MainCpuSpeedInfo.UiChoicesFor(profile);
+        var items = new List<(string Value, string Label, string Tip)>(allowed.Count + 1)
+        {
+            ("auto", "Auto", "The machine's own speed: unrestrained max host speed on CP/M workstations, faithful 3.5 MHz on Classic and BASIC expansion machines.")
+        };
+        foreach (var speed in allowed)
+            items.Add(MainCpuChoiceDescriptor(speed));
+        ChoiceSegments.Build(mainCpuChoices, "Main CPU clock", mainCpu, items.ToArray());
+    }
+
+    private static (string Value, string Label, string Tip) MainCpuChoiceDescriptor(Hc2000.Machine.MainCpuSpeed speed) => speed switch
+    {
+        Hc2000.Machine.MainCpuSpeed.Faithful => ("faithful", "Faithful", "The original 3.5 MHz class (3,546,895 T/s); video and the frame interrupt stay at the faithful cadence."),
+        Hc2000.Machine.MainCpuSpeed.MHz7 => ("7MHz", "7 MHz (target)", "A 7,000,000 T/s target; video and the frame interrupt stay at the faithful cadence. The status line shows the achieved speed."),
+        Hc2000.Machine.MainCpuSpeed.MHz14 => ("14MHz", "14 MHz (target)", "A 14,000,000 T/s target; video and the frame interrupt stay at the faithful cadence. The status line shows the achieved speed."),
+        Hc2000.Machine.MainCpuSpeed.MHz28 => ("28MHz", "28 MHz (target)", "A 28,000,000 T/s target; video and the frame interrupt stay at the faithful cadence. The status line shows the achieved speed."),
+        Hc2000.Machine.MainCpuSpeed.MHz140 => ("140MHz", "140 MHz (target)", "A 140,000,000 T/s target, off spec: from 140 MHz up timing is relaxed for speed. The status line shows the achieved speed or overload."),
+        Hc2000.Machine.MainCpuSpeed.MHz280 => ("280MHz", "280 MHz (target)", "A 280,000,000 T/s target, not a promise, off spec like 140 MHz: the status line shows the achieved speed or overload."),
+        Hc2000.Machine.MainCpuSpeed.Max => ("max", "Max", "Unrestrained host speed: main and side CPUs run flat out while 50 Hz video, interrupts and sound stay locked to real time."),
+        _ => (Hc2000.Machine.MainCpuSpeedInfo.Setting(speed), Hc2000.Machine.MainCpuSpeedInfo.Setting(speed), Hc2000.Machine.MainCpuSpeedInfo.Setting(speed))
+    };
 
     private static bool IsExpected(Exception ex) => ex is ArgumentException or JsonException or IOException or UnauthorizedAccessException or OverflowException;
 

@@ -16,6 +16,9 @@
 ; identity record names the X2, the X5 and its side Z80s. Leaves the record
 ; at E3D_P_ID.
 e3d_probe:
+    IF E3D_THINGS
+    CALL e3d_page_close
+    ENDIF
     LD C,115
     LD E,3
     CALL 5

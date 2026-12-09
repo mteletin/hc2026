@@ -25,13 +25,13 @@
 ; Provenance:  house code (hc2000-emu), hc2000-3d-game.
 ; ===========================================================================
     INCLUDE "targets.inc"
-E3D_RAM    EQU 0xC000         ; the engine's 2 KB, under the TPA's end
+E3D_RAM    EQU 0x7600         ; the engine's 2 KB, below 0x8000 (safe with pager window open & on CP/M 3.9)
 E3D_THINGS EQU 1              ; the units draw things
     INCLUDE "e3d/e3d.inc"
 
 FCB        EQU 0x005C
 TAIL       EQU 0x0080
-STACK      EQU E3D_RAM_END+512
+STACK      EQU E3D_RAM_END+512 ; 0x7E00..0x7FFF (512 bytes, below 0x8000)
 
 ; --- The match's numbers ---
 NPL        EQU 8              ; players (you and up to seven bots)
@@ -165,11 +165,11 @@ PIC_HEALTH EQU 32             ; the pickups of items 6-15: item + 26
 PIC_WSHOT  EQU 42             ; the weapons of items 1-5: item + 41
 PIC_VIEW   EQU 47             ; each weapon in view, then firing: 47 + 2 w (+1)
 
-; --- The state: the top 4 KB under the engine's RAM (the level's main part
-; and the bots' graph live where the units' job image was, once e3d_init has
-; sent it) ---
-STATE      EQU E3D_RAM-0x11D0
-SND_TABLE  EQU E3D_RAM-256    ; 256-byte sound table (above G_END, below E3D_RAM)
+; --- The state: below the engine's RAM (0x6300..0x74FF) so everything
+; resident stays below 0x8000 while paged RAM holds the arena main part
+; (FH_WORLD_PAGE) and bots' graph (FH_NAV_PAGE), fitting both CP/M 2.9 and 3.9 ---
+STATE      EQU E3D_RAM-0x1300
+SND_TABLE  EQU E3D_RAM-256    ; 256-byte sound table (0x7500..0x75FF, below E3D_RAM)
 PLAYERS    EQU STATE
 PROJ       EQU PLAYERS+NPL*PL_SIZE
 EFFECTS    EQU PROJ+NPR*PR_SIZE
@@ -306,21 +306,24 @@ fh_have_map:
     PUSH AF
     CALL snd_load         ; the sounds into the X3's pages, first (the window is free)
     POP AF
-    CALL fh_keep_job      ; a copy of the units' job image, for the next arena
+    LD HL,FH_WORLD_PAGE
+    LD (e3d_world_pg),HL
+    LD HL,JOB_PAGE
+    LD (e3d_job2_pg),HL
     CALL fh_open_level
     JP C,fh_no_level
     LD DE,FCB
-    LD HL,world_area
-    LD BC,SND_TABLE-world_area
-    CALL e3d_level        ; HL = its main part, DE = its length
+    LD HL,world_area      ; 4 KiB bounce buffer in base TPA (below 0xA400) for store image
+    LD BC,0x1000
+    CALL e3d_level        ; HL = 0x8000 (in FH_WORLD_PAGE), DE = its length
     JP C,fh_failed
     LD B,16
     LD C,5                ; 140 MHz
     XOR A
     CALL e3d_init
     JP C,fh_failed
-    CALL fh_move_level    ; the main part down where the job image was
-    CALL fh_load_nav      ; the bots' graph after it, from the level's file
+    CALL fh_load_nav      ; the bots' graph into FH_NAV_PAGE, from the level's file
+    CALL e3d_page_world   ; keep FH_WORLD_PAGE open at 0x8000..0xBFFF during the match
     CALL fh_setup
     LD HL,fh_hud
     LD (E3D_HUD),HL
@@ -537,49 +540,63 @@ fol_0:
     OR A
     RET
 
-; fh_keep_job: the units' job image copied into paged page JOB_PAGE (an X3
-; sample page the sounds leave free), so another arena can be loaded once it
-; has been overwritten.
-JOB_PAGE    EQU 900
+; fh_keep_job: copy the units' job image into paged page JOB_PAGE (900)
+; at startup, freeing its room below 0x8000 for STATE, SND_TABLE, E3D_RAM
+; and STACK (e3d_init sends the units the copy: e3d_job2_pg).
+JOB_PAGE      EQU 900
+FH_WORLD_PAGE EQU 901
+FH_NAV_PAGE   EQU 902
+; Entered by JP from fh_checks, on whatever stack the shell gave (on CP/M 3.9
+; that stack may lie in 0x8000-0xBFFF, which the window hides): so no stack
+; at all here and the interrupts off while the window is open. The image's
+; tail above 0x8000 is bounced through its own start (already kept). Then on
+; STACK, on to fh_kept.
 fh_keep_job:
-    CALL fkj_open
+    DI
+    LD BC,0x7EFD
+    LD A,JOB_PAGE & 255
+    OUT (C),A
+    LD B,0x7D
+    LD A,JOB_PAGE >> 8
+    OUT (C),A
+    LD B,0x7C
+    LD A,1
+    OUT (C),A             ; the window: JOB_PAGE
     LD HL,e3d_job2_image
     LD DE,0x8000
-    LD BC,e3d_job2_end-e3d_job2_image
-    LDIR
-    JR fkj_close
-; fh_back_job: and back.
-fh_back_job:
-    CALL fkj_open
+    LD BC,0x8000-e3d_job2_image
+    LDIR                  ; the part below 0x8000
+    XOR A
+    LD BC,0x7CFD
+    OUT (C),A             ; closed: the base RAM's 0x8000 up
     LD HL,0x8000
     LD DE,e3d_job2_image
-    LD BC,e3d_job2_end-e3d_job2_image
-    LDIR
-fkj_close:
+    LD BC,e3d_job2_end-0x8000
+    LDIR                  ; the tail, down over the part already kept
+    LD BC,0x7CFD
+    LD A,1
+    OUT (C),A
+    LD HL,e3d_job2_image
+    LD DE,0x8000+(0x8000-e3d_job2_image)
+    LD BC,e3d_job2_end-0x8000
+    LDIR                  ; and up after it in JOB_PAGE
     XOR A
     LD BC,0x7CFD
     OUT (C),A
-    RET
-fkj_open:
-    LD A,JOB_PAGE & 255
-    LD BC,0x7EFD
-    OUT (C),A
-    LD A,JOB_PAGE >> 8
-    LD B,0x7D
-    OUT (C),A
-    LD A,1
-    LD B,0x7C
-    OUT (C),A
-    RET
-    ASSERT e3d_job2_end <= 0x8000
+    LD SP,STACK
+    EI
+    JP fh_kept
     ASSERT e3d_job2_end-e3d_job2_image <= 0x4000
+    ASSERT e3d_job2_end > 0x8000                       ; (the two parts above)
+    ASSERT e3d_job2_end-0x8000 <= 0x8000-e3d_job2_image
 
 ; fh_next_arena: the next arena of the five loaded into the running engine
-; (its job image back, the level file read, e3d_world), and a new match.
-; CF = 1 when the engine refused it.
+; (pager window closed for BDOS, level loaded into FH_WORLD_PAGE, e3d_world,
+; nav loaded into FH_NAV_PAGE), and a new match. CF = 1 when refused.
 fh_next_arena:
     XOR A
     LD (G_NEXT),A
+    CALL e3d_page_close
     LD A,(fh_map)
     INC A
     CP 6
@@ -589,17 +606,16 @@ fna_map:
     LD (fh_map),A
     CALL fh_open_level
     JR C,fna_same
-    CALL fh_back_job
     LD DE,FCB
     LD HL,world_area
-    LD BC,SND_TABLE-world_area
+    LD BC,0x1000
     CALL e3d_level
     RET C
     CALL e3d_world
     RET C
-    CALL fh_move_level
     CALL fh_load_nav
 fna_same:
+    CALL e3d_page_world
     LD HL,(G_RAND)
     PUSH HL
     LD HL,(G_TICK)
@@ -614,43 +630,32 @@ fna_same:
     OR A
     RET
 
-; fh_move_level: the level's main part moved down over the units' job image
-; (sent, not needed again); E3D_WORLDP follows it.
-fh_move_level:
-    LD HL,(E3D_WORLDP)
-    LD DE,e3d_job2_image
-    LD BC,(E3D_WORLDLEN)
-    LDIR
-    LD HL,e3d_job2_image
-    LD (E3D_WORLDP),HL
-    RET
-
 ; fh_load_nav: the bots' graph (the level file's last part, after its store
-; image: the game part's last word says how long) read into memory after the
-; main part, with the file's random reads; G_NAVBASE = it, or 0 when there is
-; none or no room under the state.
+; image: the game part's last word says how long) read into paged page
+; FH_NAV_PAGE at 0x8000 with the file's random reads (keeping the pager window
+; closed around every BDOS call); G_NAVBASE = 0x8000, or 0 when none.
 fh_load_nav:
     LD HL,0
     LD (G_NAVBASE),HL
+    XOR A
+    LD (fh_paged_nav),A
+    CALL e3d_page_world
     CALL fh_game_end      ; HL = the game part's last word (its graph's length), CF = 1 none
-    RET C
+    JR NC,fln_has
+    JP e3d_page_close
+fln_has:
     LD A,H
     OR L
-    RET Z
+    JR NZ,fln_nz
+    JP e3d_page_close
+fln_nz:
     LD (fln_left),HL
-    ; where: after the main part, below the state
-    LD DE,(E3D_WORLDP)
-    LD HL,(E3D_WORLDLEN)
-    ADD HL,DE
-    LD (fln_to),HL
-    LD DE,(fln_left)
-    ADD HL,DE
-    JP C,fln_none
-    LD DE,STATE
+    ; must fit in one 16 KiB page (<= 0x4000)
+    LD DE,0x4001
     OR A
     SBC HL,DE
-    JR Z,fln_room
-    JP NC,fln_none
+    JR C,fln_room
+    JP e3d_page_close
 fln_room:
     ; its first record: pages x 128 + main part / 128; the byte in it: main part & 127
     LD IX,(E3D_WORLDP)
@@ -676,6 +681,9 @@ fln_room:
     LD A,(fln_byte)
     AND 127
     LD (fln_byte),A
+    CALL e3d_page_close   ; close pager window before BDOS
+    LD HL,0x8000
+    LD (fln_to),HL
     ; the file again, from its start
     XOR A
     LD (FCB+12),A
@@ -721,9 +729,16 @@ fln_record:
 fln_count:
     LD (fln_left),HL
     POP HL
+    PUSH HL
+    PUSH BC
+    LD HL,FH_NAV_PAGE
+    CALL e3d_page_open
+    POP BC
+    POP HL
     LD DE,(fln_to)
     LDIR
     LD (fln_to),DE
+    CALL e3d_page_close
     XOR A
     LD (fln_byte),A
     LD HL,(fln_rec)
@@ -733,11 +748,11 @@ fln_count:
     LD A,H
     OR L
     JR NZ,fln_record
-    ; all read: the graph starts after the main part
-    LD DE,(E3D_WORLDP)
-    LD HL,(E3D_WORLDLEN)
-    ADD HL,DE
+    ; all read into FH_NAV_PAGE at 0x8000
+    LD HL,0x8000
     LD (G_NAVBASE),HL
+    LD A,1
+    LD (fh_paged_nav),A
     RET
 fln_none:
     LD HL,0
@@ -1076,7 +1091,8 @@ fh_tk_same:
     E3D_CODE
 world_area:
     INCLUDE "FHMENU.ASM"
-    ASSERT G_END <= SND_TABLE
-    ASSERT world_area+0x3B00 <= SND_TABLE  ; the largest arena's main part and 256 bytes
-    ASSERT e3d_job2_image+0x3A00+0x1600 <= STATE   ; moved down, with the largest bots' graph (5.3 KB) after it
-    ASSERT fh_menu_end <= STATE           ; startup menu overlay fits below STATE
+    ASSERT e3d_job2_image <= STATE        ; resident code ends below STATE (0x6300)
+    ASSERT G_END <= SND_TABLE             ; game state fits below SND_TABLE (0x7500)
+    ASSERT STACK <= 0x8000                ; E3D_RAM and STACK stay below the pager window
+    ASSERT world_area+0x1000 <= 0xA400    ; 4 KiB store-image bounce buffer fits inside CP/M 3.9 TPA
+    ASSERT fh_menu_end <= 0xA300          ; entire COM fits CP/M 3.9's folder-shell loader (<= A2FF)

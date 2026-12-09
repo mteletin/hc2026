@@ -299,6 +299,15 @@ e3d_store_refused:
 ; units keep at 0x9000), TEXN and TEXP (the textures, 32 rows of 32 x TEXN
 ; bytes, for 0x2000).
 e3d_check_world:
+    IF E3D_THINGS
+    DI                    ; (from e3d_init the system's interrupts are still on)
+    CALL e3d_page_world
+    CALL e3d_cw_body
+    CALL e3d_page_close   ; preserves AF (CF and error code A)
+    EI
+    RET
+e3d_cw_body:
+    ENDIF
     LD HL,(E3D_WORLDP)
     LD A,(HL)
     CP 'W'
@@ -508,6 +517,9 @@ e3d_load_next:
     LD A,(E3D_KIND)
     CP 2
     CALL Z,e3d_load_job2_set
+    IF E3D_THINGS
+    CALL e3d_page_world
+    ENDIF
     CALL e3d_out_palette
     ; textures drawn when the world has them, the units run at 28 MHz or more
     ; (MainCpuSpeed 3, 4, 5) and the game did not ask for flat colours
@@ -530,7 +542,14 @@ e3d_load_camera:
     ; the camera at the start
     LD A,(E3D_KIND)
     CP 2
+    IF E3D_THINGS
+    JR NZ,e3d_lc_v1
+    CALL e3d_level_camera
+    JP e3d_page_close
+e3d_lc_v1:
+    ELSE
     JP Z,e3d_level_camera
+    ENDIF
     LD HL,(E3D_WORLDP)
     LD DE,16
     ADD HL,DE
@@ -620,9 +639,25 @@ e3d_lj_mask:
     LD HL,E3D_P_SMALLP
     LD DE,8
     CALL e3d_ctl_stream
+    IF E3D_THINGS
+    LD HL,(e3d_job2_pg)
+    LD A,H
+    OR L
+    JR Z,e3d_lj2_base
+    CALL e3d_page_open
+    LD HL,0x8000
+    LD DE,E3D_P_JOB2LEN
+    CALL e3d_ctl_stream
+    XOR A
+    LD BC,0x7CFD
+    OUT (C),A
+    JR e3d_lj2_sent
+e3d_lj2_base:
+    ENDIF
     LD HL,e3d_job2_image
     LD DE,E3D_P_JOB2LEN
     CALL e3d_ctl_stream
+e3d_lj2_sent:
     CALL e3d_ctl_finish
     LD B,24
     CALL e3d_check
@@ -671,6 +706,9 @@ e3d_leave:
     XOR A
     LD (E3D_P_XPEND),A
     DI
+    IF E3D_THINGS
+    CALL e3d_page_close   ; close window before restoring BIOS IM 2 and EI
+    ENDIF
     LD A,(E3D_P_TOOK)
     OR A
     JR Z,e3d_leave_units
@@ -2416,3 +2454,53 @@ e3d_ms_pos:
 e3d_ms_top:
     LD A,32
     RET
+
+    IF E3D_THINGS
+; Optional paged RAM support (for CP/M 3.9's 0100-A3FF TPA): when non-zero,
+; e3d_world_pg holds the level's main part at 0x8000..0xBFFF and e3d_job2_pg
+; holds e3d_job2_image at 0x8000..0xBFFF. Leave both 0 for flat base RAM.
+e3d_world_pg:   DW 0
+e3d_job2_pg:    DW 0
+
+e3d_page_open:
+    LD A,L
+    LD BC,0x7EFD
+    OUT (C),A
+    LD A,H
+    LD B,0x7D
+    OUT (C),A
+    LD A,1
+    LD B,0x7C
+    OUT (C),A
+    RET
+
+e3d_page_world:
+    PUSH AF
+    PUSH HL
+    PUSH BC
+    LD HL,(e3d_world_pg)
+    LD A,H
+    OR L
+    CALL NZ,e3d_page_open
+    POP BC
+    POP HL
+    POP AF
+    RET
+
+e3d_page_close:
+    PUSH AF
+    PUSH HL
+    PUSH BC
+    LD HL,(e3d_world_pg)
+    LD A,H
+    OR L
+    JR Z,e3d_pc_done
+    XOR A
+    LD BC,0x7CFD
+    OUT (C),A
+e3d_pc_done:
+    POP BC
+    POP HL
+    POP AF
+    RET
+    ENDIF

@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace Hc2000.Z80;
 
 /// <summary>
@@ -169,12 +171,12 @@ public sealed class Z180State
     public bool Ite0 => (Itc & 0x01) != 0;
     public bool Ite1 => (Itc & 0x02) != 0;
     public bool Ite2 => (Itc & 0x04) != 0;
-    public bool IsIdentityMapped => Bbr == 0 && Cbr == 0;
+    public bool IsIdentityMapped { [MethodImpl(MethodImplOptions.AggressiveInlining)] get => Bbr == 0 && Cbr == 0; }
 
     /// <summary>Memory wait states configured in DCNTL bits 7..6 (0..3).</summary>
-    public int MemoryWaitStates => (Dcntl >> 6) & 3;
+    public int MemoryWaitStates { [MethodImpl(MethodImplOptions.AggressiveInlining)] get => (Dcntl >> 6) & 3; }
     /// <summary>I/O wait states configured in DCNTL bits 5..4 (0..3).</summary>
-    public int IoWaitStates => (Dcntl >> 4) & 3;
+    public int IoWaitStates { [MethodImpl(MethodImplOptions.AggressiveInlining)] get => (Dcntl >> 4) & 3; }
 
     public Z180State() => Reset();
 
@@ -241,6 +243,7 @@ public sealed class Z180State
     /// Returns true if <paramref name="port"/> hits the Z180's 64-byte internal I/O register block.
     /// Internal I/O matches only when A15..A8 == 0x00, IOSTP == 0, and (port &amp; 0xC0) == (ICR &amp; 0xC0).
     /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool IsInternalIoPort(ushort port, bool isLegacyOutN = false)
     {
         if (IoStopped || (port & 0xFF00) != 0) return false;
@@ -426,19 +429,52 @@ public sealed class Z180State
         }
     }
 
+    /// <summary>Fast O(1) FRC advance for steady HALT skips when neither PRT0 nor PRT1 is enabled.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void TickFrcOnly(long tStates)
+    {
+        if (tStates <= 0) return;
+        var total = FrcPrescaler + tStates;
+        if (total >= 10)
+        {
+            Frc = unchecked((byte)(Frc + (total / 10)));
+            FrcPrescaler = (int)(total % 10);
+        }
+        else
+        {
+            FrcPrescaler = (int)total;
+        }
+    }
+
     /// <summary>Advances PRT0/PRT1 (div-by-20) and FRC (div-by-10) by <paramref name="tStates"/>.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void TickTimers(int tStates)
     {
         if (tStates <= 0) return;
-        FrcPrescaler += tStates;
-        if (FrcPrescaler >= 10)
+        var frc = FrcPrescaler + tStates;
+        if (frc >= 10)
         {
-            var ticks = FrcPrescaler / 10;
-            FrcPrescaler %= 10;
-            Frc = unchecked((byte)(Frc + ticks));
+            if (frc < 40)
+            {
+                byte ticks = 0;
+                do { frc -= 10; ticks++; } while (frc >= 10);
+                Frc = unchecked((byte)(Frc + ticks));
+            }
+            else
+            {
+                Frc = unchecked((byte)(Frc + (frc / 10)));
+                frc %= 10;
+            }
         }
+        FrcPrescaler = frc;
 
         if ((Tcr & 0x03) == 0) return; // neither PRT0 nor PRT1 down-count enabled
+        TickPrtTimers(tStates);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void TickPrtTimers(int tStates)
+    {
         PrtPrescaler += tStates;
         if (PrtPrescaler < 20) return;
         var prtTicks = PrtPrescaler / 20;
@@ -494,6 +530,7 @@ public sealed class Z180State
     /// Steps cycle-steal DMA0 (1 byte per call) when DME=1, DE0=1, and MMOD=0 (cycle-steal).
     /// Returns extra T-states consumed (0 if idle).
     /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int StepCycleStealDma(IBus? externalBus)
     {
         if ((Dstat & 0x41) == 0x41 && (Dmode & 0x02) == 0)
@@ -625,10 +662,13 @@ public sealed class Z180State
         return false;
     }
 
-    public bool HasPendingInternalInterrupt =>
-        (Tcr & 0x50) == 0x50 || (Tcr & 0xA0) == 0xA0 ||
-        (dma0IntPending && (Dstat & 0x04) != 0) ||
-        (dma1IntPending && (Dstat & 0x08) != 0);
+    public bool HasPendingInternalInterrupt
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => (Tcr & 0x50) == 0x50 || (Tcr & 0xA0) == 0xA0 ||
+            (dma0IntPending && (Dstat & 0x04) != 0) ||
+            (dma1IntPending && (Dstat & 0x08) != 0);
+    }
 
     public Z180SnapshotState CaptureSnapshot() => new(
         Cntla0, Cntla1, Cntlb0, Cntlb1,

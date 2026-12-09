@@ -59,7 +59,16 @@ public sealed class ExpansionServiceDispatcher
 
     private readonly List<Card> cards = new();
     private bool dispatching;
-    internal bool MainMapBusy => dispatching || cards.Any(c => c.State == X0ServiceState.Pending);
+    internal bool MainMapBusy
+    {
+        get
+        {
+            if (dispatching) return true;
+            for (var i = 0; i < cards.Count; i++)
+                if (cards[i].State == X0ServiceState.Pending) return true;
+            return false;
+        }
+    }
     internal bool CanRegisterCard(ushort cardId) =>
         !dispatching && cardId != 0 && cards.Count < MaxCards && cards.All(c => c.Id != cardId);
 

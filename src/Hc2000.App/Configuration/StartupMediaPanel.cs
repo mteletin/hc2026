@@ -31,7 +31,7 @@ public sealed class StartupMediaPanel : UserControl
     private string? catalogPath;
     private readonly string hddCatalogPath;
     private string catalogDiagnostic = "Disk library not configured; load an existing catalog or configure local paths below.";
-    private bool hddEnabled, selecting, factoryDefaultsConsidered, settingHddPath, cBootFactorySelection;
+    private bool hddEnabled, selecting, factoryDefaultsConsidered, settingHddPath, cBootFactorySelection, dFactorySelection;
     private string? selectedProfile;
     private string? priorHddProfile;
     private Dictionary<string, HddConfiguration>? suppressedFactoryMedia;
@@ -140,6 +140,7 @@ public sealed class StartupMediaPanel : UserControl
                 if (!settingHddPath)
                 {
                     if (slot == "C") cBootFactorySelection = false;
+                    if (slot == "D") dFactorySelection = false;
                     if (hasPath) clearedHddSlots.Remove(slot);
                     else if (hadPath) clearedHddSlots.Add(slot);
                 }
@@ -299,7 +300,7 @@ public sealed class StartupMediaPanel : UserControl
         var name = DefaultFor(profile);
         if (name is HddFactoryImages.CBootVolumeName or HddFactoryImages.Cpm3VolumeName or HddFactoryImages.Cpm3BankedVolumeName
             or HddFactoryImages.Cpm39VolumeName)
-            ApplyCBootDefault(name, MayUseSlot("C"));
+            ApplyCBootDefault(name, MayUseSlot("C"), MayUseSlot("D"));
         else if (name is not null) ApplyContainerDefaults(name, MayUseSlot);
     }
 
@@ -310,7 +311,7 @@ public sealed class StartupMediaPanel : UserControl
         {
             if (field.Path.Text is not { Length: > 0 } path) continue;
             var volume = string.IsNullOrWhiteSpace(field.Volume.Text) ? null : field.Volume.Text;
-            var factory = volume is null ? slot == "C" && cBootFactorySelection
+            var factory = volume is null ? slot == "C" && cBootFactorySelection || slot == "D" && dFactorySelection
                 : string.Equals(Path.GetFileName(path), HddFactoryImages.ContainerName, StringComparison.OrdinalIgnoreCase)
                     || string.Equals(Path.GetFileName(path), HddFactoryImages.WorkstationContainerName, StringComparison.OrdinalIgnoreCase);
             if (!factory) continue;
@@ -340,10 +341,12 @@ public sealed class StartupMediaPanel : UserControl
 
     private bool IsCBootDefaultSelected() =>
         cBootFactorySelection && string.IsNullOrWhiteSpace(hddFields["C"].Volume.Text)
-            && hddFields.All(pair => pair.Key == "C" || string.IsNullOrWhiteSpace(pair.Value.Path.Text));
+            && hddFields.All(pair => pair.Key == "C" || string.IsNullOrWhiteSpace(pair.Value.Path.Text)
+                || pair.Key == "D" && dFactorySelection && string.IsNullOrWhiteSpace(pair.Value.Volume.Text));
 
-    // A bootable raw C: alone (the CP/M 2.2 C:-boot image or a CP/M 3 one), the other slots empty.
-    private void ApplyCBootDefault(string name, bool useC)
+    // A bootable raw C: alone (the CP/M 2.2 C:-boot image or a CP/M 3 one), the other slots empty; the CP/M 3
+    // workstation's CP/M 3.9 C: with its raw D: beside it (the house's documents and library, as CP/M 2.9's D: has them).
+    private void ApplyCBootDefault(string name, bool useC, bool useD)
     {
         if (LaunchStartup.TryResolveDisk(name, [], baseDirectory, out var cbootPath, out _)
             || LaunchStartup.TryResolveDisk(name, configDirectories, baseDirectory, out cbootPath, out _))
@@ -360,6 +363,10 @@ public sealed class StartupMediaPanel : UserControl
                 hddFields[slot].Volume.Text = "";
                 hddFields[slot].Protection.IsChecked = false;
             }
+            if (name == HddFactoryImages.Cpm39VolumeName && useD
+                && (LaunchStartup.TryResolveDisk(HddFactoryImages.Cpm39DataVolumeName, [], baseDirectory, out var dataPath, out _)
+                    || LaunchStartup.TryResolveDisk(HddFactoryImages.Cpm39DataVolumeName, configDirectories, baseDirectory, out dataPath, out _)))
+                SetHddPath("D", Path.GetFullPath(dataPath), factoryCBoot: true);
         }
     }
 
@@ -583,6 +590,7 @@ public sealed class StartupMediaPanel : UserControl
     private void SetHddPath(string slot, string path, bool factoryCBoot = false)
     {
         if (slot == "C") cBootFactorySelection = factoryCBoot;
+        if (slot == "D") dFactorySelection = factoryCBoot;
         settingHddPath = true;
         try { hddFields[slot].Path.Text = path; }
         finally { settingHddPath = false; }

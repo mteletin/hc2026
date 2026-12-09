@@ -648,6 +648,7 @@ public partial class MainWindow : Window
         Diagnostics.StartLog.Write(configurationStore.FilePath,
             $"Start attempt: version={appVersion}; executable={Environment.ProcessPath}; OS={System.Runtime.InteropServices.RuntimeInformation.OSDescription}; architecture={System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture}; admission={Hc2000.HostFiles.NativeImageAdmission.PlatformMode}; profile={session.StartingConfiguration?.Profile}");
         var ownerStarted = false;
+        Runtime.PreparedBasicMachine? prepared = null;
         var startingEditor = prestart;
         var generation = session.RuntimeGeneration;
         var panel = this.FindControl<Media.ProfileRomPanel>("ProfileRomControls");
@@ -675,7 +676,7 @@ public partial class MainWindow : Window
                 NoteStartSkipped(session, "the machine is restarting while its disks were being read");
                 return;
             }
-            var prepared = session.StartingConfiguration is { } startConfiguration
+            prepared = session.StartingConfiguration is { } startConfiguration
                 ? await Runtime.StartupHardwarePreparation.PrepareAsync(roms, startConfiguration)
                 : coldVolume is not null
                 ? useColdMap
@@ -880,7 +881,7 @@ public partial class MainWindow : Window
             // this drain: draining it mid-read would clobber a live insert.
             if (!ownerStarted)
             {
-                coldVolume?.Admission.CancelBeforeEnqueue();
+                (prepared?.ColdAdmission ?? coldVolume?.Admission)?.CancelBeforeEnqueue();
                 session.ReleaseHeldRead("boot aborted");
             }
         }
@@ -1050,8 +1051,9 @@ public partial class MainWindow : Window
         AvaloniaXamlLoader.Load(this);
         this.FindControl<ContentControl>("MediaNoticeHost")!.Content = this.FindControl<Media.MediaPanel>("MediaControls")!.TakeNotice();
         Title = "HC2000";
-        Width = 800;
-        Height = 750;
+        Width = DefaultWindowWidth;
+        Height = DefaultWindowHeight;
+        WindowStartupLocation = WindowStartupLocation.CenterScreen;
         DragDrop.SetAllowDrop(this, true);
         AddHandler(DragDrop.DragOverEvent, MediaDragOver);
         AddHandler(DragDrop.DropEvent, MediaDrop);
@@ -1126,6 +1128,7 @@ public partial class MainWindow : Window
         // Ordinary open stays Draft. Explicit CLI --start and the existing cold HDD path retain their semantics.
         Opened += (_, _) =>
         {
+            ApplyStartupWindowSizing();
             var session = CurrentSession;
             if (launchOptions?.HddEnabled == true && prestart.LaunchRefusal is null && session.Worker is null && !Program.Z80VisualDemoEnabled && !Stage1SpectrumDemo.Enabled)
             {
@@ -1186,6 +1189,7 @@ public partial class MainWindow : Window
         WireX6Gateway();
         WireTurbo();
         WireSpeedAdvice();
+        WireDisplayModeMenu();
         WireX2Benchmark();
         WireLendingFrame();
         WireMouse();
@@ -1421,6 +1425,7 @@ public partial class MainWindow : Window
         if (screen is null) return;
         screen.DisplayPolish = Configuration.DisplayPolishOptions.ParseDisplay(configuration?.DisplayPolish);
         screen.PhosphorFade = Configuration.DisplayPolishOptions.ParsePhosphorFade(configuration?.PhosphorFade);
+        SyncDisplayModeIndicator();
     }
 
     // Per-machine display-stage preference only: live update with no reset, no guest-state or timing change.
@@ -1430,6 +1435,7 @@ public partial class MainWindow : Window
         var normalized = Configuration.DisplayPolishOptions.FormatDisplay(mode);
         var screen = this.FindControl<Runtime.VideoSurface>("Screen");
         if (screen is not null) screen.DisplayPolish = mode;
+        SyncDisplayModeIndicator();
         UpdateSelectedMachineDisplaySettings(config => config with { DisplayPolish = normalized }, "Display polish");
     }
 
@@ -1439,6 +1445,7 @@ public partial class MainWindow : Window
         var normalized = Configuration.DisplayPolishOptions.FormatPhosphorFade(mode);
         var screen = this.FindControl<Runtime.VideoSurface>("Screen");
         if (screen is not null) screen.PhosphorFade = mode;
+        SyncDisplayModeIndicator();
         UpdateSelectedMachineDisplaySettings(config => config with { PhosphorFade = normalized }, "Phosphor fade");
     }
 

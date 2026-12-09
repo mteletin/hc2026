@@ -106,7 +106,8 @@ public partial class MainWindow
         var button = SpeedAdviceButton;
         var configuration = AdviceTarget(session);
         if (hostSpeed is not { } result || configuration is null
-            || MainCpuSpeedInfo.Resolve(configuration.MainCpuTarget, configuration.Profile) == result.Recommended)
+            || MainCpuSpeedInfo.Resolve(configuration.MainCpuTarget, configuration.Profile) is var resolved
+            && (resolved == MainCpuSpeed.Max || resolved == result.Recommended))
         {
             button.IsVisible = false;
             return;

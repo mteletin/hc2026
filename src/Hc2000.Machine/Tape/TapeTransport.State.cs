@@ -16,7 +16,7 @@ public sealed partial class TapeTransport : ITapeDeckStateTransfer
             if (state.Component.MicLevel != ula.Beeper.Microphone || state.Component.MicLevel != ((ula.FeLatch & 8) != 0))
                 return TapeResult<TapeDeckState>.Fail(TapeError.SnapshotUnsupported, "MIC ingress disagrees with the ULA pin.");
             var validated = Core.ValidateState(state, scheduler.Now,
-                scheduler.PendingEvents.SingleOrDefault(e => e.DeviceId == deviceId), scheduler.Generation(deviceId));
+                scheduler.PendingEvents.Where(e => e.DeviceId == deviceId).Select(e => (DeviceEvent?)e).SingleOrDefault(), scheduler.Generation(deviceId));
             return validated.Success ? TapeResult<TapeDeckState>.Ok(state)
                 : TapeResult<TapeDeckState>.Fail(validated.Failure!.Code, validated.Failure.Detail);
         }

@@ -74,7 +74,10 @@ sl_record:
     LD BC,128
     LDIR
 sl_page:
-    ; into page SND_PAGE + pos >> 14, at 0x8000 + pos & 0x3FFF
+    ; into page SND_PAGE + pos >> 14, at 0x8000 + pos & 0x3FFF (the
+    ; interrupts off while the window is open: CP/M 3.9's resident system
+    ; lies under it)
+    DI
     LD HL,(snd_pos)
     LD A,H
     RLCA
@@ -100,6 +103,7 @@ sl_page:
     XOR A
     LD BC,0x7CFD
     OUT (C),A             ; and closed
+    EI
     LD HL,(snd_pos)
     LD DE,128
     ADD HL,DE

@@ -25,12 +25,11 @@ namespace Hc2000.Machine.Expansion;
 public sealed partial class ExpansionComputeUnit
 {
     internal const ushort MathPortMatch = 0x13, MathPortMask = 0x1f, MathWindow = 0xfff8;
-    private ushort mathLow, mathHigh;
-    private byte mathStatus;
+    private readonly Z80.UnitMathState math = new();
 
     internal static bool IsMathPort(ushort port) => (port & MathPortMask) == MathPortMatch;
 
-    private byte ReadMath() => mathStatus;
+    private byte ReadMath() => math.Status;
 
     private void WriteMath(ushort port, byte value)
     {
@@ -38,10 +37,10 @@ public sealed partial class ExpansionComputeUnit
         var operand = (ushort)((port & 0xff00) | value);
         switch (register)
         {
-            case 0: mathLow = operand; return;
-            case 1: mathHigh = operand; return;
+            case 0: math.Low = operand; return;
+            case 1: math.High = operand; return;
             case 2: case 3: case 4: case 5:
-                var (status, r14, low, high) = Compute(register, mathLow, mathHigh, operand);
+                var (status, r14, low, high) = Compute(register, math.Low, math.High, operand);
                 StoreMath(status, r14, low, high);
                 return;
             default: return;
@@ -140,8 +139,8 @@ public sealed partial class ExpansionComputeUnit
 
     private void StoreMath(X4NumericStatus status, ushort r14, ushort low, ushort high)
     {
-        mathStatus = (byte)status;
-        if (ShowsStore(MathWindow)) { mathStatus = (byte)X4NumericStatus.InternalFailure; return; }   // read-only there
+        math.Status = (byte)status;
+        if (ShowsStore(MathWindow)) { math.Status = (byte)X4NumericStatus.InternalFailure; return; }   // read-only there
         if (bus.Open)
         {
             // in a burst: 8 little-endian bytes at 0xFFF8..0xFFFF, first writes logged identically for rollback
@@ -156,19 +155,19 @@ public sealed partial class ExpansionComputeUnit
         }
         catch (InvalidOperationException)
         {
-            mathStatus = (byte)X4NumericStatus.InternalFailure;   // the window's page is lent: nothing written
+            math.Status = (byte)X4NumericStatus.InternalFailure;   // the window's page is lent: nothing written
         }
     }
 
     internal ExpansionMathState? CaptureMath() =>
-        mathLow == 0 && mathHigh == 0 && mathStatus == 0 ? null : new(mathLow, mathHigh, mathStatus);
+        math.Low == 0 && math.High == 0 && math.Status == 0 ? null : new(math.Low, math.High, math.Status);
 
     internal void AdoptMath(ExpansionMathState? state)
     {
-        mathLow = state?.Low ?? 0; mathHigh = state?.High ?? 0; mathStatus = state?.Status ?? 0;
+        math.Low = state?.Low ?? 0; math.High = state?.High ?? 0; math.Status = state?.Status ?? 0;
     }
 
-    private void ResetMath() { mathLow = 0; mathHigh = 0; mathStatus = 0; }
+    private void ResetMath() => math.Reset();
 }
 
 /// <summary>The math port's registers in a snapshot (additive: absent when all zero, and in documents before it).</summary>

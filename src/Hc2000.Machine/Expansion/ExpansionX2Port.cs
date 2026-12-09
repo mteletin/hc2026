@@ -144,10 +144,11 @@ internal sealed class ExpansionX2Port : IPortDevice, ISteadyReadDevice, ISteadyW
                 if (!collecting) { result = X2PortResult.Invalid; return; }
                 collecting = false;
                 var valid = !overflow;
-                var frame = staging.AsSpan(0, count).ToArray();
+                var frameSpan = staging.AsSpan(0, count);
+                var frameLen = count;
                 count = 0; overflow = false;
                 if (!valid) { result = X2PortResult.Invalid; return; }
-                var receipt = services.Submit(cardId, CommandService, frame, masterTick);
+                var receipt = services.Submit(cardId, CommandService, frameSpan[..frameLen], masterTick);
                 result = receipt.State switch
                 {
                     X0ServiceState.Done when receipt.Result is { Length: 1 } => (X2PortResult)receipt.Result[0],
@@ -510,44 +511,35 @@ internal sealed class ExpansionX2Port : IPortDevice, ISteadyReadDevice, ISteadyW
     /// and the colormap from the level store; one refused program refuses the command and nothing is drawn. Taken or
     /// refused, the pages go back to their units (only Busy keeps them lent). The card is busy for a pixel each tick,
     /// four ticks an exact point and 64 a program.</summary>
+    private readonly ushort[] spanPagesScratch = new ushort[16];
+
     private X2PortResult AdmitSpans(uint tag, ReadOnlySpan<byte> payload)
     {
         if (Arena is not { } arena) return X2PortResult.Unsupported;
-        ushort[] pages;
+        int pageCount;
         if (payload.Length == 4 && payload[0] is >= 1 and <= 16 && payload[1] == 4)
         {
             var first = BinaryPrimitives.ReadUInt16LittleEndian(payload[2..]);
-            pages = new ushort[payload[0]];
-            for (var i = 0; i < pages.Length; i++) pages[i] = (ushort)(first + 4 * i);
+            pageCount = payload[0];
+            for (var i = 0; i < pageCount; i++) spanPagesScratch[i] = (ushort)(first + 4 * i);
         }
         else if (payload.Length >= 4 && payload[0] is >= 1 and <= 11 && payload[1] == 0 && payload.Length == 2 + 2 * payload[0])
         {
-            pages = new ushort[payload[0]];
-            for (var i = 0; i < pages.Length; i++) pages[i] = BinaryPrimitives.ReadUInt16LittleEndian(payload[(2 + 2 * i)..]);
+            pageCount = payload[0];
+            for (var i = 0; i < pageCount; i++) spanPagesScratch[i] = BinaryPrimitives.ReadUInt16LittleEndian(payload[(2 + 2 * i)..]);
         }
         else return X2PortResult.Invalid;
+        var pages = spanPagesScratch.AsSpan(0, pageCount);
         for (var i = 0; i < pages.Length; i++)
         {
             if (!arena.PageLentTo(pages[i], cardId)) return X2PortResult.Invalid;
         }
-        var result = engine.DrawSpans(frame =>
-        {
-            foreach (var page in pages)
-                if (!X2SpanProgram.Check(arena.LentPageBytes(page), X2SpanProgram.StorePages)) return -1;
-            var work = 0;
-            foreach (var page in pages)
-            {
-                X2SpanProgram.Run(arena.LentPageBytes(page), frame, arena.StoreBytes, out var pixels, out var exact);
-                work += 64 + pixels + 4 * exact;
-            }
-            foreach (var page in pages) arena.EndLentPage(cardId, page);   // read: the pages go back to their units
-            return work;
-        }, tag);
+        var result = engine.DrawSpansDirect(pages, arena, cardId, tag);
         // A refused command (a program refused, the card not in mode 0) gives its pages back too; only Busy keeps them
         // lent, for the same command sent again.
         if (result is not (X2CommandResult.Accepted or X2CommandResult.Busy))
-            foreach (var page in pages)
-                if (arena.PageLentTo(page, cardId)) arena.EndLentPage(cardId, page);
+            for (var i = 0; i < pages.Length; i++)
+                if (arena.PageLentTo(pages[i], cardId)) arena.EndLentPage(cardId, pages[i]);
         return result switch
         {
             X2CommandResult.Accepted => X2PortResult.Accepted,

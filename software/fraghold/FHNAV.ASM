@@ -17,9 +17,40 @@ NAV_DROP    EQU 2
 NAV_LIFT    EQU 3
 NAV_RJ      EQU 4
 
+fh_paged_nav: DB 0        ; 1 when bots' graph lives in FH_NAV_PAGE (0 on flat bare Z80)
+
+fh_nav_enter:
+    PUSH AF
+    LD A,(fh_paged_nav)
+    OR A
+    JR Z,fne_done
+    PUSH HL
+    PUSH BC
+    LD HL,FH_NAV_PAGE
+    CALL e3d_page_open
+    POP BC
+    POP HL
+fne_done:
+    POP AF
+    RET
+
+fh_nav_leave:
+    PUSH AF
+    LD A,(fh_paged_nav)
+    OR A
+    JR Z,fnl_done
+    CALL e3d_page_world
+fnl_done:
+    POP AF
+    RET
+
 ; nav_setup: the graph at HL (the level's: u16 points, 9 bytes each, then
 ; the links).
 nav_setup:
+    CALL fh_nav_enter
+    CALL nav_setup_in
+    JP fh_nav_leave
+nav_setup_in:
     LD E,(HL)
     INC HL
     LD D,(HL)
@@ -63,6 +94,10 @@ nav_point:
 ; nav_nearest: HL = the point nearest (G_SX, G_SY, G_SZ): across, and twice
 ; as much up or down (a floor above is farther than it looks).
 nav_nearest:
+    CALL fh_nav_enter
+    CALL nav_nearest_in
+    JP fh_nav_leave
+nav_nearest_in:
     LD HL,0xFFFF
     LD (G_T+20),HL        ; the best's distance
     LD HL,0
@@ -125,6 +160,10 @@ nn_done:
 ; nav_plan: bot IY's path to point DE (G_NAVG), from the point nearest it.
 ; CF = 1 when there is none.
 nav_plan:
+    CALL fh_nav_enter
+    CALL nav_plan_in
+    JP fh_nav_leave
+nav_plan_in:
     LD (G_NAVG),DE
     LD (IY+PL_PGOAL),E
     LD (IY+PL_PGOAL+1),D
@@ -155,7 +194,7 @@ np_canrj:
     LD (G_NAVB),A
 np_rj:
     CALL wp_eye           ; (the graph's points are eyes too)
-    CALL nav_nearest      ; the start
+    CALL nav_nearest_in   ; the start
     PUSH HL
     ; every point unreached
     LD HL,NAVPAR
@@ -354,6 +393,10 @@ np_par_at:
 ; nears the edge; a rocket jump: rockets in hand, it looks down, jumps and
 ; fires at its feet. CF = 1 when the path is walked (or there is none).
 bot_follow:
+    CALL fh_nav_enter
+    CALL bot_follow_in
+    JP fh_nav_leave
+bot_follow_in:
     LD A,(IY+PL_PATHK)
     CP (IY+PL_PATHN)
     CCF
@@ -422,7 +465,7 @@ bot_follow:
     INC (IY+PL_PATHK)
     CALL brj_phase0
     LD (IY+PL_RJX+1),0x80
-    JP bot_follow
+    JP bot_follow_in
 bfo_go:
     ; a rocket jump: from its takeoff to the ledge
     LD A,(G_T+28)

@@ -595,6 +595,159 @@ m_box:
     LD (m_rx),HL
     JP m_rect
 
+; Compact inline-parameter helpers for menu screens (exact same rendering):
+; m_box_set: inline DW x, y, w, h -> m_bx..m_bh.
+m_box_set:
+    POP HL
+    LD DE,m_bx
+    LD BC,8
+    LDIR
+    JP (HL)
+
+; m_box_i: inline DW x, y, w, h; DB fill, bdr -> calls m_box.
+m_box_i:
+    POP HL
+    LD DE,m_bx
+    LD BC,8
+    LDIR
+    LD D,(HL)
+    INC HL
+    LD E,(HL)
+    INC HL
+    PUSH HL
+    JP m_box
+
+; m_rect_i: inline DW x, y, w, h; DB col -> calls m_rect.
+m_rect_i:
+    POP HL
+    LD DE,m_rx
+    LD BC,9
+    LDIR
+    PUSH HL
+    JP m_rect
+
+; m_text_i: inline DW str, x; DB y, ink -> calls m_text (uses current m_scale, m_paper).
+m_text_i:
+    POP HL
+    LD E,(HL)
+    INC HL
+    LD D,(HL)
+    INC HL
+    PUSH DE
+    LD E,(HL)
+    INC HL
+    LD D,(HL)
+    INC HL
+    LD B,(HL)
+    INC HL
+    LD C,(HL)
+    INC HL
+    EX (SP),HL
+    JP m_text
+
+; m_btn_box: draw button box at (m_bx..m_bh) with selected style if A == (m_sel);
+; sets m_paper and m_ink (and C = m_ink).
+m_btn_box:
+    LD HL,m_sel
+    CP (HL)
+    JR Z,mbb_sel
+    LD D,MC_BTN
+    LD E,MC_BDR
+    LD A,MC_BTN
+    LD (m_paper),A
+    LD A,MC_TEXT
+    JR mbb_go
+mbb_sel:
+    LD D,MC_SELBG
+    LD E,MC_BRED
+    LD A,MC_SELBG
+    LD (m_paper),A
+    LD A,MC_GOLD
+mbb_go:
+    LD (m_ink),A
+    CALL m_box
+    LD A,(m_ink)
+    LD C,A
+    RET
+
+; m_set_s1p: set m_scale = 1, m_paper = A.
+m_set_s1p:
+    LD (m_paper),A
+    LD A,1
+    LD (m_scale),A
+    RET
+
+; m_row_box: draw row box at (m_bx..m_bh); selected if (m_tmp) == (m_sel).
+; B = unselected m_ink, C = selected m_ink; m_val_ink = MC_WHITE / MC_GOLD.
+m_row_box:
+    LD A,(m_tmp)
+    LD HL,m_sel
+    CP (HL)
+    JR Z,mrb_sel
+    LD D,MC_BTN
+    LD E,MC_BDR
+    LD A,MC_BTN
+    LD (m_paper),A
+    LD A,B
+    LD (m_ink),A
+    LD A,MC_WHITE
+    JR mrb_go
+mrb_sel:
+    LD D,MC_SELBG
+    LD E,MC_BRED
+    LD A,MC_SELBG
+    LD (m_paper),A
+    LD A,C
+    LD (m_ink),A
+    LD A,MC_GOLD
+mrb_go:
+    LD (m_val_ink),A
+    JP m_box
+
+; m_slash_str: format single-digit "A/B" into m_numbuf (0-terminated), HL = m_numbuf.
+m_slash_str:
+    ADD A,'0'
+    LD (m_numbuf),A
+    LD A,'/'
+    LD (m_numbuf+1),A
+    LD A,B
+    ADD A,'0'
+    LD (m_numbuf+2),A
+    XOR A
+    LD (m_numbuf+3),A
+    LD HL,m_numbuf
+    RET
+
+; m_cfg_val_str: HL = formatted string for match setting A:
+; 0=bots, 1=difficulty, 2=frags, 3=time.
+m_cfg_val_str:
+    OR A
+    JR Z,mcv_bots
+    DEC A
+    JR Z,mcv_diff
+    DEC A
+    JR Z,mcv_frags
+    LD A,(CFG_TIME)
+    OR A
+    JR Z,mcv_none
+    JP m_u8_str
+mcv_bots:
+    LD A,(CFG_BOTS)
+    JP m_u8_str
+mcv_diff:
+    LD A,(CFG_DIFF)
+    AND 3
+    LD HL,tab_diff_str
+    JP m_tab_ptr
+mcv_frags:
+    LD A,(CFG_FRAGS)
+    OR A
+    JR Z,mcv_none
+    JP m_u8_str
+mcv_none:
+    LD HL,str_none
+    RET
+
 ; m_text: draw 0-terminated string HL at x=DE, y=B, ink=C, paper=(m_paper),
 ; scale=(m_scale) (1=4x8 step 5, 2=8x16 step 8, 3=12x24 step 14).
 m_text:
@@ -714,118 +867,70 @@ m_draw:
 
 ; --- Screen 0: Main Menu ---
 m_draw_main:
-    ; Top crimson rule & giant FRAGHOLD title
-    LD HL,0
-    LD (m_rx),HL
-    LD HL,0
-    LD (m_ry),HL
-    LD HL,320
-    LD (m_rw),HL
-    LD HL,4
-    LD (m_rh),HL
-    LD A,MC_RED
-    LD (m_rc),A
-    CALL m_rect
+    CALL m_rect_i
+    DW 0, 0, 320, 4
+    DB MC_RED
     ; Shadow + gold title (8 chars * 14 = 112 px -> x = 104)
     LD A,3
     LD (m_scale),A
     LD A,MC_BG
     LD (m_paper),A
-    LD HL,str_title
-    LD DE,106
-    LD B,18
-    LD C,MC_RED
-    CALL m_text
-    LD HL,str_title
-    LD DE,104
-    LD B,16
-    LD C,MC_GOLD
-    CALL m_text
+    CALL m_text_i
+    DW str_title, 106
+    DB 18, MC_RED
+    CALL m_text_i
+    DW str_title, 104
+    DB 16, MC_GOLD
     ; Subtitle (16 chars * 5 = 80 -> x = 120)
-    LD A,1
-    LD (m_scale),A
-    LD HL,str_sub
-    LD DE,120
-    LD B,46
-    LD C,MC_MUTED
-    CALL m_text
+    LD A,MC_BG
+    CALL m_set_s1p
+    CALL m_text_i
+    DW str_sub, 120
+    DB 46, MC_MUTED
     ; Center card (x=64, y=64, w=192, h=144)
-    LD HL,64
-    LD (m_bx),HL
-    LD HL,64
-    LD (m_by),HL
-    LD HL,192
-    LD (m_bw),HL
-    LD HL,144
-    LD (m_bh),HL
-    LD D,MC_PANEL
-    LD E,MC_BDR
-    CALL m_box
+    CALL m_box_i
+    DW 64, 64, 192, 144
+    DB MC_PANEL, MC_BDR
     ; Four buttons: y = 74, 106, 138, 170 (h=26, x=80, w=160)
     LD B,0
 mdm_btn:
     PUSH BC
     LD A,B
-    CALL m_draw_main_btn
+    LD HL,tab_main_str
+    CALL m_draw_menu_btn
     POP BC
     INC B
     LD A,B
     CP 4
     JR C,mdm_btn
     ; Footer hint
-    LD A,1
-    LD (m_scale),A
     LD A,MC_BG
-    LD (m_paper),A
-    LD HL,str_hint_main
-    LD DE,36
-    LD B,222
-    LD C,MC_MUTED
-    JP m_text
+    CALL m_set_s1p
+    CALL m_text_i
+    DW str_hint_main, 36
+    DB 222, MC_MUTED
+    RET
 
-; m_draw_main_btn: draw Main Menu button A (0..3).
-m_draw_main_btn:
+; m_draw_menu_btn: draw button A (0..3) at x=80, w=160, h=26, y=74+A*32 using label table HL.
+m_draw_menu_btn:
+    PUSH HL
     LD (m_tmp),A
-    ; y = 74 + A * 32
+    CALL m_box_set
+    DW 80, 0, 160, 26
+    LD A,(m_tmp)
     ADD A,A
     ADD A,A
     ADD A,A
     ADD A,A
     ADD A,A
     ADD A,74
-    LD L,A
-    LD H,0
-    LD (m_by),HL
-    LD HL,80
-    LD (m_bx),HL
-    LD HL,160
-    LD (m_bw),HL
-    LD HL,26
-    LD (m_bh),HL
+    LD (m_by),A
     LD A,(m_tmp)
-    LD HL,m_sel
-    CP (HL)
-    JR Z,mdmb_sel
-    LD D,MC_BTN
-    LD E,MC_BDR
-    LD A,MC_BTN
-    LD (m_paper),A
-    LD A,MC_TEXT
-    LD (m_ink),A
-    JR mdmb_box
-mdmb_sel:
-    LD D,MC_SELBG
-    LD E,MC_BRED
-    LD A,MC_SELBG
-    LD (m_paper),A
-    LD A,MC_GOLD
-    LD (m_ink),A
-mdmb_box:
-    CALL m_box
+    CALL m_btn_box
     LD A,2
     LD (m_scale),A
+    POP HL
     LD A,(m_tmp)
-    LD HL,tab_main_str
     CALL m_tab_ptr
     LD DE,96
     LD A,(m_by)
@@ -838,30 +943,12 @@ mdmb_box:
 ; --- Screen 1: Single Player Setup ---
 m_draw_single:
     CALL m_draw_header_sp
-    ; Left card: Arena preview & name (x=10, y=28, w=140, h=148)
-    LD HL,10
-    LD (m_bx),HL
-    LD HL,28
-    LD (m_by),HL
-    LD HL,140
-    LD (m_bw),HL
-    LD HL,148
-    LD (m_bh),HL
-    LD D,MC_PANEL
-    LD E,MC_BDR
-    CALL m_box
-    ; Preview inner frame (x=18, y=36, w=124, h=98)
-    LD HL,18
-    LD (m_bx),HL
-    LD HL,36
-    LD (m_by),HL
-    LD HL,124
-    LD (m_bw),HL
-    LD HL,98
-    LD (m_bh),HL
-    LD D,MC_PREVBG
-    LD E,MC_BDR
-    CALL m_box
+    CALL m_box_i
+    DW 10, 28, 140, 148
+    DB MC_PANEL, MC_BDR
+    CALL m_box_i
+    DW 18, 36, 124, 98
+    DB MC_PREVBG, MC_BDR
     CALL m_draw_preview
     ; Arena title, tagline & recommended player count inside left card
     LD A,2
@@ -894,18 +981,9 @@ m_draw_single:
     LD B,165
     LD C,MC_CYAN
     CALL m_text
-    ; Right card: 5 settings rows (x=156, y=28, w=154, h=148)
-    LD HL,156
-    LD (m_bx),HL
-    LD HL,28
-    LD (m_by),HL
-    LD HL,154
-    LD (m_bw),HL
-    LD HL,148
-    LD (m_bh),HL
-    LD D,MC_PANEL
-    LD E,MC_BDR
-    CALL m_box
+    CALL m_box_i
+    DW 156, 28, 154, 148
+    DB MC_PANEL, MC_BDR
     ; Draw rows 0..4 (y = 34, 62, 90, 118, 146; h = 24)
     LD B,0
 mds_row:
@@ -917,15 +995,9 @@ mds_row:
     LD A,B
     CP 5
     JR C,mds_row
-    ; Bottom buttons: 5 = START MATCH (x=10, y=184, w=194, h=28), 6 = BACK (x=212, y=184, w=98, h=28)
-    LD HL,10
-    LD (m_bx),HL
-    LD HL,184
-    LD (m_by),HL
-    LD HL,194
-    LD (m_bw),HL
-    LD HL,28
-    LD (m_bh),HL
+    ; Bottom buttons: 5 = START MATCH, 6 = BACK
+    CALL m_box_set
+    DW 10, 184, 194, 28
     LD A,(m_sel)
     CP 5
     JR Z,mds_go_sel
@@ -951,34 +1023,10 @@ mds_go_box:
     LD DE,58
     LD B,190
     CALL m_text
-    ; BACK button (item 6)
-    LD HL,212
-    LD (m_bx),HL
-    LD HL,184
-    LD (m_by),HL
-    LD HL,98
-    LD (m_bw),HL
-    LD HL,28
-    LD (m_bh),HL
-    LD A,(m_sel)
-    CP 6
-    JR Z,mds_bk_sel
-    LD D,MC_BTN
-    LD E,MC_BDR
-    LD A,MC_BTN
-    LD (m_paper),A
-    LD C,MC_TEXT
-    JR mds_bk_box
-mds_bk_sel:
-    LD D,MC_SELBG
-    LD E,MC_BRED
-    LD A,MC_SELBG
-    LD (m_paper),A
-    LD C,MC_GOLD
-mds_bk_box:
-    PUSH BC
-    CALL m_box
-    POP BC
+    CALL m_box_set
+    DW 212, 184, 98, 28
+    LD A,6
+    CALL m_btn_box
     LD A,2
     LD (m_scale),A
     LD HL,str_back
@@ -986,64 +1034,32 @@ mds_bk_box:
     LD B,190
     CALL m_text
     ; Footer hint
-    LD A,1
-    LD (m_scale),A
     LD A,MC_BG
-    LD (m_paper),A
-    LD HL,str_hint_sp
-    LD DE,24
-    LD B,222
-    LD C,MC_MUTED
-    JP m_text
+    CALL m_set_s1p
+    CALL m_text_i
+    DW str_hint_sp, 24
+    DB 222, MC_MUTED
+    RET
 
 ; m_draw_sp_row: draw Single Player setting row A (0..4).
 m_draw_sp_row:
     LD (m_tmp),A
-    ; y = 34 + A * 28
-    LD B,A
+    CALL m_box_set
+    DW 162, 0, 142, 24
+    LD A,(m_tmp)
     ADD A,A
-    ADD A,A                   ; 4A
+    ADD A,A
     LD C,A
     ADD A,A
-    ADD A,A                   ; 16A
-    ADD A,C                   ; 20A
-    ADD A,C                   ; 24A
-    ADD A,C                   ; 28A
+    ADD A,A
+    ADD A,C
+    ADD A,C
+    ADD A,C
     ADD A,34
-    LD L,A
-    LD H,0
-    LD (m_by),HL
-    LD HL,162
-    LD (m_bx),HL
-    LD HL,142
-    LD (m_bw),HL
-    LD HL,24
-    LD (m_bh),HL
-    LD A,(m_tmp)
-    LD HL,m_sel
-    CP (HL)
-    JR Z,mdsr_sel
-    LD D,MC_BTN
-    LD E,MC_BDR
-    LD A,MC_BTN
-    LD (m_paper),A
-    LD A,MC_MUTED
-    LD (m_ink),A
-    LD A,MC_WHITE
-    LD (m_val_ink),A
-    JR mdsr_box
-mdsr_sel:
-    LD D,MC_SELBG
-    LD E,MC_BRED
-    LD A,MC_SELBG
-    LD (m_paper),A
-    LD A,MC_WHITE
-    LD (m_ink),A
-    LD A,MC_GOLD
-    LD (m_val_ink),A
-mdsr_box:
-    CALL m_box
-    ; Label (1x1 at x=168, y+8)
+    LD (m_by),A
+    LD B,MC_MUTED
+    LD C,MC_WHITE
+    CALL m_row_box
     LD A,1
     LD (m_scale),A
     LD A,(m_tmp)
@@ -1056,52 +1072,16 @@ mdsr_box:
     LD A,(m_ink)
     LD C,A
     CALL m_text
-    ; Value (2x2 or 1x1 at x=212, y+4)
     LD A,(m_tmp)
     OR A
     JR Z,mdsr_v_arena
-    CP 1
-    JR Z,mdsr_v_bots
-    CP 2
-    JR Z,mdsr_v_diff
-    CP 3
-    JR Z,mdsr_v_frags
-    ; 4: Time limit
-    LD A,(CFG_TIME)
-    OR A
-    JR Z,mdsr_v_none
-    CALL m_u8_str
+    DEC A
+    CALL m_cfg_val_str
     JR mdsr_v_draw
 mdsr_v_arena:
     LD A,(fh_map)
-    ADD A,'0'
-    LD (m_numbuf),A
-    LD A,'/'
-    LD (m_numbuf+1),A
-    LD A,'5'
-    LD (m_numbuf+2),A
-    XOR A
-    LD (m_numbuf+3),A
-    LD HL,m_numbuf
-    JR mdsr_v_draw
-mdsr_v_bots:
-    LD A,(CFG_BOTS)
-    CALL m_u8_str
-    JR mdsr_v_draw
-mdsr_v_diff:
-    LD A,(CFG_DIFF)
-    AND 3
-    LD HL,tab_diff_str
-    CALL m_tab_ptr
-    JR mdsr_v_draw
-mdsr_v_frags:
-    LD A,(CFG_FRAGS)
-    OR A
-    JR Z,mdsr_v_none
-    CALL m_u8_str
-    JR mdsr_v_draw
-mdsr_v_none:
-    LD HL,str_none
+    LD B,5
+    CALL m_slash_str
 mdsr_v_draw:
     LD A,2
     LD (m_scale),A
@@ -1164,43 +1144,29 @@ mdp_one:
 m_draw_multi:
     LD HL,str_hdr_mp
     CALL m_draw_header
-    ; Center card (x=48, y=46, w=224, h=154)
-    LD HL,48
-    LD (m_bx),HL
-    LD HL,46
-    LD (m_by),HL
-    LD HL,224
-    LD (m_bw),HL
-    LD HL,154
-    LD (m_bh),HL
-    LD D,MC_PANEL
-    LD E,MC_BDR
-    CALL m_box
-    LD A,1
-    LD (m_scale),A
+    CALL m_box_i
+    DW 48, 46, 224, 154
+    DB MC_PANEL, MC_BDR
     LD A,MC_PANEL
-    LD (m_paper),A
-    LD HL,str_mp_2
-    LD DE,60
-    LD B,56
-    LD C,MC_MUTED
-    CALL m_text
+    CALL m_set_s1p
+    CALL m_text_i
+    DW str_mp_2, 60
+    DB 56, MC_MUTED
     ; Three buttons: 0 HOST MATCH (y=74), 1 JOIN MATCH (y=106), 2 BACK (y=138)
     LD B,0
 mdmp_btn:
     PUSH BC
     LD A,B
-    CALL m_draw_mp_btn
+    LD HL,tab_mp_str
+    CALL m_draw_menu_btn
     POP BC
     INC B
     LD A,B
     CP 3
     JR C,mdmp_btn
     ; Game link status line
-    LD A,1
-    LD (m_scale),A
     LD A,MC_PANEL
-    LD (m_paper),A
+    CALL m_set_s1p
     LD A,(E3D_P_ID+10)
     AND 1 << (CAP_GAME_LINK-24)
     JR Z,mdmp_nolink
@@ -1215,116 +1181,38 @@ mdmp_st:
     LD B,178
     JP m_text
 
-m_draw_mp_btn:
-    LD (m_tmp),A
-    ADD A,A
-    ADD A,A
-    ADD A,A
-    ADD A,A
-    ADD A,A
-    ADD A,74
-    LD L,A
-    LD H,0
-    LD (m_by),HL
-    LD HL,80
-    LD (m_bx),HL
-    LD HL,160
-    LD (m_bw),HL
-    LD HL,26
-    LD (m_bh),HL
-    LD A,(m_tmp)
-    LD HL,m_sel
-    CP (HL)
-    JR Z,mdmpb_sel
-    LD D,MC_BTN
-    LD E,MC_BDR
-    LD A,MC_BTN
-    LD (m_paper),A
-    LD A,MC_TEXT
-    LD (m_ink),A
-    JR mdmpb_box
-mdmpb_sel:
-    LD D,MC_SELBG
-    LD E,MC_BRED
-    LD A,MC_SELBG
-    LD (m_paper),A
-    LD A,MC_GOLD
-    LD (m_ink),A
-mdmpb_box:
-    CALL m_box
-    LD A,2
-    LD (m_scale),A
-    LD A,(m_tmp)
-    LD HL,tab_mp_str
-    CALL m_tab_ptr
-    LD DE,96
-    LD A,(m_by)
-    ADD A,5
-    LD B,A
-    LD A,(m_ink)
-    LD C,A
-    JP m_text
-
 ; --- Screen 4: Host Match Lobby ---
 m_draw_host:
     LD HL,str_hdr_host
     CALL m_draw_header
-    ; Top lobby info bar (x=10, y=26, w=300, h=30)
-    LD HL,10
-    LD (m_bx),HL
-    LD HL,26
-    LD (m_by),HL
-    LD HL,300
-    LD (m_bw),HL
-    LD HL,30
-    LD (m_bh),HL
-    LD D,MC_PANEL
-    LD E,MC_BDR
-    CALL m_box
-    LD A,1
-    LD (m_scale),A
+    CALL m_box_i
+    DW 10, 26, 300, 30
+    DB MC_PANEL, MC_BDR
     LD A,MC_PANEL
-    LD (m_paper),A
-    LD HL,str_addr_lbl
-    LD DE,18
-    LD B,31
-    LD C,MC_MUTED
-    CALL m_text
-    LD HL,m_host_addr
-    LD DE,66
-    LD B,31
-    LD C,MC_CYAN
-    CALL m_text
-    LD HL,str_ply_lbl
-    LD DE,18
-    LD B,43
-    LD C,MC_MUTED
-    CALL m_text
+    CALL m_set_s1p
+    CALL m_text_i
+    DW str_addr_lbl, 18
+    DB 31, MC_MUTED
+    CALL m_text_i
+    DW m_host_addr, 66
+    DB 31, MC_CYAN
+    CALL m_text_i
+    DW str_ply_lbl, 18
+    DB 43, MC_MUTED
     LD A,(m_gl_cnt)
     OR A
     JR NZ,mdh_cnt1
     LD A,1
 mdh_cnt1:
-    ADD A,'0'
-    LD (m_numbuf),A
-    LD A,'/'
-    LD (m_numbuf+1),A
-    LD A,'4'
-    LD (m_numbuf+2),A
-    XOR A
-    LD (m_numbuf+3),A
-    LD HL,m_numbuf
-    LD DE,66
-    LD B,43
-    LD C,MC_GOLD
-    CALL m_text
-    LD HL,str_host_you
-    LD DE,96
-    LD B,43
-    LD C,MC_GREEN
-    CALL m_text
+    LD B,4
+    CALL m_slash_str
+    CALL m_text_i
+    DW m_numbuf, 66
+    DB 43, MC_GOLD
+    CALL m_text_i
+    DW str_host_you, 96
+    DB 43, MC_GREEN
     ; 6 settings rows (x=10, w=300, y=60 + row*20, h=18):
-    ; 0=NAME, 1=ARENA, 2=BOTS, 3=SKILL, 4=FRAGS, 5=TIME
     LD B,0
 mdh_row:
     PUSH BC
@@ -1335,15 +1223,9 @@ mdh_row:
     LD A,B
     CP 6
     JR C,mdh_row
-    ; Bottom buttons: 6=START MATCH (x=10, y=188, w=194, h=26), 7=BACK (x=212, y=188, w=98, h=26)
-    LD HL,10
-    LD (m_bx),HL
-    LD HL,188
-    LD (m_by),HL
-    LD HL,194
-    LD (m_bw),HL
-    LD HL,26
-    LD (m_bh),HL
+    ; Bottom buttons: 6=START MATCH, 7=BACK
+    CALL m_box_set
+    DW 10, 188, 194, 26
     LD A,(m_sel)
     CP 6
     JR Z,mdh_st_sel
@@ -1360,89 +1242,36 @@ mdh_st_box:
     CALL m_box
     LD A,2
     LD (m_scale),A
-    LD HL,str_start
-    LD DE,44
-    LD B,193
-    LD C,MC_WHITE
-    CALL m_text
-    LD HL,212
-    LD (m_bx),HL
-    LD HL,188
-    LD (m_by),HL
-    LD HL,98
-    LD (m_bw),HL
-    LD HL,26
-    LD (m_bh),HL
-    LD A,(m_sel)
-    CP 7
-    JR Z,mdh_bk_sel
-    LD D,MC_BTN
-    LD E,MC_BDR
-    LD A,MC_BTN
-    LD (m_paper),A
-    LD A,MC_TEXT
-    JR mdh_bk_box
-mdh_bk_sel:
-    LD D,MC_SELBG
-    LD E,MC_BRED
-    LD A,MC_SELBG
-    LD (m_paper),A
-    LD A,MC_GOLD
-mdh_bk_box:
-    LD (m_ink),A
-    CALL m_box
+    CALL m_text_i
+    DW str_start, 44
+    DB 193, MC_WHITE
+    CALL m_box_set
+    DW 212, 188, 98, 26
+    LD A,7
+    CALL m_btn_box
     LD A,2
     LD (m_scale),A
     LD HL,str_back
     LD DE,240
     LD B,193
-    LD A,(m_ink)
-    LD C,A
     JP m_text
 
 m_draw_host_row:
     LD (m_tmp),A
-    ; y = 60 + A * 20
+    CALL m_box_set
+    DW 10, 0, 300, 18
+    LD A,(m_tmp)
     LD E,A
     ADD A,A
     ADD A,A
-    ADD A,E                   ; 5*A
+    ADD A,E
     ADD A,A
-    ADD A,A                   ; 20*A
+    ADD A,A
     ADD A,60
-    LD L,A
-    LD H,0
-    LD (m_by),HL
-    LD HL,10
-    LD (m_bx),HL
-    LD HL,300
-    LD (m_bw),HL
-    LD HL,18
-    LD (m_bh),HL
-    LD A,(m_tmp)
-    LD HL,m_sel
-    CP (HL)
-    JR Z,mdhr_sel
-    LD D,MC_BTN
-    LD E,MC_BDR
-    LD A,MC_BTN
-    LD (m_paper),A
-    LD A,MC_MUTED
-    LD (m_ink),A
-    LD A,MC_WHITE
-    LD (m_val_ink),A
-    JR mdhr_box
-mdhr_sel:
-    LD D,MC_SELBG
-    LD E,MC_BRED
-    LD A,MC_SELBG
-    LD (m_paper),A
-    LD A,MC_GOLD
-    LD (m_ink),A
-    LD A,MC_GOLD
-    LD (m_val_ink),A
-mdhr_box:
-    CALL m_box
+    LD (m_by),A
+    LD B,MC_MUTED
+    LD C,MC_GOLD
+    CALL m_row_box
     LD A,1
     LD (m_scale),A
     LD A,(m_tmp)
@@ -1455,23 +1284,13 @@ mdhr_box:
     LD A,(m_ink)
     LD C,A
     CALL m_text
-    ; Value string for row m_tmp
     LD A,(m_tmp)
     OR A
     JR Z,mdhr_v_name
     CP 1
     JR Z,mdhr_v_arena
-    CP 2
-    JR Z,mdhr_v_bots
-    CP 3
-    JR Z,mdhr_v_diff
-    CP 4
-    JR Z,mdhr_v_frags
-    ; 5 = time
-    LD A,(CFG_TIME)
-    OR A
-    JR Z,mdhr_v_none
-    CALL m_u8_str
+    SUB 2
+    CALL m_cfg_val_str
     JR mdhr_v_draw
 mdhr_v_name:
     LD HL,m_match_name
@@ -1481,25 +1300,6 @@ mdhr_v_arena:
     DEC A
     LD HL,tab_arena_name
     CALL m_tab_ptr
-    JR mdhr_v_draw
-mdhr_v_bots:
-    LD A,(CFG_BOTS)
-    CALL m_u8_str
-    JR mdhr_v_draw
-mdhr_v_diff:
-    LD A,(CFG_DIFF)
-    AND 3
-    LD HL,tab_diff_str
-    CALL m_tab_ptr
-    JR mdhr_v_draw
-mdhr_v_frags:
-    LD A,(CFG_FRAGS)
-    OR A
-    JR Z,mdhr_v_none
-    CALL m_u8_str
-    JR mdhr_v_draw
-mdhr_v_none:
-    LD HL,str_none
 mdhr_v_draw:
     LD A,1
     LD (m_scale),A
@@ -1515,40 +1315,23 @@ mdhr_v_draw:
 m_draw_join:
     LD HL,str_hdr_join
     CALL m_draw_header
-    ; Top panel: discovered live games (x=12, y=26, w=296, h=86)
-    LD HL,12
-    LD (m_bx),HL
-    LD HL,26
-    LD (m_by),HL
-    LD HL,296
-    LD (m_bw),HL
-    LD HL,86
-    LD (m_bh),HL
-    LD D,MC_PANEL
-    LD E,MC_BDR
-    CALL m_box
-    LD A,1
-    LD (m_scale),A
+    CALL m_box_i
+    DW 12, 26, 296, 86
+    DB MC_PANEL, MC_BDR
     LD A,MC_PANEL
-    LD (m_paper),A
-    LD HL,str_join_live
-    LD DE,18
-    LD B,30
-    LD C,MC_CYAN
-    CALL m_text
+    CALL m_set_s1p
+    CALL m_text_i
+    DW str_join_live, 18
+    DB 30, MC_CYAN
     LD A,(m_dir_cnt)
     OR A
     JR NZ,mdj_list
-    LD HL,str_join_scan
-    LD DE,18
-    LD B,54
-    LD C,MC_MUTED
-    CALL m_text
-    LD HL,str_join_hint1
-    LD DE,18
-    LD B,68
-    LD C,MC_MUTED
-    CALL m_text
+    CALL m_text_i
+    DW str_join_scan, 18
+    DB 54, MC_MUTED
+    CALL m_text_i
+    DW str_join_hint1, 18
+    DB 68, MC_MUTED
     JR mdj_manual
 mdj_list:
     LD B,0
@@ -1563,36 +1346,16 @@ mdj_row_lp:
     JR Z,mdj_manual
     JR NC,mdj_row_lp
 mdj_manual:
-    ; Middle panel: manual host:port fallback (x=12, y=116, w=296, h=42)
-    LD HL,12
-    LD (m_bx),HL
-    LD HL,116
-    LD (m_by),HL
-    LD HL,296
-    LD (m_bw),HL
-    LD HL,42
-    LD (m_bh),HL
-    LD D,MC_PANEL
-    LD E,MC_BDR
-    CALL m_box
-    LD A,1
-    LD (m_scale),A
+    CALL m_box_i
+    DW 12, 116, 296, 42
+    DB MC_PANEL, MC_BDR
     LD A,MC_PANEL
-    LD (m_paper),A
-    LD HL,str_join_prompt
-    LD DE,18
-    LD B,120
-    LD C,MC_MUTED
-    CALL m_text
-    ; Address input box (x=18, y=132, w=284, h=20)
-    LD HL,18
-    LD (m_bx),HL
-    LD HL,132
-    LD (m_by),HL
-    LD HL,284
-    LD (m_bw),HL
-    LD HL,20
-    LD (m_bh),HL
+    CALL m_set_s1p
+    CALL m_text_i
+    DW str_join_prompt, 18
+    DB 120, MC_MUTED
+    CALL m_box_set
+    DW 18, 132, 284, 20
     LD D,MC_BG
     LD E,MC_BDR
     LD A,(m_join_addr)
@@ -1605,20 +1368,12 @@ mdj_ab_hi:
     LD E,MC_GOLD
 mdj_ab_draw:
     CALL m_box
-    LD A,1
-    LD (m_scale),A
     LD A,MC_BG
-    LD (m_paper),A
-    LD HL,m_join_addr
-    LD DE,24
-    LD B,138
-    LD C,MC_WHITE
-    CALL m_text
+    CALL m_set_s1p
+    CALL m_text_i
+    DW m_join_addr, 24
+    DB 138, MC_WHITE
     ; Live connection status bar (y=166)
-    LD A,1
-    LD (m_scale),A
-    LD A,MC_BG
-    LD (m_paper),A
     LD A,(m_gl_status)
     AND 2
     JR NZ,mdj_conn
@@ -1639,15 +1394,9 @@ mdj_st_draw:
     LD DE,16
     LD B,166
     CALL m_text
-    ; Bottom buttons: 0=CONNECT (x=20, y=186, w=164, h=26), 1=BACK (x=196, y=186, w=104, h=26)
-    LD HL,20
-    LD (m_bx),HL
-    LD HL,186
-    LD (m_by),HL
-    LD HL,164
-    LD (m_bw),HL
-    LD HL,26
-    LD (m_bh),HL
+    ; Bottom buttons: 0=CONNECT, 1=BACK
+    CALL m_box_set
+    DW 20, 186, 164, 26
     LD A,(m_sel)
     OR A
     JR Z,mdj_c_sel
@@ -1664,64 +1413,32 @@ mdj_c_box:
     CALL m_box
     LD A,2
     LD (m_scale),A
-    LD HL,str_connect
-    LD DE,60
-    LD B,191
-    LD C,MC_WHITE
-    CALL m_text
-    LD HL,196
-    LD (m_bx),HL
-    LD HL,186
-    LD (m_by),HL
-    LD HL,104
-    LD (m_bw),HL
-    LD HL,26
-    LD (m_bh),HL
-    LD A,(m_sel)
-    CP 1
-    JR Z,mdj_b_sel
-    LD D,MC_BTN
-    LD E,MC_BDR
-    LD A,MC_BTN
-    LD (m_paper),A
-    LD A,MC_TEXT
-    JR mdj_b_box
-mdj_b_sel:
-    LD D,MC_SELBG
-    LD E,MC_BRED
-    LD A,MC_SELBG
-    LD (m_paper),A
-    LD A,MC_GOLD
-mdj_b_box:
-    LD (m_ink),A
-    CALL m_box
+    CALL m_text_i
+    DW str_connect, 60
+    DB 191, MC_WHITE
+    CALL m_box_set
+    DW 196, 186, 104, 26
+    LD A,1
+    CALL m_btn_box
     LD A,2
     LD (m_scale),A
     LD HL,str_back
     LD DE,228
     LD B,191
-    LD A,(m_ink)
-    LD C,A
     JP m_text
 
 ; Draw one discovered game row A (0..3) inside live games panel.
 m_draw_dir_row:
     LD (m_tmp),A
-    ; y = 42 + A*16
+    CALL m_box_set
+    DW 16, 0, 288, 14
+    LD A,(m_tmp)
     ADD A,A
     ADD A,A
     ADD A,A
     ADD A,A
     ADD A,42
-    LD L,A
-    LD H,0
-    LD (m_by),HL
-    LD HL,16
-    LD (m_bx),HL
-    LD HL,288
-    LD (m_bw),HL
-    LD HL,14
-    LD (m_bh),HL
+    LD (m_by),A
     LD A,(m_sel)
     OR A
     JR NZ,mddr_norm
@@ -1779,16 +1496,8 @@ mddr_box:
     CALL m_text
     ; Players "P/M" at x=196
     LD A,(IX+0)
-    ADD A,'0'
-    LD (m_numbuf),A
-    LD A,'/'
-    LD (m_numbuf+1),A
-    LD A,(IX+1)
-    ADD A,'0'
-    LD (m_numbuf+2),A
-    XOR A
-    LD (m_numbuf+3),A
-    LD HL,m_numbuf
+    LD B,(IX+1)
+    CALL m_slash_str
     LD DE,196
     LD A,(m_by)
     ADD A,3
@@ -1831,18 +1540,9 @@ mddr_pms:
 m_draw_options:
     LD HL,str_hdr_opt
     CALL m_draw_header
-    ; Top settings panel (x=16, y=28, w=288, h=90)
-    LD HL,16
-    LD (m_bx),HL
-    LD HL,28
-    LD (m_by),HL
-    LD HL,288
-    LD (m_bw),HL
-    LD HL,90
-    LD (m_bh),HL
-    LD D,MC_PANEL
-    LD E,MC_BDR
-    CALL m_box
+    CALL m_box_i
+    DW 16, 28, 288, 90
+    DB MC_PANEL, MC_BDR
     ; 3 option rows: 0=MOUSE SPEED, 1=INVERT MOUSE, 2=SOUND VOLUME
     LD B,0
 mdo_row:
@@ -1854,70 +1554,28 @@ mdo_row:
     LD A,B
     CP 3
     JR C,mdo_row
-    ; Controls reference card (x=16, y=124, w=288, h=56)
-    LD HL,16
-    LD (m_bx),HL
-    LD HL,124
-    LD (m_by),HL
-    LD HL,288
-    LD (m_bw),HL
-    LD HL,56
-    LD (m_bh),HL
-    LD D,MC_PANEL
-    LD E,MC_BDR
-    CALL m_box
-    LD A,1
-    LD (m_scale),A
+    CALL m_box_i
+    DW 16, 124, 288, 56
+    DB MC_PANEL, MC_BDR
     LD A,MC_PANEL
-    LD (m_paper),A
-    LD HL,str_keys_hdr
-    LD DE,24
-    LD B,130
-    LD C,MC_GOLD
-    CALL m_text
-    LD HL,str_keys_1
-    LD DE,24
-    LD B,142
-    LD C,MC_TEXT
-    CALL m_text
-    LD HL,str_keys_2
-    LD DE,24
-    LD B,154
-    LD C,MC_TEXT
-    CALL m_text
-    LD HL,str_keys_3
-    LD DE,24
-    LD B,166
-    LD C,MC_TEXT
-    CALL m_text
-    ; SAVE + BACK button (item 3: x=88, y=186, w=144, h=28)
-    LD HL,88
-    LD (m_bx),HL
-    LD HL,186
-    LD (m_by),HL
-    LD HL,144
-    LD (m_bw),HL
-    LD HL,28
-    LD (m_bh),HL
-    LD A,(m_sel)
-    CP 3
-    JR Z,mdo_bk_sel
-    LD D,MC_BTN
-    LD E,MC_BDR
-    LD A,MC_BTN
-    LD (m_paper),A
-    LD C,MC_TEXT
-    JR mdo_bk_box
-mdo_bk_sel:
-    LD D,MC_SELBG
-    LD E,MC_BRED
-    LD A,MC_SELBG
-    LD (m_paper),A
-    LD C,MC_GOLD
-mdo_bk_box:
-    PUSH BC
-    CALL m_box
-    POP BC
+    CALL m_set_s1p
+    CALL m_text_i
+    DW str_keys_hdr, 24
+    DB 130, MC_GOLD
+    CALL m_text_i
+    DW str_keys_1, 24
+    DB 142, MC_TEXT
+    CALL m_text_i
+    DW str_keys_2, 24
+    DB 154, MC_TEXT
+    CALL m_text_i
+    DW str_keys_3, 24
+    DB 166, MC_TEXT
+    ; SAVE + BACK button (item 3)
+    CALL m_box_set
+    DW 88, 186, 144, 28
+    LD A,3
+    CALL m_btn_box
     LD A,2
     LD (m_scale),A
     LD HL,str_save_back
@@ -1925,62 +1583,32 @@ mdo_bk_box:
     LD B,192
     CALL m_text
     ; Footer
-    LD A,1
-    LD (m_scale),A
     LD A,MC_BG
-    LD (m_paper),A
-    LD HL,str_hint_opt
-    LD DE,44
-    LD B,222
-    LD C,MC_MUTED
-    JP m_text
+    CALL m_set_s1p
+    CALL m_text_i
+    DW str_hint_opt, 44
+    DB 222, MC_MUTED
+    RET
 
 ; m_draw_opt_row: draw Options row A (0..2).
 m_draw_opt_row:
     LD (m_tmp),A
-    ; y = 34 + A * 27
+    CALL m_box_set
+    DW 22, 0, 276, 24
+    LD A,(m_tmp)
     LD B,A
     ADD A,A
-    ADD A,B                   ; 3A
+    ADD A,B
     LD C,A
     ADD A,A
     ADD A,A
-    ADD A,A                   ; 24A
-    ADD A,C                   ; 27A
+    ADD A,A
+    ADD A,C
     ADD A,34
-    LD L,A
-    LD H,0
-    LD (m_by),HL
-    LD HL,22
-    LD (m_bx),HL
-    LD HL,276
-    LD (m_bw),HL
-    LD HL,24
-    LD (m_bh),HL
-    LD A,(m_tmp)
-    LD HL,m_sel
-    CP (HL)
-    JR Z,mdor_sel
-    LD D,MC_BTN
-    LD E,MC_BDR
-    LD A,MC_BTN
-    LD (m_paper),A
-    LD A,MC_TEXT
-    LD (m_ink),A
-    LD A,MC_WHITE
-    LD (m_val_ink),A
-    JR mdor_box
-mdor_sel:
-    LD D,MC_SELBG
-    LD E,MC_BRED
-    LD A,MC_SELBG
-    LD (m_paper),A
-    LD A,MC_WHITE
-    LD (m_ink),A
-    LD A,MC_GOLD
-    LD (m_val_ink),A
-mdor_box:
-    CALL m_box
+    LD (m_by),A
+    LD B,MC_TEXT
+    LD C,MC_WHITE
+    CALL m_row_box
     LD A,2
     LD (m_scale),A
     LD A,(m_tmp)
@@ -2057,23 +1685,12 @@ m_draw_header_sp:
     LD HL,str_hdr_sp
 m_draw_header:
     PUSH HL
-    LD HL,0
-    LD (m_rx),HL
-    LD (m_ry),HL
-    LD HL,320
-    LD (m_rw),HL
-    LD HL,22
-    LD (m_rh),HL
-    LD A,MC_PANEL
-    LD (m_rc),A
-    CALL m_rect
-    LD HL,21
-    LD (m_ry),HL
-    LD HL,1
-    LD (m_rh),HL
-    LD A,MC_RED
-    LD (m_rc),A
-    CALL m_rect
+    CALL m_rect_i
+    DW 0, 0, 320, 22
+    DB MC_PANEL
+    CALL m_rect_i
+    DW 0, 21, 320, 1
+    DB MC_RED
     LD A,2
     LD (m_scale),A
     LD A,MC_PANEL
@@ -2853,26 +2470,32 @@ mom_chk_click:
     JP Z,mom_join
     JP mom_options
 
-; --- Main menu mouse hit-test (x: 80..239, 4 buttons y = 74, 106, 138, 170, h=26) ---
+; --- Main menu & Multiplayer Hub mouse hit-test (x: 80..239, buttons y=74+32*i, h=26) ---
 mom_main:
+    LD D,128
+    CALL m_hit_btns
+    RET C
+    JP mok_main_act
+
+m_hit_btns:
     LD HL,(m_mx)
     LD A,H
     OR A
-    JR NZ,mom_none
+    JR NZ,mhb_no
     LD A,L
     CP 80
-    JR C,mom_none
+    JR C,mhb_no
     CP 240
-    JR NC,mom_none
+    JR NC,mhb_no
     LD A,(m_my)
     SUB 74
-    JR C,mom_none
-    CP 128
-    JR NC,mom_none
+    JR C,mhb_no
+    CP D
+    JR NC,mhb_no
     LD B,A
     AND 31
     CP 26
-    JR NC,mom_none
+    JR NC,mhb_no
     LD A,B
     RRCA
     RRCA
@@ -2880,20 +2503,26 @@ mom_main:
     RRCA
     RRCA
     AND 3
-    LD HL,m_sel
-    CP (HL)
-    JR Z,momm_same
-    LD (HL),A
-    LD A,1
-    LD (m_dirty),A
-momm_same:
+    CALL m_hover_sel
     LD A,(m_click)
     OR A
-    JR Z,mom_none
-    JP mok_main_act
+    JR Z,mhb_no
+    OR A
+    RET
+mhb_no:
+    XOR A
+    SCF
+    RET
 
 mom_none:
     XOR A
+    RET
+
+; m_mx_lt: CF = 1 if (m_mx) < DE.
+m_mx_lt:
+    LD HL,(m_mx)
+    OR A
+    SBC HL,DE
     RET
 
 ; --- Single Player mouse hit-test ---
@@ -2905,15 +2534,11 @@ mom_single:
     CP 212
     JR NC,mom_none
     ; Check x: Start (10..203) vs Back (212..309)
-    LD HL,(m_mx)
     LD DE,204
-    OR A
-    SBC HL,DE
+    CALL m_mx_lt
     JR C,moms_start_btn
-    LD HL,(m_mx)
     LD DE,212
-    OR A
-    SBC HL,DE
+    CALL m_mx_lt
     JR C,mom_none
     LD A,6
     CALL m_hover_sel
@@ -2922,12 +2547,8 @@ mom_single:
     RET Z
     JP mok_to_main
 moms_start_btn:
-    LD HL,(m_mx)
-    LD A,H
-    OR A
-    JR NZ,mom_none
-    LD A,L
-    CP 10
+    LD DE,10
+    CALL m_mx_lt
     JR C,mom_none
     LD A,5
     CALL m_hover_sel
@@ -2938,10 +2559,8 @@ moms_start_btn:
     RET
 moms_top:
     ; Click on preview card (x=10..149, y=28..175) cycles arena
-    LD HL,(m_mx)
     LD DE,150
-    OR A
-    SBC HL,DE
+    CALL m_mx_lt
     JR NC,moms_rows
     LD A,(m_click)
     OR A
@@ -2957,10 +2576,8 @@ moms_top:
     JP mok_dirty
 moms_rows:
     ; Right panel rows 0..4: x=162..303, y=34 + row*28 (h=24)
-    LD HL,(m_mx)
     LD DE,162
-    OR A
-    SBC HL,DE
+    CALL m_mx_lt
     JR C,mom_none
     LD A,(m_my)
     SUB 34
@@ -2989,10 +2606,8 @@ moms_rgot:
     OR A
     RET Z
     ; Left half of row (< 232) decrements, right half (>= 232) increments
-    LD HL,(m_mx)
     LD DE,232
-    OR A
-    SBC HL,DE
+    CALL m_mx_lt
     LD B,1
     JR NC,moms_adj
     LD B,-1
@@ -3003,35 +2618,9 @@ moms_adj:
 
 ; --- Multiplayer Hub mouse hit-test (x: 80..239, 3 buttons y=74, 106, 138, h=26) ---
 mom_multi:
-    LD HL,(m_mx)
-    LD A,H
-    OR A
-    JP NZ,mom_none
-    LD A,L
-    CP 80
-    JP C,mom_none
-    CP 240
-    JP NC,mom_none
-    LD A,(m_my)
-    SUB 74
-    JP C,mom_none
-    CP 96
-    JP NC,mom_none
-    LD B,A
-    AND 31
-    CP 26
-    JP NC,mom_none
-    LD A,B
-    RRCA
-    RRCA
-    RRCA
-    RRCA
-    RRCA
-    AND 3
-    CALL m_hover_sel
-    LD A,(m_click)
-    OR A
-    JP Z,mom_none
+    LD D,96
+    CALL m_hit_btns
+    RET C
     JP mokm_act
 
 ; --- Host Match Lobby mouse hit-test ---
@@ -3041,15 +2630,11 @@ mom_host:
     JR C,momh_rows
     CP 214
     JP NC,mom_none
-    LD HL,(m_mx)
     LD DE,204
-    OR A
-    SBC HL,DE
+    CALL m_mx_lt
     JR C,momh_start_btn
-    LD HL,(m_mx)
     LD DE,212
-    OR A
-    SBC HL,DE
+    CALL m_mx_lt
     JP C,mom_none
     LD A,7
     CALL m_hover_sel
@@ -3429,40 +3014,63 @@ prev_cross:
     DB 0xFF
 
 ; ===========================================================================
-; Menu State & Buffers (all inside startup overlay, freed when arena loads)
+; Menu State & Buffers (in STATE 0x6300..0x65FF, zeroed at startup and freed
+; when fh_setup clears STATE for the match)
 ; ===========================================================================
 
-m_screen:       DB 0
-m_sel:          DB 0
-m_dirty:        DB 0
-m_drawn:        DB 0
-m_old_pflags:   DB 0
-m_pflags:       DB 0
-m_mx:           DW 0
-m_my:           DW 0
-m_mx_prev:      DW 0
-m_my_prev:      DW 0
-m_mb:           DB 0
-m_mb_prev:      DB 0
-m_wheel:        DB 0
-m_moved:        DB 0
-m_click:        DB 0
-m_scale:        DB 2
-m_paper:        DB 0
-m_ink:          DB 5
-m_val_ink:      DB 6
-m_tmp:          DB 0
-m_rx:           DW 0
-m_ry:           DW 0
-m_rw:           DW 0
-m_rh:           DW 0
-m_rc:           DB 0
-m_bx:           DW 0
-m_by:           DW 0
-m_bw:           DW 0
-m_bh:           DW 0
-m_cmd:          DS 24,0
-m_numbuf:       DS 8,0
+M_BSS_START     EQU STATE
+m_screen        EQU M_BSS_START+0
+m_sel           EQU M_BSS_START+1
+m_dirty         EQU M_BSS_START+2
+m_drawn         EQU M_BSS_START+3
+m_old_pflags    EQU M_BSS_START+4
+m_pflags        EQU M_BSS_START+5
+m_mx            EQU M_BSS_START+6
+m_my            EQU M_BSS_START+8
+m_mx_prev       EQU M_BSS_START+10
+m_my_prev       EQU M_BSS_START+12
+m_mb            EQU M_BSS_START+14
+m_mb_prev       EQU M_BSS_START+15
+m_wheel         EQU M_BSS_START+16
+m_moved         EQU M_BSS_START+17
+m_click         EQU M_BSS_START+18
+m_scale         EQU M_BSS_START+19
+m_paper         EQU M_BSS_START+20
+m_ink           EQU M_BSS_START+21
+m_val_ink       EQU M_BSS_START+22
+m_tmp           EQU M_BSS_START+23
+m_rx            EQU M_BSS_START+24
+m_ry            EQU M_BSS_START+26
+m_rw            EQU M_BSS_START+28
+m_rh            EQU M_BSS_START+30
+m_rc            EQU M_BSS_START+32
+m_bx            EQU M_BSS_START+33
+m_by            EQU M_BSS_START+35
+m_bw            EQU M_BSS_START+37
+m_bh            EQU M_BSS_START+39
+m_cmd           EQU M_BSS_START+41      ; 24 bytes
+m_numbuf        EQU M_BSS_START+65      ; 8 bytes
+m_gl_status     EQU M_BSS_START+73
+m_gl_me         EQU M_BSS_START+74
+m_gl_cnt        EQU M_BSS_START+75
+m_gl_mask       EQU M_BSS_START+76
+m_gl_prev_cnt   EQU M_BSS_START+77
+m_gl_prev_st    EQU M_BSS_START+78
+m_join_sent     EQU M_BSS_START+79
+m_dir_cnt       EQU M_BSS_START+80
+m_dir_sel       EQU M_BSS_START+81
+m_dir_tot       EQU M_BSS_START+82
+m_dir_idx       EQU M_BSS_START+83
+m_dir_tick      EQU M_BSS_START+84
+m_dir_sig       EQU M_BSS_START+85      ; 2 bytes
+m_dir_tmp       EQU M_BSS_START+87      ; 4 bytes
+m_dir_buf       EQU M_BSS_START+91      ; 256 bytes
+m_host_addr     EQU M_BSS_START+347     ; 34 bytes
+m_join_addr     EQU M_BSS_START+381     ; 34 bytes
+m_msgbuf        EQU M_BSS_START+415     ; 64 bytes
+m_cfg_fcb       EQU M_BSS_START+479     ; 36 bytes
+m_cfg_buf       EQU M_BSS_START+515     ; 128 bytes
+M_BSS_END       EQU M_BSS_START+643
 ; ===========================================================================
 ; Game Link Lobby Helpers (Host / Join / Poll / Start Packet)
 ; ===========================================================================
@@ -4114,53 +3722,53 @@ msa_at:
     LD (HL),0
     RET
 
-m_gl_status:    DB 0
-m_gl_me:        DB 0
-m_gl_cnt:       DB 0
-m_gl_mask:      DB 0
-m_gl_prev_cnt:  DB 0xFF
-m_gl_prev_st:   DB 0xFF
-m_join_sent:    DB 0
-m_dir_cnt:      DB 0
-m_dir_sel:      DB 0
-m_dir_tot:      DB 0
-m_dir_idx:      DB 0
-m_dir_tick:     DB 0
-m_dir_sig:      DW 0xFFFF
-m_dir_tmp:      DS 4,0
-m_dir_buf:      DS 256,0
 m_match_name:   DB "FRAGHOLD",0,0,0,0,0,0,0,0
-m_host_addr:    DS 34,0
-m_join_addr:    DS 34,0
-m_msgbuf:       DS 64,0
+m_cfg_name:     DB 0,"FRAGHOLDCFG"
 fh_said_nolevel: DB "FRAGHOLD: no arena here (GREYKEEP.W3D ... CROSSWAY.W3D).",13,10,'$'
 fh_said_machine: DB "FRAGHOLD needs the full workstation.",13,10,'$'
 fh_said_busy:    DB "FRAGHOLD: a side process holds a compute unit; stop it first (PS, KILL).",13,10,'$'
-fh_said_tpa:     DB "FRAGHOLD needs the TPA up to C9FF (CP/M 2.9's full workstation).",13,10,'$'
+fh_said_tpa:     DB "FRAGHOLD needs the TPA up to A3FF.",13,10,'$'
 
-; fh_checks: FRAGHOLD's start (fh_start jumps here, on the shell's stack;
-; here, not there, so the units' job image stays below 8000h). Back to the
-; shell, saying why, when the system's BDOS entry (0006) is below STACK (the
-; engine's RAM and the stack, C000h-C9FFh, would overwrite the system; CP/M
-; 3.9's TPA ends at A3FFh), when this is not the full workstation, or when a
-; side process holds a compute unit (the engine takes all sixteen); else on
-; to fh_started on STACK.
+; fh_checks: FRAGHOLD's start (fh_start jumps here, on the shell's stack).
+; Back to the shell, saying why, when the system's BDOS entry (0006) is below
+; A400h (both CP/M 2.9 and CP/M 3.9 provide at least 0100h-A3FFh), when this
+; is not the full workstation, or when a side process holds a compute unit;
+; else saves e3d_job2_image to JOB_PAGE, switches to STACK (below 0x8000),
+; zeroes menu BSS in STATE, and jumps on to fh_started.
 fh_checks:
     LD HL,(6)
-    LD DE,STACK
+    LD DE,0xA400
     OR A
     SBC HL,DE
     LD DE,fh_said_tpa
     JP C,fh_say
-    LD SP,STACK
+    JP fh_keep_job            ; e3d_job2_image to JOB_PAGE, stackless; back on STACK
+fh_kept:
+    LD HL,M_BSS_START
+    LD DE,M_BSS_START+1
+    LD BC,M_BSS_END-M_BSS_START-1
+    LD (HL),0
+    LDIR
+    LD A,2
+    LD (m_scale),A
+    LD A,5
+    LD (m_ink),A
+    LD A,6
+    LD (m_val_ink),A
+    LD A,0xFF
+    LD (m_gl_prev_cnt),A
+    LD (m_gl_prev_st),A
+    LD HL,0xFFFF
+    LD (m_dir_sig),HL
+    LD HL,m_cfg_name
+    LD DE,m_cfg_fcb
+    LD BC,12
+    LDIR
     CALL e3d_probe
     JP C,fh_not_here
     CALL e3d_units_free
     LD DE,fh_said_busy
     JP C,fh_say
     JP fh_started
-m_cfg_fcb:      DB 0,"FRAGHOLDCFG",0,0,0,0
-                DS 20,0
-m_cfg_buf:      DS 128,0
 
 fh_menu_end:

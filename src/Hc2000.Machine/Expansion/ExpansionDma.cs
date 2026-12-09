@@ -113,6 +113,7 @@ public sealed partial class ExpansionDma
         public uint Count, Tag;
         public byte Direction;
         public byte[]? Data;
+        public byte[]? CachedTransferBuffer;
         public long Token, DueTick, LastTick;
         public X0DmaRefusal Refusal = X0DmaRefusal.None;
         public byte[] EndpointState = [];
@@ -228,10 +229,42 @@ public sealed partial class ExpansionDma
         return Status(cardId);
     }
 
+    internal X0DmaState StateOf(ushort cardId) => Find(cardId)?.State ?? X0DmaState.Idle;
+
+    internal void WriteDescriptorSpan(ushort cardId, ReadOnlySpan<byte> descriptor)
+    {
+        var c = Find(cardId);
+        if (c is null) return;
+        for (var i = 0; i < descriptor.Length; i++)
+        {
+            if (c.State != X0DmaState.Programming || c.StagingCount == DescriptorBytes)
+                c.Refusal = X0DmaRefusal.InvalidState;
+            else
+            {
+                c.Staging[c.StagingCount++] = descriptor[i];
+                c.Refusal = X0DmaRefusal.None;
+            }
+        }
+    }
+
+    internal X0DmaState TriggerState(ushort cardId, X0DmaTrigger action, long masterTick)
+    {
+        var c = Find(cardId);
+        if (c is null) return X0DmaState.Idle;
+        ApplyTrigger(c, action, masterTick);
+        return c.State;
+    }
+
     public X0DmaStatus Trigger(ushort cardId, X0DmaTrigger action, long masterTick)
     {
         var c = Find(cardId);
         if (c is null) return new(X0DmaState.Idle, X0DmaRefusal.UnknownCard, 0, 0, 0);
+        ApplyTrigger(c, action, masterTick);
+        return Status(cardId);
+    }
+
+    private void ApplyTrigger(Channel c, X0DmaTrigger action, long masterTick)
+    {
         switch (action)
         {
             case X0DmaTrigger.Begin:
@@ -255,6 +288,8 @@ public sealed partial class ExpansionDma
             case X0DmaTrigger.Acknowledge:
                 if (c.State is X0DmaState.Done or X0DmaState.Error or X0DmaState.Cancelled or X0DmaState.TooLate)
                 {
+                    if (c.Data is { Length: > 0 } prev && c.Direction == X0DmaDirection.RamToCard)
+                        c.CachedTransferBuffer = prev;
                     c.State = X0DmaState.Idle; c.Data = null; c.Refusal = X0DmaRefusal.None;
                     c.StagingCount = 0; c.HasRecord = false; c.Token = 0;
                 }
@@ -264,7 +299,6 @@ public sealed partial class ExpansionDma
                 c.Refusal = X0DmaRefusal.InvalidState;
                 break;
         }
-        return Status(cardId);
     }
 
     private void Start(Channel c, long masterTick)
@@ -296,12 +330,20 @@ public sealed partial class ExpansionDma
             return;
         }
         // Overlap with every outstanding admitted range, both directions, all cards.
-        foreach (var other in channels.Where(o => o != c && o.State == X0DmaState.Queued))
+        long tail = masterTick;
+        var hasScheduledActive = false;
+        for (var i = 0; i < channels.Count; i++)
+        {
+            var other = channels[i];
+            if (other == c || other.State != X0DmaState.Queued) continue;
             if (RangesOverlap(page, offset, count, other.Page, other.Offset, other.Count))
             {
                 Fail(c, X0DmaRefusal.RangeOverlap, tag);
                 return;
             }
+            if (other.DueTick > tail) tail = other.DueTick;
+            if (other.Token != 0) hasScheduledActive = true;
+        }
         if (!MatchesIdentity(c))
         {
             Fail(c, X0DmaRefusal.StaleEndpoint, tag);
@@ -318,8 +360,6 @@ public sealed partial class ExpansionDma
             return;
         }
         var delay = Delay(count);
-        var tail = channels.Where(other => other.State == X0DmaState.Queued)
-            .Select(other => other.DueTick).DefaultIfEmpty(masterTick).Max();
         var start = Math.Max(masterTick, tail);
         if (start > long.MaxValue - delay)
         {
@@ -343,9 +383,25 @@ public sealed partial class ExpansionDma
                 return;
             }
             reserved = true;
-            data = s[1] == X0DmaDirection.RamToCard
-                ? memory.ExpansionArenaSpan(page, offset, checked((int)count)).ToArray()
-                : c.Endpoint.CaptureSource(count);
+            if (s[1] == X0DmaDirection.RamToCard)
+            {
+                var len = checked((int)count);
+                var src = memory.ExpansionArenaSpan(page, offset, len);
+                if (c.CachedTransferBuffer is { } cached && cached.Length == len)
+                {
+                    data = cached;
+                    c.CachedTransferBuffer = null;
+                }
+                else
+                {
+                    data = new byte[len];
+                }
+                src.CopyTo(data);
+            }
+            else
+            {
+                data = c.Endpoint.CaptureSource(count);
+            }
             if (data?.Length != (int)count)
             {
                 c.Endpoint.CancelReservation();
@@ -361,11 +417,10 @@ public sealed partial class ExpansionDma
         }
         c.HasRecord = true; c.Page = page; c.PageEpoch = pageEpoch; c.Offset = offset; c.Count = count; c.Tag = tag;
         c.Direction = s[1]; c.Data = data; c.DueTick = due; c.LastTick = masterTick; c.Settled = false;
-        c.EndpointState = c.Endpoint.CaptureSnapshotState();
         c.Token = 0;
         c.State = X0DmaState.Queued;
         c.Refusal = X0DmaRefusal.None;
-        if (!channels.Any(other => other != c && other.State == X0DmaState.Queued && other.Token != 0))
+        if (!hasScheduledActive)
             ScheduleActive(c, due);
     }
 
@@ -444,7 +499,13 @@ public sealed partial class ExpansionDma
             return;
         }
         // One atomic segment commit at the ordered completion event.
-        if (c.Direction == X0DmaDirection.RamToCard) c.Endpoint.Commit(c.Data);
+        if (c.Direction == X0DmaDirection.RamToCard)
+        {
+            var data = c.Data;
+            c.Endpoint.Commit(data);
+            if (c.Endpoint is ExpansionX3DmaEndpoint or ExpansionX2Upload)
+                c.CachedTransferBuffer = data;
+        }
         else
         {
             memory.ExpansionArenaCopy(c.Page, c.Offset, c.Data);

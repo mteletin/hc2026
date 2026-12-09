@@ -56,10 +56,10 @@ public sealed class OpenAiChatModel : IAgentModel, IDisposable
     private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(10), IdleTimeout = TimeSpan.FromSeconds(120);
     private readonly Uri endpoint;
     private readonly string? key;
-    private readonly bool thinking;
+    private readonly bool? thinking;
     private readonly HttpClient http;
 
-    public OpenAiChatModel(Uri endpoint, string model, string? key, OutboundGateway gateway, bool thinking = false)
+    public OpenAiChatModel(Uri endpoint, string model, string? key, OutboundGateway gateway, bool? thinking = null)
     {
         ArgumentNullException.ThrowIfNull(gateway);
         this.endpoint = new Uri(endpoint.ToString().TrimEnd('/') + "/chat/completions");
@@ -189,8 +189,9 @@ public sealed class OpenAiChatModel : IAgentModel, IDisposable
             ["stream"] = true,
             ["stream_options"] = new JsonObject { ["include_usage"] = true },
             ["max_tokens"] = call.MaxTokens,
-            ["chat_template_kwargs"] = new JsonObject { ["enable_thinking"] = thinking },
         };
+        if (thinking is { } enableThinking)
+            body["chat_template_kwargs"] = new JsonObject { ["enable_thinking"] = enableThinking };
         if (call.Tools.Count > 0)
             body["tools"] = new JsonArray(call.Tools.Select(tool => (JsonNode)new JsonObject
             {

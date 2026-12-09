@@ -402,13 +402,14 @@ public sealed partial class ExpansionFrontierDriver
         if (!scheduler.TryPeekNextTime(out var next)) { SynchronizeChanged(); return false; }
         next = CapAtFlights(next);
         var start = main.TStates;
+        var haltT = (long)main.HaltCycleTStates;
         // The largest n whose n-th halt cycle still ends strictly before the next event.
         long low = 0, high = 1;
-        while (mapper.ExactTimeAt(checked(start + 4 * high)) < next) { low = high; high = checked(high * 2); }
+        while (mapper.ExactTimeAt(checked(start + haltT * high)) < next) { low = high; high = checked(high * 2); }
         while (high - low > 1)
         {
             var mid = low + (high - low) / 2;
-            if (mapper.ExactTimeAt(checked(start + 4 * mid)) < next) low = mid; else high = mid;
+            if (mapper.ExactTimeAt(checked(start + haltT * mid)) < next) low = mid; else high = mid;
         }
         if (low < 2) { SynchronizeChanged(); return false; }
         main.SkipHaltCycles(low);

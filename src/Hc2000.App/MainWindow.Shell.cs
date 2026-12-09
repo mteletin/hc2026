@@ -383,7 +383,7 @@ public partial class MainWindow
     // user has pinned it open. A window that starts narrow is collapsed up front in the ctor.
     private void HandleWindowWidthChanged(double width)
     {
-        if (lastWindowWidth >= RailAutoCollapseWidth && width < RailAutoCollapseWidth && !railUserPinned)
+        if (lastWindowWidth >= RailAutoCollapseWidth && width < RailAutoCollapseWidth && !railUserPinned && !prestart.IsVisible)
             railOpen = false;
         lastWindowWidth = width;
         UpdateRailPanelWidth();

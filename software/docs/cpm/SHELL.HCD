@@ -204,7 +204,7 @@ USER and DIR. CP/M 3's programs are reached past it:
 - by their own longer names, ERASE and RENAME;
 - for DIR, with an option in brackets, which runs CP/M 3's DIR (LST).
 
-The 3.9 C: has 2.9's folders, and these files:
+The 3.9 C: has 2.9's folders and 2.9's programs that run on 3.9, each in the folder 2.9 has it in:
 
 | folder | what is there |
 |---|---|
@@ -212,28 +212,35 @@ The 3.9 C: has 2.9's folders, and these files:
 |   | boot screen BOOTSCR.SYS, FOLDERS.CFG), LST, |
 |   | DEVICE, CP/M 3's own programs (above), and |
 |   | CP/NET's NETINST, NETLOGIN, NETMAP |
-| /bin | AGENT, CURL, FM, FOLDERS, HCASM, HCWLD, MAPED, |
-|      | MKDIR, PROC, READ, RMDIR, SPRITE, SSH, SYSINFO, |
-|      | THEME, TPC, TPE, TRACKER, WEB, XJOB |
+| /bin | the house tools as on 2.9 (AGENT, FM, HCASM, |
+|      | READ, WEB and JSRUN.BIN, HCWLD, SPRITE, MAPED, |
+|      | MOUSE, EZRUN ...), and D, DDT, LOAD, MBASIC |
 | /sbin | BOOTSCR, NETX6 |
-| /prog/aud | TRACKER's DEMO4.MOD and DEMO6.XM |
-| /prog/games | ROOM with its worlds (ROOM, HOUSE, KEEP, |
-|             | LOOK), TAG3D with its own, and WORLD |
+| /src | the house sources as on 2.9 |
+| /prog | the classic programs: Turbo Pascal, dBASE |
+|       | II, WordStar, M80, MAC, RMAC, ZSID, the |
+|       | archivers ... |
+| /prog/c | BDS C with its library and samples |
+| /prog/pas | Turbo Pascal's samples, READ's source |
+| /prog/fm | the FM tracker programs and sources |
+| /prog/aud | TRACKER's songs, MUSIC and its parts |
+| /prog/games | FRAGHOLD and its five arenas, ROOM, TAG3D, |
+|             | WORLD, LINKARNA and the Pascal games |
 
-FM, READ and WEB are the same programs as on 2.9: they keep their lists and tables in paged RAM,
-so they fit either system's memory. READ alone opens the index in D:/docs; with only the 3.9 C:,
-READ NAME.HCD opens a document of the current folder.
+The 3.9 workstation also has a D: of its own, as 2.9's: the documents in D:/docs and the house's
+library in D:/lib. FM, READ, WEB and FRAGHOLD are the same programs as on 2.9: they keep their
+lists, tables or level in paged RAM, so they fit either system's memory. READ alone opens the index
+in D:/docs.
 
 Not there, and why:
 - CCP and SHELL: on 3.9 this shell is CP/M 3's command line itself, with no classic one to switch to.
 - UPDATE, TAPEINIT, MFMT, HDFMT, DRVSEL and X2INST: they set up CP/M 2.2's BIOS (its drives, M:,
 the tape volume, the VGA console); CP/M 3.9's BIOS does all of that itself.
-- The CP/M 2.2 programs of 2.9's C: (PIP, STAT, D, DDT, LOAD, MBASIC, SUBMIT, XSUB): CP/M 3's own
-PIP, SUBMIT, SID, SHOW, SET and HEXCOM take their place; STAT, LOAD and XSUB are CP/M 2.2's own. D,
-DDT and MBASIC run on 3.9 from any disk (MBASIC with the X4 card's glue).
-
-Not there yet:
-- FRAGHOLD: it is larger than 3.9's programs' memory itself (41 KiB); CP/M 3 says it cannot load it.
+- CP/M 2.2's PIP, STAT, SUBMIT and XSUB: CP/M 3's own PIP, SUBMIT, GET, PUT, SET and SHOW take
+their place (on the path before them, 2.2's PIP and SUBMIT would hide CP/M 3's).
+- The tools that write a CP/M 2.2 system or format through its BIOS (SYSGEN, GETSYS, PUTSYS, FORMAT,
+FBAD, DU, ALLOC, REST, FREST) and the old machines' folders /prog/cpm1, /prog/z80, /prog/hc98.
+- The classic manuals of 2.9's C:/docs: the 16 KiB blocks of 3.9's C: keep its room for programs.
 
 ## Run and come back
 A program can run any command on the machine and get its output back, which is how the machine's

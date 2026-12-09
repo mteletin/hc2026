@@ -11,7 +11,7 @@ namespace Hc2000.Z80.Turbo;
 /// </summary>
 public sealed class TurboCompiler
 {
-    private const int MaxBlockInstructions = 64;
+    private const int MaxBlockInstructions = 96;
     private const int MaxSharedTemplates = 32768;
 
     private const int RegA = 1 << 0;
@@ -33,6 +33,9 @@ public sealed class TurboCompiler
     {
         public required ushort EntryPC;
         public required byte EndPageIndex;
+        public bool HasExtraPages;
+        public byte ExtraPage0;
+        public byte ExtraPage1;
         public required byte[] CodeBytes;
         public required TurboBlockRunner Runner;
         public required int MaxCycles;
@@ -43,13 +46,46 @@ public sealed class TurboCompiler
         public CompiledTemplate? Next;
     }
 
+    private readonly struct MemLocals(LocalBuilder pages)
+    {
+        public readonly LocalBuilder Pages = pages;
+    }
+
+    private sealed class LeafCallSite
+    {
+        public ushort CallPc;
+        public ushort RetPc;
+        public ushort TargetPc;
+        public ushort BodyStartPc;
+        public int TrampolineCycles;
+        public int TrampolineInstrs;
+        public byte[] SignatureBytes = [];
+        public int BodyInstrs;
+        public bool HasCondRetEpilogue;
+        public int CondRetCc;
+        public byte EpilogueOp;
+        public bool HasSplitBranch;
+        public int SplitBranchCc;
+        public bool SplitBranchIsJr;
+        public ushort SplitAltPc;
+        public int SplitMainInstrs;
+        public int SplitAltInstrs;
+        public byte Page0;
+        public byte Page1;
+        public bool HasPortOp;
+    }
+
     private static readonly ConcurrentDictionary<ulong, CompiledTemplate> SharedTemplates = new();
     private static readonly object[] CompileLocks = Enumerable.Range(0, 64).Select(_ => new object()).ToArray();
 
     private static readonly MethodInfo PagesRead = typeof(PagedMemory).GetMethod(nameof(PagedMemory.Read), [typeof(ushort)])!;
+    private static readonly MethodInfo PagesReadConst = typeof(PagedMemory).GetMethod(nameof(PagedMemory.ReadConst), [typeof(int), typeof(int)])!;
     private static readonly MethodInfo PagesReadWord = typeof(PagedMemory).GetMethod(nameof(PagedMemory.ReadWord), [typeof(ushort)])!;
+    private static readonly MethodInfo PagesReadWordConst = typeof(PagedMemory).GetMethod(nameof(PagedMemory.ReadWordConst), [typeof(int), typeof(int)])!;
     private static readonly MethodInfo PagesWrite = typeof(PagedMemory).GetMethod(nameof(PagedMemory.Write), [typeof(ushort), typeof(byte)])!;
+    private static readonly MethodInfo PagesWriteConst = typeof(PagedMemory).GetMethod(nameof(PagedMemory.WriteConst), [typeof(int), typeof(int), typeof(ushort), typeof(byte)])!;
     private static readonly MethodInfo PagesWriteWord = typeof(PagedMemory).GetMethod(nameof(PagedMemory.WriteWord), [typeof(ushort), typeof(ushort)])!;
+    private static readonly MethodInfo PagesWriteWordConst = typeof(PagedMemory).GetMethod(nameof(PagedMemory.WriteWordConst), [typeof(int), typeof(int), typeof(ushort), typeof(ushort)])!;
     private static readonly MethodInfo FastLdirMethod = typeof(TurboHelper).GetMethod(nameof(TurboHelper.FastLdir), [typeof(TurboContext), typeof(ushort), typeof(ushort)])!;
     private static readonly MethodInfo FastLddrMethod = typeof(TurboHelper).GetMethod(nameof(TurboHelper.FastLddr), [typeof(TurboContext), typeof(ushort), typeof(ushort)])!;
     private static readonly MethodInfo FastCpirMethod = typeof(TurboHelper).GetMethod(nameof(TurboHelper.FastCpir), [typeof(TurboContext), typeof(ushort), typeof(ushort)])!;
@@ -81,6 +117,15 @@ public sealed class TurboCompiler
     private static readonly FieldInfo CtxFField = typeof(TurboContext).GetField(nameof(TurboContext.F))!;
     private static readonly FieldInfo CtxPagesField = typeof(TurboContext).GetField(nameof(TurboContext.Pages))!;
     private static readonly FieldInfo CtxPortsField = typeof(TurboContext).GetField(nameof(TurboContext.Ports))!;
+    private static readonly FieldInfo CtxCodePagesField = typeof(TurboContext).GetField(nameof(TurboContext.CodePages))!;
+    private static readonly FieldInfo CtxBlocksField = typeof(TurboContext).GetField(nameof(TurboContext.Blocks))!;
+    private static readonly FieldInfo PagesRamField = typeof(PagedMemory).GetField(nameof(PagedMemory.Ram))!;
+    private static readonly FieldInfo PagesBasesField = typeof(PagedMemory).GetField(nameof(PagedMemory.Bases))!;
+    private static readonly FieldInfo PagesWritableField = typeof(PagedMemory).GetField(nameof(PagedMemory.Writable))!;
+    private static readonly FieldInfo PagesLogUndoField = typeof(PagedMemory).GetField(nameof(PagedMemory.LogUndo))!;
+    private static readonly FieldInfo PagesMathField = typeof(PagedMemory).GetField(nameof(PagedMemory.Math))!;
+    private static readonly MethodInfo MathReadFastMethod = typeof(UnitMathState).GetMethod(nameof(UnitMathState.ReadFast), [typeof(UnitMathState)])!;
+    private static readonly MethodInfo MathWriteFastMethod = typeof(UnitMathState).GetMethod(nameof(UnitMathState.WriteFast), [typeof(UnitMathState), typeof(ushort), typeof(byte), typeof(PagedMemory)])!;
     private static readonly FieldInfo CtxTStatesField = typeof(TurboContext).GetField(nameof(TurboContext.TStates))!;
     private static readonly FieldInfo CtxTStatesLimitField = typeof(TurboContext).GetField(nameof(TurboContext.TStatesLimit))!;
     private static readonly FieldInfo CtxInstructionsRanField = typeof(TurboContext).GetField(nameof(TurboContext.InstructionsRan))!;
@@ -119,58 +164,270 @@ public sealed class TurboCompiler
     private static bool IsInCodePages(int page, byte pageIndex, byte maxPageIndex) =>
         page == pageIndex || page == maxPageIndex;
 
-    private static bool CanInlineSkipBody(ushort startPc, ushort skipPc, byte pageIndex, byte maxPageIndex, PagedMemory pages, int remainingSlots)
+    private static bool CanInlineForwardTo(ushort startPc, ushort targetPc, ushort entryPc, byte pageIndex, byte maxPageIndex, PagedMemory pages, int remainingBudget, out ushort maxGoalPc)
     {
-        if (skipPc <= startPc || (skipPc - startPc) > 24) return false;
-        if (!IsInCodePages(skipPc >> 8, pageIndex, maxPageIndex)) return false;
+        maxGoalPc = targetPc;
+        if (targetPc <= startPc || (targetPc - startPc) > 160) return false;
+        if (!IsInCodePages(targetPc >> 8, pageIndex, maxPageIndex)) return false;
+        if (targetPc < entryPc || (targetPc - entryPc) > 480) return false;
+        var goalPc = targetPc;
+        Span<ushort> seenTargets = stackalloc ushort[16];
+        var seenCount = 0;
+        seenTargets[seenCount++] = targetPc;
         var p = startPc;
         var count = 0;
-        while (p < skipPc && count < remainingSlots)
+        while (p < goalPc && count < remainingBudget)
         {
+            if (!IsInCodePages(p >> 8, pageIndex, maxPageIndex) || p < entryPc || (p - entryPc) > 480) return false;
             var op = pages.Read(p);
             int len;
             if (op == 0xCB)
             {
-                var cb = pages.Read(unchecked((ushort)(p + 1)));
-                if ((cb & 7) == 6) return false;
                 len = 2;
             }
             else if (op == 0xED)
             {
                 var ed = pages.Read(unchecked((ushort)(p + 1)));
-                if (ed is 0x42 or 0x52 or 0x62 or 0x72 or 0x4A or 0x5A or 0x6A or 0x7A or 0x44)
-                    len = 2;
-                else
+                var x = ed >> 6;
+                var y = (ed >> 3) & 7;
+                var z = ed & 7;
+                if (x == 1)
+                {
+                    if (z is 0 or 1 or 2 or 4 or 6 or 7) len = 2;
+                    else if (z == 3)
+                    {
+                        var nn = pages.ReadWord(unchecked((ushort)(p + 2)));
+                        if ((y & 1) == 0 && (IsInCodePages(nn >> 8, pageIndex, maxPageIndex) || IsInCodePages(unchecked((ushort)(nn + 1)) >> 8, pageIndex, maxPageIndex)))
+                            return false;
+                        len = 4;
+                    }
+                    else return false; // RETN/RETI
+                }
+                else if (ed is 0xA0 or 0xA8 or 0xA1 or 0xA9) len = 2;
+                else return false; // LDIR/LDDR/CPIR/CPDR/INIR/...
+            }
+            else if (op is 0xDD or 0xFD)
+            {
+                var op2 = pages.Read(unchecked((ushort)(p + 1)));
+                if (!IsSupportedIndexOp2(op2) || op2 == 0xE9) return false;
+                if (op2 is 0x21 or 0x2A or 0x36 or 0xCB) len = 4;
+                else if (op2 == 0x22)
+                {
+                    var nn = pages.ReadWord(unchecked((ushort)(p + 2)));
+                    if (IsInCodePages(nn >> 8, pageIndex, maxPageIndex) || IsInCodePages(unchecked((ushort)(nn + 1)) >> 8, pageIndex, maxPageIndex))
+                        return false;
+                    len = 4;
+                }
+                else if (op2 is 0x34 or 0x35 ||
+                    (op2 is >= 0x40 and <= 0x7F && ((op2 & 7) == 6 || ((op2 >> 3) & 7) == 6)) ||
+                    (op2 is >= 0x80 and <= 0xBF && (op2 & 7) == 6))
+                    len = 3;
+                else len = 2;
+            }
+            else if (op is 0x76 or 0xDB or 0xD3 or 0xE9 or 0x10 or 0xCD or 0xC9
+                || (op & 0xC7) == 0xC4 || (op & 0xC7) == 0xC0 || (op & 0xC7) == 0xC7)
+            {
+                return false;
+            }
+            else if (op is 0x20 or 0x28 or 0x30 or 0x38)
+            {
+                var off = (sbyte)pages.Read(unchecked((ushort)(p + 1)));
+                var nextPc = unchecked((ushort)(p + 2));
+                var subTarget = unchecked((ushort)(nextPc + off));
+                if (off <= 0 || subTarget <= nextPc || (subTarget - startPc) > 160 ||
+                    !IsInCodePages(subTarget >> 8, pageIndex, maxPageIndex) || (subTarget - entryPc) > 480)
                     return false;
-            }
-            else if (op is 0x00 or 0x0A or 0x1A or 0x03 or 0x13 or 0x23 or 0x33 or 0x0B or 0x1B or 0x2B or 0x3B
-                or 0xEB or 0xD9 or 0x08 or 0xF9 or 0x09 or 0x19 or 0x29 or 0x39
-                or 0x07 or 0x0F or 0x17 or 0x1F or 0x27 or 0x2F or 0x37 or 0x3F
-                or 0xC1 or 0xD1 or 0xE1 or 0xF1 or 0xC5 or 0xD5 or 0xE5 or 0xF5
-                or 0x04 or 0x0C or 0x14 or 0x1C or 0x24 or 0x2C or 0x3C
-                or 0x05 or 0x0D or 0x15 or 0x1D or 0x25 or 0x2D or 0x3D
-                or (>= 0x80 and <= 0xBF)
-                or (>= 0x40 and <= 0x6F) or (>= 0x78 and <= 0x7F))
-            {
-                len = 1;
-            }
-            else if (op is 0x06 or 0x0E or 0x16 or 0x1E or 0x26 or 0x2E or 0x3E
-                or 0xC6 or 0xCE or 0xD6 or 0xDE or 0xE6 or 0xEE or 0xF6 or 0xFE)
-            {
+                if (!HasPendingTarget(seenTargets, seenCount, subTarget))
+                {
+                    if (seenCount >= seenTargets.Length) return false;
+                    seenTargets[seenCount++] = subTarget;
+                }
+                if (subTarget > goalPc) goalPc = subTarget;
                 len = 2;
+            }
+            else if ((op & 0xC7) == 0xC2)
+            {
+                var nextPc = unchecked((ushort)(p + 3));
+                var subTarget = pages.ReadWord(unchecked((ushort)(p + 1)));
+                if (subTarget <= nextPc || (subTarget - startPc) > 160 ||
+                    !IsInCodePages(subTarget >> 8, pageIndex, maxPageIndex) || (subTarget - entryPc) > 480)
+                    return false;
+                if (!HasPendingTarget(seenTargets, seenCount, subTarget))
+                {
+                    if (seenCount >= seenTargets.Length) return false;
+                    seenTargets[seenCount++] = subTarget;
+                }
+                if (subTarget > goalPc) goalPc = subTarget;
+                len = 3;
+            }
+            else if (op == 0x18)
+            {
+                var off = (sbyte)pages.Read(unchecked((ushort)(p + 1)));
+                var nextPc = unchecked((ushort)(p + 2));
+                var joinPc = unchecked((ushort)(nextPc + off));
+                if (off <= 0 || joinPc <= nextPc || (joinPc - startPc) > 160 ||
+                    !IsInCodePages(joinPc >> 8, pageIndex, maxPageIndex) || (joinPc - entryPc) > 480)
+                    return false;
+                if (!HasPendingTarget(seenTargets, seenCount, nextPc)) return false;
+                if (!HasPendingTarget(seenTargets, seenCount, joinPc))
+                {
+                    if (seenCount >= seenTargets.Length) return false;
+                    seenTargets[seenCount++] = joinPc;
+                }
+                if (joinPc > goalPc) goalPc = joinPc;
+                len = 2;
+            }
+            else if (op == 0xC3)
+            {
+                var nextPc = unchecked((ushort)(p + 3));
+                var joinPc = pages.ReadWord(unchecked((ushort)(p + 1)));
+                if (joinPc <= nextPc || (joinPc - startPc) > 160 ||
+                    !IsInCodePages(joinPc >> 8, pageIndex, maxPageIndex) || (joinPc - entryPc) > 480)
+                    return false;
+                if (!HasPendingTarget(seenTargets, seenCount, nextPc)) return false;
+                if (!HasPendingTarget(seenTargets, seenCount, joinPc))
+                {
+                    if (seenCount >= seenTargets.Length) return false;
+                    seenTargets[seenCount++] = joinPc;
+                }
+                if (joinPc > goalPc) goalPc = joinPc;
+                len = 3;
+            }
+            else if (op is 0x32 or 0x22)
+            {
+                var nn = pages.ReadWord(unchecked((ushort)(p + 1)));
+                if (IsInCodePages(nn >> 8, pageIndex, maxPageIndex) || (op == 0x22 && IsInCodePages(unchecked((ushort)(nn + 1)) >> 8, pageIndex, maxPageIndex)))
+                    return false;
+                len = 3;
             }
             else if (op is 0x01 or 0x11 or 0x21 or 0x31 or 0x3A or 0x2A)
             {
                 len = 3;
             }
+            else if (op is 0x06 or 0x0E or 0x16 or 0x1E or 0x26 or 0x2E or 0x3E or 0x36
+                or 0xC6 or 0xCE or 0xD6 or 0xDE or 0xE6 or 0xEE or 0xF6 or 0xFE)
+            {
+                len = 2;
+            }
             else
             {
-                return false;
+                len = 1;
             }
             p = unchecked((ushort)(p + len));
             count++;
         }
-        return p == skipPc && count > 0;
+        maxGoalPc = goalPc;
+        return p == goalPc && count > 0;
+    }
+
+    private static bool HasPendingTarget(ReadOnlySpan<ushort> targets, int count, ushort pc)
+    {
+        for (var i = 0; i < count; i++)
+            if (targets[i] == pc) return true;
+        return false;
+    }
+
+    private static void AddPendingTarget(Span<ushort> targets, ref int count, ushort target)
+    {
+        for (var i = 0; i < count; i++)
+            if (targets[i] == target) return;
+        if (count < targets.Length) targets[count++] = target;
+    }
+
+    private static bool RemovePendingTarget(Span<ushort> targets, ref int count, ushort pc)
+    {
+        for (var i = 0; i < count; i++)
+        {
+            if (targets[i] == pc)
+            {
+                targets[i] = targets[--count];
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool CanTraceForwardSkipToLoop(ushort skipTargetPc, ushort entryPc, byte pageIndex, byte maxPageIndex,
+        PagedMemory pages, ReadOnlySpan<ushort> priorPcs, ReadOnlySpan<bool> priorInOpen, int remainingBudget)
+    {
+        if (!IsInCodePages(skipTargetPc >> 8, pageIndex, maxPageIndex) || skipTargetPc < entryPc || (skipTargetPc - entryPc) > 480)
+            return false;
+        var p = skipTargetPc;
+        var steps = 0;
+        var limit = Math.Min(16, remainingBudget);
+        while (steps < limit)
+        {
+            if (!IsInCodePages(p >> 8, pageIndex, maxPageIndex) || p < entryPc || (p - entryPc) > 480)
+                return false;
+            var op = pages.Read(p);
+            if (op == 0x10 || op is 0x20 or 0x28 or 0x30 or 0x38 || op == 0x18)
+            {
+                var off = (sbyte)pages.Read(unchecked((ushort)(p + 1)));
+                var target = unchecked((ushort)(p + 2 + off));
+                for (var k = 0; k < priorPcs.Length; k++)
+                    if (!priorInOpen[k] && priorPcs[k] == target) return true;
+                return false;
+            }
+            if ((op & 0xC7) == 0xC2 || op == 0xC3)
+            {
+                var target = pages.ReadWord(unchecked((ushort)(p + 1)));
+                for (var k = 0; k < priorPcs.Length; k++)
+                    if (!priorInOpen[k] && priorPcs[k] == target) return true;
+                return false;
+            }
+            int len;
+            if (op == 0xCB) len = 2;
+            else if (op == 0xED)
+            {
+                var ed = pages.Read(unchecked((ushort)(p + 1)));
+                var x = ed >> 6; var y = (ed >> 3) & 7; var z = ed & 7;
+                if (x == 1 && z is 0 or 1 or 2 or 4 or 6 or 7) len = 2;
+                else if (x == 1 && z == 3)
+                {
+                    var nn = pages.ReadWord(unchecked((ushort)(p + 2)));
+                    if ((y & 1) == 0 && (IsInCodePages(nn >> 8, pageIndex, maxPageIndex) || IsInCodePages(unchecked((ushort)(nn + 1)) >> 8, pageIndex, maxPageIndex)))
+                        return false;
+                    len = 4;
+                }
+                else if (ed is 0xA0 or 0xA8 or 0xA1 or 0xA9) len = 2;
+                else return false;
+            }
+            else if (op is 0xDD or 0xFD)
+            {
+                var op2 = pages.Read(unchecked((ushort)(p + 1)));
+                if (!IsSupportedIndexOp2(op2) || op2 == 0xE9) return false;
+                if (op2 is 0x21 or 0x2A or 0x36 or 0xCB) len = 4;
+                else if (op2 == 0x22)
+                {
+                    var nn = pages.ReadWord(unchecked((ushort)(p + 2)));
+                    if (IsInCodePages(nn >> 8, pageIndex, maxPageIndex) || IsInCodePages(unchecked((ushort)(nn + 1)) >> 8, pageIndex, maxPageIndex))
+                        return false;
+                    len = 4;
+                }
+                else if (op2 is 0x34 or 0x35 ||
+                    (op2 is >= 0x40 and <= 0x7F && ((op2 & 7) == 6 || ((op2 >> 3) & 7) == 6)) ||
+                    (op2 is >= 0x80 and <= 0xBF && (op2 & 7) == 6))
+                    len = 3;
+                else len = 2;
+            }
+            else if (op is 0x76 or 0xDB or 0xD3 or 0xE9 or 0xCD or 0xC9
+                || (op & 0xC7) == 0xC4 || (op & 0xC7) == 0xC0 || (op & 0xC7) == 0xC7)
+                return false;
+            else if (op is 0x32 or 0x22)
+            {
+                var nn = pages.ReadWord(unchecked((ushort)(p + 1)));
+                if (IsInCodePages(nn >> 8, pageIndex, maxPageIndex) || (op == 0x22 && IsInCodePages(unchecked((ushort)(nn + 1)) >> 8, pageIndex, maxPageIndex)))
+                    return false;
+                len = 3;
+            }
+            else if (op is 0x01 or 0x11 or 0x21 or 0x31 or 0x3A or 0x2A) len = 3;
+            else if (op is 0x06 or 0x0E or 0x16 or 0x1E or 0x26 or 0x2E or 0x3E or 0x36
+                or 0xC6 or 0xCE or 0xD6 or 0xDE or 0xE6 or 0xEE or 0xF6 or 0xFE) len = 2;
+            else len = 1;
+            p = unchecked((ushort)(p + len));
+            steps++;
+        }
+        return false;
     }
 
     public TurboBlock Compile(ushort entryPc, PagedMemory pages)
@@ -181,10 +438,32 @@ public sealed class TurboCompiler
         var pageVersion = cache.GetPageVersion(entryPc);
 
         Span<byte> liveFlagsAfter = stackalloc byte[MaxBlockInstructions];
-        var codeLen = ScanBlock(entryPc, pageIndex, maxPageIndex, pages, liveFlagsAfter, out var readMask, out var writeMask, out var endPageIndex, out var hasConditionalExit);
-        Span<byte> codeBuf = stackalloc byte[Math.Max(1, codeLen)];
-        for (var i = 0; i < codeBuf.Length; i++)
-            codeBuf[i] = pages.Read(unchecked((ushort)(entryPc + i)));
+        var codeLen = ScanBlock(entryPc, pageIndex, maxPageIndex, pages, liveFlagsAfter, out var readMask, out var writeMask, out var endPageIndex, out var hasConditionalExit, out var loopHeaderPc, out var hasExtraPages, out var extraPage0, out var extraPage1, out var leafCalls);
+
+        var sigLen = Math.Max(1, codeLen);
+        if (leafCalls is not null)
+        {
+            for (var i = 0; i < leafCalls.Count; i++)
+                sigLen += 4 + leafCalls[i].SignatureBytes.Length;
+        }
+        Span<byte> codeBuf = sigLen <= 1024 ? stackalloc byte[sigLen] : new byte[sigLen];
+        var pos = 0;
+        var mainLen = Math.Max(1, codeLen);
+        for (var i = 0; i < mainLen; i++)
+            codeBuf[pos++] = pages.Read(unchecked((ushort)(entryPc + i)));
+        if (leafCalls is not null)
+        {
+            for (var i = 0; i < leafCalls.Count; i++)
+            {
+                var lc = leafCalls[i];
+                codeBuf[pos++] = 0xFE;
+                codeBuf[pos++] = (byte)lc.TargetPc;
+                codeBuf[pos++] = (byte)(lc.TargetPc >> 8);
+                codeBuf[pos++] = (byte)lc.SignatureBytes.Length;
+                lc.SignatureBytes.AsSpan().CopyTo(codeBuf[pos..]);
+                pos += lc.SignatureBytes.Length;
+            }
+        }
 
         var hash = HashBlock(entryPc, codeBuf);
         if (TryFindTemplate(hash, entryPc, codeBuf, out var cached))
@@ -195,7 +474,7 @@ public sealed class TurboCompiler
             if (TryFindTemplate(hash, entryPc, codeBuf, out cached))
                 return InstantiateBlock(cached, pageIndex, pageVersion);
 
-            var compiled = CompileTemplate(entryPc, pageIndex, maxPageIndex, endPageIndex, pageVersion, pages, liveFlagsAfter, readMask, writeMask, hasConditionalExit, codeBuf);
+            var compiled = CompileTemplate(entryPc, pageIndex, maxPageIndex, endPageIndex, hasExtraPages, extraPage0, extraPage1, pageVersion, pages, liveFlagsAfter, readMask, writeMask, hasConditionalExit, loopHeaderPc, leafCalls, codeBuf);
             if (SharedTemplates.Count < MaxSharedTemplates)
             {
                 SharedTemplates.AddOrUpdate(
@@ -212,6 +491,9 @@ public sealed class TurboCompiler
                         {
                             EntryPC = compiled.EntryPC,
                             EndPageIndex = compiled.EndPageIndex,
+                            HasExtraPages = compiled.HasExtraPages,
+                            ExtraPage0 = compiled.ExtraPage0,
+                            ExtraPage1 = compiled.ExtraPage1,
                             CodeBytes = compiled.CodeBytes,
                             Runner = compiled.Runner,
                             MaxCycles = compiled.MaxCycles,
@@ -255,14 +537,21 @@ public sealed class TurboCompiler
         return false;
     }
 
-    private static TurboBlock InstantiateBlock(CompiledTemplate t, byte pageIndex, uint pageVersion)
+    private TurboBlock InstantiateBlock(CompiledTemplate t, byte pageIndex, uint pageVersion)
     {
+        var versions = cache.pageVersions;
         var block = new TurboBlock
         {
             EntryPC = t.EntryPC,
             PageIndex = pageIndex,
             EndPageIndex = t.EndPageIndex,
+            HasExtraPages = t.HasExtraPages,
+            ExtraPage0 = t.ExtraPage0,
+            ExtraPage1 = t.ExtraPage1,
             PageVersion = pageVersion,
+            EndPageVersion = versions[t.EndPageIndex],
+            ExtraPage0Version = t.HasExtraPages ? versions[t.ExtraPage0] : 0,
+            ExtraPage1Version = t.HasExtraPages ? versions[t.ExtraPage1] : 0,
             Runner = t.Runner,
             MaxCycles = t.MaxCycles,
             IsDynamicPc = t.IsDynamicPc,
@@ -275,21 +564,473 @@ public sealed class TurboCompiler
         return block;
     }
 
-    private static int ScanBlock(ushort entryPc, byte pageIndex, byte maxPageIndex, PagedMemory pages, Span<byte> liveFlagsAfter, out int readMask, out int writeMask, out byte endPageIndex, out bool hasConditionalExit)
+    private static bool TryTrackExtraPage(byte page, byte pageIndex, byte maxPageIndex, ref bool hasExtraPages, ref byte extraPage0, ref byte extraPage1)
+    {
+        if (page == pageIndex) return true;
+        if (!hasExtraPages)
+        {
+            hasExtraPages = true;
+            extraPage0 = page;
+            extraPage1 = page;
+            return true;
+        }
+        if (page == extraPage0 || page == extraPage1) return true;
+        if (extraPage0 == extraPage1)
+        {
+            extraPage1 = page;
+            return true;
+        }
+        return false;
+    }
+
+    private static bool TryScanLeafCall(ushort callPc, ushort retPc, ushort targetPc, PagedMemory pages,
+        byte pageIndex, byte maxPageIndex, ref bool hasExtraPages, ref byte extraPage0, ref byte extraPage1,
+        int maxInstrs, out LeafCallSite site, ref int rm, ref int wm)
+    {
+        site = null!;
+        if (maxInstrs < 4) return false;
+        var savedHas = hasExtraPages;
+        var savedE0 = extraPage0;
+        var savedE1 = extraPage1;
+        var localRm = RegSP | RegPages;
+        var localWm = RegSP;
+        var hasPortOp = false;
+
+        var trampCycles = 0;
+        var trampInstrs = 0;
+        var bodyStart = targetPc;
+        Span<byte> sig = stackalloc byte[96];
+        var sigPos = 0;
+
+        bool TrackAddr(Span<byte> buf, ushort addr, int len)
+        {
+            for (var i = 0; i < len; i++)
+            {
+                var p = (byte)(unchecked((ushort)(addr + i)) >> 8);
+                if (!TryTrackExtraPage(p, pageIndex, maxPageIndex, ref savedHas, ref savedE0, ref savedE1))
+                    return false;
+                if (sigPos >= buf.Length) return false;
+                buf[sigPos++] = pages.Read(unchecked((ushort)(addr + i)));
+            }
+            return true;
+        }
+
+        // Optional single unconditional JP/JR trampoline (e.g. e4j_muls: JP e4j_muls_hw)
+        var firstOp = pages.Read(targetPc);
+        if (firstOp == 0xC3)
+        {
+            if (!TrackAddr(sig, targetPc, 3)) return false;
+            bodyStart = pages.ReadWord(unchecked((ushort)(targetPc + 1)));
+            trampCycles = 10;
+            trampInstrs = 1;
+        }
+        else if (firstOp == 0x18)
+        {
+            if (!TrackAddr(sig, targetPc, 2)) return false;
+            var off = (sbyte)pages.Read(unchecked((ushort)(targetPc + 1)));
+            bodyStart = unchecked((ushort)(targetPc + 2 + off));
+            trampCycles = 12;
+            trampInstrs = 1;
+        }
+
+        var pc = bodyStart;
+        var bodyInstrs = 0;
+        var limit = Math.Min(24, maxInstrs - trampInstrs - 2);
+        var hasCondRet = false;
+        var condRetCc = 0;
+        byte epilogueOp = 0;
+        var hasSplitBranch = false;
+        var splitBranchCc = 0;
+        var splitBranchIsJr = false;
+        ushort splitAltPc = 0;
+        var splitMainInstrs = 0;
+        var splitAltInstrs = 0;
+        var finished = false;
+
+        bool TryStepLeafOp(Span<byte> buf, ref ushort curPc)
+        {
+            var op = pages.Read(curPc);
+            if (op == 0xCB)
+            {
+                var cb = pages.Read(unchecked((ushort)(curPc + 1)));
+                var x = cb >> 6;
+                var z = cb & 7;
+                if (z == 6 && x != 1) return false;
+                if (!TrackAddr(buf, curPc, 2)) return false;
+                var rb = RegBit(z);
+                localRm |= rb;
+                if (x != 1 && z != 6) localWm |= rb;
+                if (x is 0 or 1) { localRm |= RegF; localWm |= RegF; }
+                curPc = unchecked((ushort)(curPc + 2));
+                return true;
+            }
+            if (op == 0xED)
+            {
+                var ed = pages.Read(unchecked((ushort)(curPc + 1)));
+                var x = ed >> 6;
+                var y = (ed >> 3) & 7;
+                var z = ed & 7;
+                if (x == 1 && z == 0)
+                {
+                    if (!TrackAddr(buf, curPc, 2)) return false;
+                    hasPortOp = true;
+                    localRm |= RegB | RegC | RegF | RegPorts | RegPages;
+                    localWm |= RegF | (y == 6 ? 0 : RegBit(y));
+                    curPc = unchecked((ushort)(curPc + 2));
+                    return true;
+                }
+                if (x == 1 && z == 1)
+                {
+                    if (!TrackAddr(buf, curPc, 2)) return false;
+                    hasPortOp = true;
+                    localRm |= RegB | RegC | RegPorts | RegPages | (y == 6 ? 0 : RegBit(y));
+                    curPc = unchecked((ushort)(curPc + 2));
+                    return true;
+                }
+                if (x == 1 && z == 2)
+                {
+                    if (!TrackAddr(buf, curPc, 2)) return false;
+                    var pb = PairBit(y >> 1);
+                    localRm |= RegH | RegL | pb | RegF;
+                    localWm |= RegH | RegL | RegF;
+                    curPc = unchecked((ushort)(curPc + 2));
+                    return true;
+                }
+                if (x == 1 && z == 3)
+                {
+                    var nn = pages.ReadWord(unchecked((ushort)(curPc + 2)));
+                    if ((y & 1) == 0 && (IsInCodePages(nn >> 8, pageIndex, maxPageIndex) || IsInCodePages(unchecked((ushort)(nn + 1)) >> 8, pageIndex, maxPageIndex) ||
+                        (savedHas && (nn >> 8 == savedE0 || nn >> 8 == savedE1))))
+                        return false;
+                    if (!TrackAddr(buf, curPc, 4)) return false;
+                    var pb = PairBit(y >> 1);
+                    localRm |= RegPages | ((y & 1) == 0 ? pb : 0);
+                    if ((y & 1) == 1) localWm |= pb;
+                    curPc = unchecked((ushort)(curPc + 4));
+                    return true;
+                }
+                if (x == 1 && z == 4)
+                {
+                    if (!TrackAddr(buf, curPc, 2)) return false;
+                    localRm |= RegA;
+                    localWm |= RegA | RegF;
+                    curPc = unchecked((ushort)(curPc + 2));
+                    return true;
+                }
+                return false;
+            }
+            if (op is 0xDD or 0xFD)
+            {
+                var op2 = pages.Read(unchecked((ushort)(curPc + 1)));
+                var idxBit = op == 0xDD ? RegIX : RegIY;
+                if (op2 is >= 0x40 and <= 0x7F && ((op2 & 7) == 6 || ((op2 >> 3) & 7) == 6) && op2 != 0x76)
+                {
+                    if (!TrackAddr(buf, curPc, 3)) return false;
+                    var src = op2 & 7; var dst = (op2 >> 3) & 7;
+                    localRm |= idxBit | RegPages | (src == 6 ? 0 : RegBit(src));
+                    if (src == 6) localWm |= RegBit(dst);
+                    curPc = unchecked((ushort)(curPc + 3));
+                    return true;
+                }
+                if (op2 is >= 0x80 and <= 0xBF && (op2 & 7) == 6)
+                {
+                    if (!TrackAddr(buf, curPc, 3)) return false;
+                    var alu = (op2 >> 3) & 7;
+                    localRm |= idxBit | RegA | RegF | RegPages;
+                    localWm |= (alu == 7 ? 0 : RegA) | RegF;
+                    curPc = unchecked((ushort)(curPc + 3));
+                    return true;
+                }
+                if (op2 == 0x36)
+                {
+                    if (!TrackAddr(buf, curPc, 4)) return false;
+                    localRm |= idxBit | RegPages;
+                    curPc = unchecked((ushort)(curPc + 4));
+                    return true;
+                }
+                if (op2 is 0x23 or 0x2B) { if (!TrackAddr(buf, curPc, 2)) return false; localRm |= idxBit; localWm |= idxBit; curPc = unchecked((ushort)(curPc + 2)); return true; }
+                if (op2 == 0xE5) { if (!TrackAddr(buf, curPc, 2)) return false; localRm |= idxBit | RegSP | RegPages; localWm |= RegSP; curPc = unchecked((ushort)(curPc + 2)); return true; }
+                if (op2 == 0xE1) { if (!TrackAddr(buf, curPc, 2)) return false; localRm |= RegSP | RegPages; localWm |= idxBit | RegSP; curPc = unchecked((ushort)(curPc + 2)); return true; }
+                if (op2 == 0x21) { if (!TrackAddr(buf, curPc, 4)) return false; localWm |= idxBit; curPc = unchecked((ushort)(curPc + 4)); return true; }
+                if (op2 == 0x2A) { if (!TrackAddr(buf, curPc, 4)) return false; localRm |= RegPages; localWm |= idxBit; curPc = unchecked((ushort)(curPc + 4)); return true; }
+                return false;
+            }
+            if (op == 0x00) { if (!TrackAddr(buf, curPc, 1)) return false; curPc++; return true; }
+            if (op is >= 0x40 and <= 0x7F && op != 0x76)
+            {
+                var src = op & 7; var dst = (op >> 3) & 7;
+                if (dst == 6) return false;
+                if (!TrackAddr(buf, curPc, 1)) return false;
+                localRm |= src == 6 ? (RegH | RegL | RegPages) : RegBit(src);
+                localWm |= RegBit(dst);
+                curPc++; return true;
+            }
+            if (op is 0x06 or 0x0E or 0x16 or 0x1E or 0x26 or 0x2E or 0x3E)
+            {
+                if (!TrackAddr(buf, curPc, 2)) return false;
+                localWm |= RegBit((op >> 3) & 7);
+                curPc = unchecked((ushort)(curPc + 2)); return true;
+            }
+            if (op is 0x0A or 0x1A)
+            {
+                if (!TrackAddr(buf, curPc, 1)) return false;
+                localRm |= (op == 0x0A ? (RegB | RegC) : (RegD | RegE)) | RegPages;
+                localWm |= RegA;
+                curPc++; return true;
+            }
+            if (op is 0x01 or 0x11 or 0x21 or 0x31)
+            {
+                if (!TrackAddr(buf, curPc, 3)) return false;
+                localWm |= PairBit((op >> 4) & 3);
+                curPc = unchecked((ushort)(curPc + 3)); return true;
+            }
+            if (op is 0x03 or 0x13 or 0x23 or 0x33 or 0x0B or 0x1B or 0x2B or 0x3B)
+            {
+                if (!TrackAddr(buf, curPc, 1)) return false;
+                var pb = PairBit((op >> 4) & 3);
+                localRm |= pb; localWm |= pb;
+                curPc++; return true;
+            }
+            if (op is 0x3A or 0x2A)
+            {
+                if (!TrackAddr(buf, curPc, 3)) return false;
+                localRm |= RegPages;
+                localWm |= op == 0x3A ? RegA : (RegH | RegL);
+                curPc = unchecked((ushort)(curPc + 3)); return true;
+            }
+            if (op is 0x32 or 0x22)
+            {
+                var nn = pages.ReadWord(unchecked((ushort)(curPc + 1)));
+                if (IsInCodePages(nn >> 8, pageIndex, maxPageIndex) || (op == 0x22 && IsInCodePages(unchecked((ushort)(nn + 1)) >> 8, pageIndex, maxPageIndex)) ||
+                    (savedHas && (nn >> 8 == savedE0 || nn >> 8 == savedE1)))
+                    return false;
+                if (!TrackAddr(buf, curPc, 3)) return false;
+                localRm |= RegPages | (op == 0x32 ? RegA : (RegH | RegL));
+                curPc = unchecked((ushort)(curPc + 3)); return true;
+            }
+            if (op is 0xC5 or 0xD5 or 0xE5 or 0xF5)
+            {
+                if (!TrackAddr(buf, curPc, 1)) return false;
+                var p = (op >> 4) & 3;
+                localRm |= RegSP | RegPages | (p == 3 ? (RegA | RegF) : PairBit(p));
+                localWm |= RegSP;
+                curPc++; return true;
+            }
+            if (op is 0xC1 or 0xD1 or 0xE1 or 0xF1)
+            {
+                if (!TrackAddr(buf, curPc, 1)) return false;
+                var p = (op >> 4) & 3;
+                localRm |= RegSP | RegPages;
+                localWm |= RegSP | (p == 3 ? (RegA | RegF) : PairBit(p));
+                curPc++; return true;
+            }
+            if (op == 0xEB) { if (!TrackAddr(buf, curPc, 1)) return false; localRm |= RegD | RegE | RegH | RegL; localWm |= RegD | RegE | RegH | RegL; curPc++; return true; }
+            if (op is 0x04 or 0x0C or 0x14 or 0x1C or 0x24 or 0x2C or 0x3C
+                or 0x05 or 0x0D or 0x15 or 0x1D or 0x25 or 0x2D or 0x3D)
+            {
+                if (!TrackAddr(buf, curPc, 1)) return false;
+                var rb = RegBit((op >> 3) & 7);
+                localRm |= rb | RegF; localWm |= rb | RegF;
+                curPc++; return true;
+            }
+            if (op is >= 0x80 and <= 0xBF)
+            {
+                if (!TrackAddr(buf, curPc, 1)) return false;
+                var alu = (op >> 3) & 7;
+                localRm |= (op == 0xAF || op == 0x97 ? 0 : RegA | RegBit(op & 7)) | (alu is 1 or 3 ? RegF : 0);
+                localWm |= (alu == 7 ? 0 : RegA) | RegF;
+                curPc++; return true;
+            }
+            if (op is 0xC6 or 0xCE or 0xD6 or 0xDE or 0xE6 or 0xEE or 0xF6 or 0xFE)
+            {
+                if (!TrackAddr(buf, curPc, 2)) return false;
+                var alu = (op >> 3) & 7;
+                localRm |= RegA | (alu is 1 or 3 ? RegF : 0);
+                localWm |= (alu == 7 ? 0 : RegA) | RegF;
+                curPc = unchecked((ushort)(curPc + 2)); return true;
+            }
+            if (op is 0x09 or 0x19 or 0x29 or 0x39)
+            {
+                if (!TrackAddr(buf, curPc, 1)) return false;
+                localRm |= RegH | RegL | PairBit((op >> 4) & 3) | RegF;
+                localWm |= RegH | RegL | RegF;
+                curPc++; return true;
+            }
+            if (op is 0x07 or 0x0F or 0x17 or 0x1F or 0x2F or 0x27)
+            {
+                if (!TrackAddr(buf, curPc, 1)) return false;
+                localRm |= RegA | RegF; localWm |= RegA | RegF;
+                curPc++; return true;
+            }
+            if (op is 0x37 or 0x3F)
+            {
+                if (!TrackAddr(buf, curPc, 1)) return false;
+                localRm |= RegF; localWm |= RegF;
+                curPc++; return true;
+            }
+            return false;
+        }
+
+        while (bodyInstrs < limit)
+        {
+            var op = pages.Read(pc);
+            if (op == 0xC9) // RET
+            {
+                if (!TrackAddr(sig, pc, 1)) return false;
+                finished = true;
+                break;
+            }
+            if ((op & 0xC7) == 0xC0) // RET cc; <single-byte non-memory op>; RET (e.g. e4j_sx_hl, e4j_divs_hw, e4j_inside)
+            {
+                var next1 = pages.Read(unchecked((ushort)(pc + 1)));
+                var next2 = pages.Read(unchecked((ushort)(pc + 2)));
+                var validEpilogue = next1 is 0x37 or 0x3F or 0x2F or 0xAF or 0xB7 or 0xA7
+                    or 0x03 or 0x13 or 0x23 or 0x33 or 0x0B or 0x1B or 0x2B or 0x3B
+                    or 0x04 or 0x0C or 0x14 or 0x1C or 0x24 or 0x2C or 0x3C
+                    or 0x05 or 0x0D or 0x15 or 0x1D or 0x25 or 0x2D or 0x3D;
+                if (validEpilogue && next2 == 0xC9)
+                {
+                    if (!TrackAddr(sig, pc, 3)) return false;
+                    hasCondRet = true;
+                    condRetCc = (op >> 3) & 7;
+                    epilogueOp = next1;
+                    localRm |= RegF;
+                    if (next1 is 0x2F or 0xB7 or 0xA7) localRm |= RegA;
+                    if (next1 is 0x2F or 0xAF) localWm |= RegA;
+                    if (next1 is 0x37 or 0x3F or 0x2F or 0xAF or 0xB7 or 0xA7) localWm |= RegF;
+                    if (next1 is 0x03 or 0x13 or 0x23 or 0x33 or 0x0B or 0x1B or 0x2B or 0x3B)
+                    {
+                        var pb = PairBit((next1 >> 4) & 3);
+                        localRm |= pb; localWm |= pb;
+                    }
+                    else if (next1 is 0x04 or 0x0C or 0x14 or 0x1C or 0x24 or 0x2C or 0x3C
+                        or 0x05 or 0x0D or 0x15 or 0x1D or 0x25 or 0x2D or 0x3D)
+                    {
+                        var rb = RegBit((next1 >> 3) & 7);
+                        localRm |= rb; localWm |= rb | RegF;
+                    }
+                    finished = true;
+                    break;
+                }
+                return false;
+            }
+            if (((op & 0xC7) == 0xC2 || op is 0x20 or 0x28 or 0x30 or 0x38) && bodyInstrs + 4 < limit)
+            {
+                // 2-arm split-RET leaf (e.g. e4j_cmp16: JP M, alt; ...; RET; alt: ...; RET)
+                var isJr = op is 0x20 or 0x28 or 0x30 or 0x38;
+                var brLen = isJr ? 2 : 3;
+                if (!TrackAddr(sig, pc, brLen)) return false;
+                var cc = isJr ? ((op >> 3) & 3) : ((op >> 3) & 7);
+                var mainPc = unchecked((ushort)(pc + brLen));
+                var altPc = isJr
+                    ? unchecked((ushort)(mainPc + (sbyte)pages.Read(unchecked((ushort)(pc + 1)))))
+                    : pages.ReadWord(unchecked((ushort)(pc + 1)));
+                localRm |= RegF;
+
+                var mInstrs = 0;
+                var mMax = Math.Min(10, limit - bodyInstrs - 3);
+                var mOk = false;
+                while (mInstrs < mMax)
+                {
+                    if (pages.Read(mainPc) == 0xC9) { if (!TrackAddr(sig, mainPc, 1)) return false; mOk = true; break; }
+                    if (!TryStepLeafOp(sig, ref mainPc)) return false;
+                    mInstrs++;
+                }
+                if (!mOk) return false;
+
+                var aPc = altPc;
+                var aInstrs = 0;
+                var aMax = Math.Min(10, limit - bodyInstrs - mInstrs - 2);
+                var aOk = false;
+                while (aInstrs < aMax)
+                {
+                    if (pages.Read(aPc) == 0xC9) { if (!TrackAddr(sig, aPc, 1)) return false; aOk = true; break; }
+                    if (!TryStepLeafOp(sig, ref aPc)) return false;
+                    aInstrs++;
+                }
+                if (!aOk) return false;
+
+                hasSplitBranch = true;
+                splitBranchCc = cc;
+                splitBranchIsJr = isJr;
+                splitAltPc = altPc;
+                splitMainInstrs = mInstrs;
+                splitAltInstrs = aInstrs;
+                finished = true;
+                break;
+            }
+
+            if (!TryStepLeafOp(sig, ref pc)) return false;
+            bodyInstrs++;
+        }
+
+        if (!finished || (bodyInstrs == 0 && !hasSplitBranch)) return false;
+
+        hasExtraPages = savedHas;
+        extraPage0 = savedE0;
+        extraPage1 = savedE1;
+        rm |= localRm;
+        wm |= localWm;
+        site = new LeafCallSite
+        {
+            CallPc = callPc,
+            RetPc = retPc,
+            TargetPc = targetPc,
+            BodyStartPc = bodyStart,
+            TrampolineCycles = trampCycles,
+            TrampolineInstrs = trampInstrs,
+            SignatureBytes = sig[..sigPos].ToArray(),
+            BodyInstrs = bodyInstrs,
+            HasCondRetEpilogue = hasCondRet,
+            CondRetCc = condRetCc,
+            EpilogueOp = epilogueOp,
+            HasSplitBranch = hasSplitBranch,
+            SplitBranchCc = splitBranchCc,
+            SplitBranchIsJr = splitBranchIsJr,
+            SplitAltPc = splitAltPc,
+            SplitMainInstrs = splitMainInstrs,
+            SplitAltInstrs = splitAltInstrs,
+            Page0 = savedE0,
+            Page1 = savedE1,
+            HasPortOp = hasPortOp
+        };
+        return true;
+    }
+
+    private static int ScanBlock(ushort entryPc, byte pageIndex, byte maxPageIndex, PagedMemory pages, Span<byte> liveFlagsAfter, out int readMask, out int writeMask, out byte endPageIndex, out bool hasConditionalExit, out int loopHeaderPc, out bool hasExtraPages, out byte extraPage0, out byte extraPage1, out List<LeafCallSite>? leafCalls)
     {
         Span<byte> read = stackalloc byte[MaxBlockInstructions];
         Span<byte> written = stackalloc byte[MaxBlockInstructions];
+        Span<ushort> instrPcs = stackalloc ushort[MaxBlockInstructions];
+        Span<bool> isControlBoundary = stackalloc bool[MaxBlockInstructions];
+        Span<bool> inOpenForward = stackalloc bool[MaxBlockInstructions];
+        Span<ushort> pendingTargets = stackalloc ushort[16];
+        var pendingCount = 0;
+        ushort maxPendingTarget = 0;
         var pc = entryPc;
         var count = 0;
+        var totalBudgetUsed = 0;
         var stop = false;
         var maxBytes = 0;
         var forwardHops = 0;
+        var hasSideExit = false;
         var condExit = false;
         int rm = 0, wm = 0;
+        loopHeaderPc = -1;
+        var loopHeaderIdx = -1;
+        hasExtraPages = false;
+        extraPage0 = 0;
+        extraPage1 = 0;
+        leafCalls = null;
 
-        while (!stop && count < MaxBlockInstructions)
+        while (!stop && count < MaxBlockInstructions && totalBudgetUsed < MaxBlockInstructions)
         {
-            if (count > 0 && (!IsInCodePages(pc >> 8, pageIndex, maxPageIndex) || pc < entryPc || (pc - entryPc) > 480)) break;
+            if (count > 0 && pendingCount == 0 && (!IsInCodePages(pc >> 8, pageIndex, maxPageIndex) || pc < entryPc || (pc - entryPc) > 480)) break;
+            var hitMerge = RemovePendingTarget(pendingTargets, ref pendingCount, pc);
+            if (pendingCount == 0) maxPendingTarget = 0;
+            instrPcs[count] = pc;
+            isControlBoundary[count] = hitMerge;
+            inOpenForward[count] = pendingCount > 0;
             var offset = (ushort)(pc - entryPc);
             var op = pages.Read(pc);
             if (offset + 1 > maxBytes) maxBytes = offset + 1;
@@ -438,14 +1179,28 @@ public sealed class TurboCompiler
                     var target = pages.ReadWord(pc);
                     pc = unchecked((ushort)(pc + 2));
                     r = 0; w = 0;
-                    if (target >= pc && IsInCodePages(pc >> 8, pageIndex, maxPageIndex) && IsInCodePages(target >> 8, pageIndex, maxPageIndex) && (target - entryPc) <= 480 && forwardHops < 2)
+                    if (pendingCount > 0 && HasPendingTarget(pendingTargets, pendingCount, pc) && target > pc && target <= maxPendingTarget)
+                    {
+                        AddPendingTarget(pendingTargets, ref pendingCount, target);
+                        isControlBoundary[count] = true;
+                        condExit = true;
+                    }
+                    else if (pendingCount == 0 && target >= pc && IsInCodePages(pc >> 8, pageIndex, maxPageIndex) && IsInCodePages(target >> 8, pageIndex, maxPageIndex) && (target - entryPc) <= 480 && forwardHops < 2)
                     {
                         var endBeforeJump = (ushort)(pc - entryPc);
                         if (endBeforeJump > maxBytes) maxBytes = endBeforeJump;
                         pc = target;
                         forwardHops++;
                     }
-                    else { r = AllDocFlags; stop = true; }
+                    else
+                    {
+                        r = AllDocFlags; stop = true;
+                        if (pendingCount == 0)
+                        {
+                            for (var k = 0; k <= count; k++)
+                                if (!inOpenForward[k] && instrPcs[k] == target) { loopHeaderPc = target; loopHeaderIdx = k; condExit = true; break; }
+                        }
+                    }
                 }
                 else if (op == 0x18)
                 {
@@ -453,14 +1208,28 @@ public sealed class TurboCompiler
                     pc = unchecked((ushort)(pc + 1));
                     var target = unchecked((ushort)(pc + off));
                     r = 0; w = 0;
-                    if (off >= 0 && target >= pc && IsInCodePages(pc >> 8, pageIndex, maxPageIndex) && IsInCodePages(target >> 8, pageIndex, maxPageIndex) && (target - entryPc) <= 480 && forwardHops < 2)
+                    if (pendingCount > 0 && HasPendingTarget(pendingTargets, pendingCount, pc) && off > 0 && target > pc && target <= maxPendingTarget)
+                    {
+                        AddPendingTarget(pendingTargets, ref pendingCount, target);
+                        isControlBoundary[count] = true;
+                        condExit = true;
+                    }
+                    else if (pendingCount == 0 && off >= 0 && target >= pc && IsInCodePages(pc >> 8, pageIndex, maxPageIndex) && IsInCodePages(target >> 8, pageIndex, maxPageIndex) && (target - entryPc) <= 480 && forwardHops < 2)
                     {
                         var endBeforeJump = (ushort)(pc - entryPc);
                         if (endBeforeJump > maxBytes) maxBytes = endBeforeJump;
                         pc = target;
                         forwardHops++;
                     }
-                    else { r = AllDocFlags; stop = true; }
+                    else
+                    {
+                        r = AllDocFlags; stop = true;
+                        if (pendingCount == 0)
+                        {
+                            for (var k = 0; k <= count; k++)
+                                if (!inOpenForward[k] && instrPcs[k] == target) { loopHeaderPc = target; loopHeaderIdx = k; condExit = true; break; }
+                        }
+                    }
                 }
                 else if (op == 0xE9) { r = AllDocFlags; w = 0; rm |= RegH | RegL; stop = true; }
                 else if (op is 0x20 or 0x28 or 0x30 or 0x38)
@@ -469,13 +1238,37 @@ public sealed class TurboCompiler
                     pc = unchecked((ushort)(pc + 1));
                     var skipPc = unchecked((ushort)(pc + off));
                     r = AllDocFlags; w = 0; rm |= RegF;
-                    if (off is > 0 and <= 24 && CanInlineSkipBody(pc, skipPc, pageIndex, maxPageIndex, pages, MaxBlockInstructions - count - 1))
+                    if (pendingCount > 0 && off > 0 && skipPc > pc && skipPc <= maxPendingTarget && pendingCount < 16)
                     {
+                        AddPendingTarget(pendingTargets, ref pendingCount, skipPc);
+                        isControlBoundary[count] = true;
                         condExit = true;
+                    }
+                    else if (pendingCount == 0 && off > 0 && CanInlineForwardTo(pc, skipPc, entryPc, pageIndex, maxPageIndex, pages, MaxBlockInstructions - totalBudgetUsed - 2, out var maxGoal))
+                    {
+                        AddPendingTarget(pendingTargets, ref pendingCount, skipPc);
+                        maxPendingTarget = maxGoal;
+                        isControlBoundary[count] = true;
+                        condExit = true;
+                    }
+                    else if (pendingCount == 0 && !hasSideExit && off > 0 && (skipPc - pc) <= 64 &&
+                        CanTraceForwardSkipToLoop(skipPc, entryPc, pageIndex, maxPageIndex, pages, instrPcs[..(count + 1)], inOpenForward[..(count + 1)], MaxBlockInstructions - totalBudgetUsed - 2))
+                    {
+                        var endBeforeSkip = (ushort)(pc - entryPc);
+                        if (endBeforeSkip > maxBytes) maxBytes = endBeforeSkip;
+                        hasSideExit = true;
+                        isControlBoundary[count] = true;
+                        condExit = true;
+                        pc = skipPc;
                     }
                     else
                     {
                         stop = true;
+                        if (pendingCount == 0)
+                        {
+                            for (var k = 0; k <= count; k++)
+                                if (!inOpenForward[k] && instrPcs[k] == skipPc) { loopHeaderPc = skipPc; loopHeaderIdx = k; condExit = true; break; }
+                        }
                     }
                 }
                 else if ((op & 0xC7) == 0xC2)
@@ -483,17 +1276,72 @@ public sealed class TurboCompiler
                     var target = pages.ReadWord(pc);
                     pc = unchecked((ushort)(pc + 2));
                     r = AllDocFlags; w = 0; rm |= RegF;
-                    if (target > pc && (target - pc) <= 24 && CanInlineSkipBody(pc, target, pageIndex, maxPageIndex, pages, MaxBlockInstructions - count - 1))
+                    if (pendingCount > 0 && target > pc && target <= maxPendingTarget && pendingCount < 16)
                     {
+                        AddPendingTarget(pendingTargets, ref pendingCount, target);
+                        isControlBoundary[count] = true;
                         condExit = true;
+                    }
+                    else if (pendingCount == 0 && CanInlineForwardTo(pc, target, entryPc, pageIndex, maxPageIndex, pages, MaxBlockInstructions - totalBudgetUsed - 2, out var maxGoal))
+                    {
+                        AddPendingTarget(pendingTargets, ref pendingCount, target);
+                        maxPendingTarget = maxGoal;
+                        isControlBoundary[count] = true;
+                        condExit = true;
+                    }
+                    else if (pendingCount == 0 && !hasSideExit && target > pc && (target - pc) <= 64 &&
+                        CanTraceForwardSkipToLoop(target, entryPc, pageIndex, maxPageIndex, pages, instrPcs[..(count + 1)], inOpenForward[..(count + 1)], MaxBlockInstructions - totalBudgetUsed - 2))
+                    {
+                        var endBeforeSkip = (ushort)(pc - entryPc);
+                        if (endBeforeSkip > maxBytes) maxBytes = endBeforeSkip;
+                        hasSideExit = true;
+                        isControlBoundary[count] = true;
+                        condExit = true;
+                        pc = target;
+                    }
+                    else
+                    {
+                        stop = true;
+                        if (pendingCount == 0)
+                        {
+                            for (var k = 0; k <= count; k++)
+                                if (!inOpenForward[k] && instrPcs[k] == target) { loopHeaderPc = target; loopHeaderIdx = k; condExit = true; break; }
+                        }
+                    }
+                }
+                else if (op == 0x10)
+                {
+                    var off = (sbyte)pages.Read(pc);
+                    pc = unchecked((ushort)(pc + 1));
+                    var target = unchecked((ushort)(pc + off));
+                    r = AllDocFlags; w = 0; rm |= RegB; wm |= RegB; stop = true;
+                    if (pendingCount == 0)
+                    {
+                        for (var k = 0; k <= count; k++)
+                            if (!inOpenForward[k] && instrPcs[k] == target) { loopHeaderPc = target; loopHeaderIdx = k; condExit = true; break; }
+                    }
+                }
+                else if (op == 0xCD)
+                {
+                    var callPc = unchecked((ushort)(pc - 1));
+                    var target = pages.ReadWord(pc);
+                    pc = unchecked((ushort)(pc + 2));
+                    r = AllDocFlags; w = 0; rm |= RegSP | RegPages; wm |= RegSP;
+                    if ((leafCalls?.Count ?? 0) < 6 &&
+                        TryScanLeafCall(callPc, pc, target, pages, pageIndex, maxPageIndex,
+                            ref hasExtraPages, ref extraPage0, ref extraPage1,
+                            MaxBlockInstructions - totalBudgetUsed - 1, out var site, ref rm, ref wm))
+                    {
+                        (leafCalls ??= []).Add(site);
+                        condExit = true;
+                        totalBudgetUsed += site.TrampolineInstrs + site.BodyInstrs +
+                            (site.HasSplitBranch ? 2 + site.SplitMainInstrs + site.SplitAltInstrs : (site.HasCondRetEpilogue ? 3 : 1));
                     }
                     else
                     {
                         stop = true;
                     }
                 }
-                else if (op == 0x10) { pc = unchecked((ushort)(pc + 1)); r = AllDocFlags; w = 0; rm |= RegB; wm |= RegB; stop = true; }
-                else if (op == 0xCD) { pc = unchecked((ushort)(pc + 2)); r = AllDocFlags; w = 0; rm |= RegSP | RegPages; wm |= RegSP; stop = true; }
                 else if ((op & 0xC7) == 0xC4) { pc = unchecked((ushort)(pc + 2)); r = AllDocFlags; w = 0; rm |= RegF | RegSP | RegPages; wm |= RegSP; stop = true; }
                 else if (op == 0xC9) { r = AllDocFlags; w = 0; rm |= RegSP | RegPages; wm |= RegSP; stop = true; }
                 else if ((op & 0xC7) == 0xC0) { r = AllDocFlags; w = 0; rm |= RegF | RegSP | RegPages; wm |= RegSP; stop = true; }
@@ -587,13 +1435,25 @@ public sealed class TurboCompiler
             read[count] = r;
             written[count] = w;
             count++;
+            totalBudgetUsed++;
         }
 
         byte live = AllDocFlags;
         for (var i = count - 1; i >= 0; i--)
         {
+            if (isControlBoundary[i]) live = AllDocFlags;
             liveFlagsAfter[i] = live;
-            live = (byte)((live & ~written[i]) | read[i]);
+            live = isControlBoundary[i] ? AllDocFlags : (byte)((live & ~written[i]) | read[i]);
+        }
+        if (loopHeaderIdx >= 0 && loopHeaderIdx < count)
+        {
+            // Back-edge jumps from count-1 to loopHeaderIdx: conservatively mark flags live across the loop header.
+            byte loopLive = AllDocFlags;
+            for (var i = count - 1; i >= loopHeaderIdx; i--)
+            {
+                liveFlagsAfter[i] |= loopLive;
+                loopLive = (byte)((loopLive & ~written[i]) | read[i]);
+            }
         }
 
         readMask = rm;
@@ -603,7 +1463,10 @@ public sealed class TurboCompiler
         return maxBytes;
     }
 
-    private CompiledTemplate CompileTemplate(ushort entryPc, byte pageIndex, byte maxPageIndex, byte endPageIndex, uint pageVersion, PagedMemory pages, ReadOnlySpan<byte> liveFlagsAfter, int readMask, int writeMask, bool hasConditionalExit, ReadOnlySpan<byte> codeBuf)
+    private CompiledTemplate CompileTemplate(ushort entryPc, byte pageIndex, byte maxPageIndex, byte endPageIndex,
+        bool hasExtraPages, byte extraPage0, byte extraPage1, uint pageVersion, PagedMemory pages,
+        ReadOnlySpan<byte> liveFlagsAfter, int readMask, int writeMask, bool hasConditionalExit,
+        int loopHeaderPc, List<LeafCallSite>? leafCalls, ReadOnlySpan<byte> codeBuf)
     {
         var dm = new DynamicMethod($"TB_{entryPc:X4}_{pageVersion}", typeof(TurboBlock), [typeof(TurboContext), typeof(TurboBlock)], typeof(TurboCompiler).Module, skipVisibility: true)
         {
@@ -626,6 +1489,8 @@ public sealed class TurboCompiler
         LocalBuilder? localF = (activeMask & RegF) != 0 ? il.DeclareLocal(typeof(int)) : null;
         LocalBuilder? localPages = (activeMask & RegPages) != 0 ? il.DeclareLocal(typeof(PagedMemory)) : null;
         LocalBuilder? localPorts = (activeMask & RegPorts) != 0 ? il.DeclareLocal(typeof(IPagedPortHandler)) : null;
+        LocalBuilder? localMath = null;
+        MemLocals mem = default;
 
         var localTStates = il.DeclareLocal(typeof(long));
         var localInstrs = il.DeclareLocal(typeof(int));
@@ -644,18 +1509,46 @@ public sealed class TurboCompiler
         if ((loadMask & RegIX) != 0) EmitLoadField(il, CtxIXField, localIX!);
         if ((loadMask & RegIY) != 0) EmitLoadField(il, CtxIYField, localIY!);
         if ((loadMask & RegF) != 0) EmitLoadField(il, CtxFField, localF!);
-        if (localPages is not null) EmitLoadField(il, CtxPagesField, localPages);
-        if (localPorts is not null) EmitLoadField(il, CtxPortsField, localPorts);
+        if (localPages is not null)
+        {
+            EmitLoadField(il, CtxPagesField, localPages);
+            mem = new MemLocals(localPages);
+        }
+        if (localPorts is not null)
+        {
+            EmitLoadField(il, CtxPortsField, localPorts);
+            // Allow direct fast-path math port unless this block sits on page 0xFF (math result window 0xFFF8..0xFFFF).
+            var blockTouchesMathPage = pageIndex == 0xFF || endPageIndex == 0xFF ||
+                (hasExtraPages && (extraPage0 == 0xFF || extraPage1 == 0xFF));
+            if (!blockTouchesMathPage)
+            {
+                localMath = il.DeclareLocal(typeof(UnitMathState));
+                if (localPages is not null)
+                    il.Emit(OpCodes.Ldloc, localPages);
+                else
+                {
+                    il.Emit(OpCodes.Ldarg_0);
+                    il.Emit(OpCodes.Ldfld, CtxPagesField);
+                }
+                il.Emit(OpCodes.Ldfld, PagesMathField);
+                il.Emit(OpCodes.Stloc, localMath);
+            }
+        }
         EmitLoadField(il, CtxTStatesField, localTStates);
         EmitLoadField(il, CtxInstructionsRanField, localInstrs);
 
         var loopTopLabel = il.DefineLabel();
         il.MarkLabel(loopTopLabel);
+        var loopHeaderLabel = loopHeaderPc == entryPc ? loopTopLabel : il.DefineLabel();
+        var loopHeaderMarked = loopHeaderPc == entryPc;
+        var preLoopMaxCycles = 0;
 
         var pc = entryPc;
         var cycles = 0;
         var instrCount = 0;
         var scanIdx = 0;
+        var totalBudgetUsed = 0;
+        var leafCallIdx = 0;
         var forwardHops = 0;
         var accumulatedMaxCycles = 0;
         var totalInstrsEmitted = 0;
@@ -673,14 +1566,77 @@ public sealed class TurboCompiler
         var hasRepeatLoop = false;
         var samePageSmcStop = false;
         List<(Label Label, int Cycles, int Instrs, ushort NextPc)>? smcExits = null;
+        List<(Label Label, int Cycles, int Instrs)>? retMismatchExits = null;
+        Span<ushort> pendingTargets = stackalloc ushort[16];
+        var pendingLabels = new Label[16];
+        var pendingCount = 0;
+        ushort maxPendingTarget = 0;
+        Span<ushort> emitInstrPcs = stackalloc ushort[MaxBlockInstructions];
+        Span<bool> emitInOpenForward = stackalloc bool[MaxBlockInstructions];
+        var hasSideExit = false;
+        ushort sideExitPc = 0;
+        var sideExitLabel = il.DefineLabel();
 
-        while (!terminal && scanIdx < MaxBlockInstructions)
+        Label GetOrAddPendingLabel(Span<ushort> targets, Label[] labels, ref int pCount, ushort target)
+        {
+            for (var i = 0; i < pCount; i++)
+                if (targets[i] == target) return labels[i];
+            var lbl = il.DefineLabel();
+            targets[pCount] = target;
+            labels[pCount] = lbl;
+            pCount++;
+            return lbl;
+        }
+
+        while (!terminal && scanIdx < MaxBlockInstructions && totalBudgetUsed < MaxBlockInstructions)
         {
             var instrPc = pc;
-            if (scanIdx > 0 && (!IsInCodePages(pc >> 8, pageIndex, maxPageIndex) || pc < entryPc || (pc - entryPc) > 480))
+            if (scanIdx > 0 && pendingCount == 0 && (!IsInCodePages(pc >> 8, pageIndex, maxPageIndex) || pc < entryPc || (pc - entryPc) > 480))
             {
                 fallthroughPc = pc;
                 break;
+            }
+            for (var pi = 0; pi < pendingCount; pi++)
+            {
+                if (pendingTargets[pi] == instrPc)
+                {
+                    if (cycles != 0)
+                    {
+                        il.Emit(OpCodes.Ldloc, localTStates); il.Emit(OpCodes.Ldc_I4, cycles); il.Emit(OpCodes.Conv_I8); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, localTStates);
+                        accumulatedMaxCycles += cycles;
+                        cycles = 0;
+                    }
+                    if (instrCount != 0)
+                    {
+                        il.Emit(OpCodes.Ldloc, localInstrs); il.Emit(OpCodes.Ldc_I4, instrCount); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, localInstrs);
+                        instrCount = 0;
+                    }
+                    il.MarkLabel(pendingLabels[pi]);
+                    pendingCount--;
+                    pendingTargets[pi] = pendingTargets[pendingCount];
+                    pendingLabels[pi] = pendingLabels[pendingCount];
+                    if (pendingCount == 0) maxPendingTarget = 0;
+                    break;
+                }
+            }
+            emitInstrPcs[scanIdx] = instrPc;
+            emitInOpenForward[scanIdx] = pendingCount > 0;
+            if (!loopHeaderMarked && loopHeaderPc >= 0 && instrPc == loopHeaderPc)
+            {
+                if (cycles != 0)
+                {
+                    il.Emit(OpCodes.Ldloc, localTStates); il.Emit(OpCodes.Ldc_I4, cycles); il.Emit(OpCodes.Conv_I8); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, localTStates);
+                }
+                if (instrCount != 0)
+                {
+                    il.Emit(OpCodes.Ldloc, localInstrs); il.Emit(OpCodes.Ldc_I4, instrCount); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, localInstrs);
+                }
+                preLoopMaxCycles = accumulatedMaxCycles + cycles;
+                accumulatedMaxCycles = 0;
+                cycles = 0;
+                instrCount = 0;
+                il.MarkLabel(loopHeaderLabel);
+                loopHeaderMarked = true;
             }
 
             var liveFlags = liveFlagsAfter[scanIdx];
@@ -690,8 +1646,8 @@ public sealed class TurboCompiler
             {
                 var cbOp = pages.Read(unchecked((ushort)(pc + 1)));
                 pc = unchecked((ushort)(pc + 2));
-                instrCount++; scanIdx++; totalInstrsEmitted++;
-                cycles += CompileCb(il, cbOp, localA!, localB!, localC!, localD!, localE!, localH!, localL!, localF!, localPages!);
+                instrCount++; scanIdx++; totalInstrsEmitted++; totalBudgetUsed++;
+                cycles += CompileCb(il, cbOp, localA!, localB!, localC!, localD!, localE!, localH!, localL!, localF!, mem);
                 continue;
             }
 
@@ -730,8 +1686,8 @@ public sealed class TurboCompiler
                 }
 
                 pc = unchecked((ushort)(pc + 2));
-                instrCount++; scanIdx++; totalInstrsEmitted++;
-                cycles += CompileEd(il, edOp, instrPc, cycles, instrCount, localTStates, localInstrs, localExitPc, portDeniedLabel, ref hasPortDenied, ref pc, pages, localA!, localB!, localC!, localD!, localE!, localH!, localL!, localSP!, localF!, localPages!, localPorts!, liveFlags, pageIndex, maxPageIndex, ref terminal, ref fallthroughPc, ref isDynamicPc, dynamicPcLocal);
+                instrCount++; scanIdx++; totalInstrsEmitted++; totalBudgetUsed++;
+                cycles += CompileEd(il, edOp, instrPc, cycles, instrCount, localTStates, localInstrs, localExitPc, portDeniedLabel, ref hasPortDenied, ref pc, pages, localA!, localB!, localC!, localD!, localE!, localH!, localL!, localSP!, localF!, mem, localPorts!, localMath, liveFlags, pageIndex, maxPageIndex, hasExtraPages, extraPage0, extraPage1, ref terminal, ref fallthroughPc, ref isDynamicPc, dynamicPcLocal);
                 if (terminal && !isDynamicPc) { fallthroughPc = pc; samePageSmcStop = true; }
                 continue;
             }
@@ -751,8 +1707,8 @@ public sealed class TurboCompiler
                     break;
                 }
                 pc = unchecked((ushort)(pc + 2));
-                instrCount++; scanIdx++; totalInstrsEmitted++;
-                cycles += CompileIndex(il, isIx, op2, ref pc, pages, localA!, localB!, localC!, localD!, localE!, localH!, localL!, localSP!, (isIx ? localIX : localIY)!, localF!, localPages!, pageIndex, maxPageIndex, ref terminal, ref fallthroughPc, ref isDynamicPc, dynamicPcLocal, liveFlags);
+                instrCount++; scanIdx++; totalInstrsEmitted++; totalBudgetUsed++;
+                cycles += CompileIndex(il, isIx, op2, ref pc, pages, localA!, localB!, localC!, localD!, localE!, localH!, localL!, localSP!, (isIx ? localIX : localIY)!, localF!, mem, pageIndex, maxPageIndex, hasExtraPages, extraPage0, extraPage1, ref terminal, ref fallthroughPc, ref isDynamicPc, dynamicPcLocal, liveFlags);
                 if (terminal && !isDynamicPc) { fallthroughPc = pc; samePageSmcStop = true; }
                 continue;
             }
@@ -769,14 +1725,24 @@ public sealed class TurboCompiler
             }
 
             pc = unchecked((ushort)(pc + 1));
-            instrCount++; scanIdx++; totalInstrsEmitted++;
+            instrCount++; scanIdx++; totalInstrsEmitted++; totalBudgetUsed++;
 
             if (opcode == 0xC3)
             {
                 var target = pages.ReadWord(pc);
                 pc = unchecked((ushort)(pc + 2));
                 cycles += 10;
-                if (target >= pc && IsInCodePages(pc >> 8, pageIndex, maxPageIndex) && IsInCodePages(target >> 8, pageIndex, maxPageIndex) && (target - entryPc) <= 480 && forwardHops < 2)
+                if (pendingCount > 0 && HasPendingTarget(pendingTargets, pendingCount, pc) && target > pc && target <= maxPendingTarget)
+                {
+                    il.Emit(OpCodes.Ldloc, localTStates); il.Emit(OpCodes.Ldc_I4, cycles); il.Emit(OpCodes.Conv_I8); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, localTStates);
+                    il.Emit(OpCodes.Ldloc, localInstrs); il.Emit(OpCodes.Ldc_I4, instrCount); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, localInstrs);
+                    accumulatedMaxCycles += cycles;
+                    cycles = 0; instrCount = 0;
+                    var joinLbl = GetOrAddPendingLabel(pendingTargets, pendingLabels, ref pendingCount, target);
+                    il.Emit(OpCodes.Br, joinLbl);
+                    continue;
+                }
+                if (pendingCount == 0 && target >= pc && IsInCodePages(pc >> 8, pageIndex, maxPageIndex) && IsInCodePages(target >> 8, pageIndex, maxPageIndex) && (target - entryPc) <= 480 && forwardHops < 2)
                 {
                     pc = target;
                     forwardHops++;
@@ -790,7 +1756,17 @@ public sealed class TurboCompiler
                 pc = unchecked((ushort)(pc + 1));
                 var target = unchecked((ushort)(pc + off));
                 cycles += 12;
-                if (off >= 0 && target >= pc && IsInCodePages(pc >> 8, pageIndex, maxPageIndex) && IsInCodePages(target >> 8, pageIndex, maxPageIndex) && (target - entryPc) <= 480 && forwardHops < 2)
+                if (pendingCount > 0 && HasPendingTarget(pendingTargets, pendingCount, pc) && off > 0 && target > pc && target <= maxPendingTarget)
+                {
+                    il.Emit(OpCodes.Ldloc, localTStates); il.Emit(OpCodes.Ldc_I4, cycles); il.Emit(OpCodes.Conv_I8); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, localTStates);
+                    il.Emit(OpCodes.Ldloc, localInstrs); il.Emit(OpCodes.Ldc_I4, instrCount); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, localInstrs);
+                    accumulatedMaxCycles += cycles;
+                    cycles = 0; instrCount = 0;
+                    var joinLbl = GetOrAddPendingLabel(pendingTargets, pendingLabels, ref pendingCount, target);
+                    il.Emit(OpCodes.Br, joinLbl);
+                    continue;
+                }
+                if (pendingCount == 0 && off >= 0 && target >= pc && IsInCodePages(pc >> 8, pageIndex, maxPageIndex) && IsInCodePages(target >> 8, pageIndex, maxPageIndex) && (target - entryPc) <= 480 && forwardHops < 2)
                 {
                     pc = target;
                     forwardHops++;
@@ -805,47 +1781,43 @@ public sealed class TurboCompiler
                 var off = (sbyte)pages.Read(pc);
                 pc = unchecked((ushort)(pc + 1));
                 var target = unchecked((ushort)(pc + off));
-                if (off is > 0 and <= 24 && CanInlineSkipBody(pc, target, pageIndex, maxPageIndex, pages, MaxBlockInstructions - scanIdx))
+                var canForward = false;
+                if (pendingCount > 0 && off > 0 && target > pc && target <= maxPendingTarget && pendingCount < 16)
+                {
+                    canForward = true;
+                }
+                else if (pendingCount == 0 && off > 0 && CanInlineForwardTo(pc, target, entryPc, pageIndex, maxPageIndex, pages, MaxBlockInstructions - totalBudgetUsed - 1, out var maxGoal))
+                {
+                    maxPendingTarget = maxGoal;
+                    canForward = true;
+                }
+                if (canForward)
                 {
                     cycles += 7;
-                    var skipLabel = il.DefineLabel();
-                    var joinLabel = il.DefineLabel();
-                    EmitBranchCondition(il, cc, localF!, skipLabel);
-
-                    var bodyCycles = 0;
-                    var bodyInstrs = 0;
-                    var bodyDummyTerm = false;
-                    while (pc < target)
-                    {
-                        var bop = pages.Read(pc++);
-                        if (bop == 0xCB)
-                        {
-                            var cbOp = pages.Read(pc++);
-                            bodyCycles += CompileCb(il, cbOp, localA!, localB!, localC!, localD!, localE!, localH!, localL!, localF!, localPages!);
-                        }
-                        else if (bop == 0xED)
-                        {
-                            var edOp = pages.Read(pc++);
-                            bodyCycles += CompileSkipEd(il, edOp, localA!, localB!, localC!, localD!, localE!, localH!, localL!, localSP!, localF!);
-                        }
-                        else
-                        {
-                            bodyCycles += CompileBaseOpcode(il, bop, ref pc, pages, localA!, localB!, localC!, localD!, localE!, localH!, localL!, localSP!, localF!, localPages!, AllDocFlags, pageIndex, maxPageIndex, ref bodyDummyTerm, out _);
-                        }
-                        bodyInstrs++; scanIdx++; totalInstrsEmitted++;
-                    }
-                    il.Emit(OpCodes.Ldloc, localTStates); il.Emit(OpCodes.Ldc_I4, cycles + bodyCycles); il.Emit(OpCodes.Conv_I8); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, localTStates);
-                    il.Emit(OpCodes.Ldloc, localInstrs); il.Emit(OpCodes.Ldc_I4, instrCount + bodyInstrs); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, localInstrs);
-                    il.Emit(OpCodes.Br, joinLabel);
-
-                    il.MarkLabel(skipLabel);
-                    il.Emit(OpCodes.Ldloc, localTStates); il.Emit(OpCodes.Ldc_I4, cycles + 5); il.Emit(OpCodes.Conv_I8); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, localTStates);
+                    il.Emit(OpCodes.Ldloc, localTStates); il.Emit(OpCodes.Ldc_I4, cycles); il.Emit(OpCodes.Conv_I8); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, localTStates);
                     il.Emit(OpCodes.Ldloc, localInstrs); il.Emit(OpCodes.Ldc_I4, instrCount); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, localInstrs);
-
-                    il.MarkLabel(joinLabel);
-                    accumulatedMaxCycles += Math.Max(cycles + 5, cycles + bodyCycles);
-                    cycles = 0;
-                    instrCount = 0;
+                    accumulatedMaxCycles += cycles + 5;
+                    cycles = 0; instrCount = 0;
+                    var tgtLbl = GetOrAddPendingLabel(pendingTargets, pendingLabels, ref pendingCount, target);
+                    var notTaken = il.DefineLabel();
+                    EmitBranchCondition(il, cc ^ 1, localF!, notTaken);
+                    il.Emit(OpCodes.Ldloc, localTStates); il.Emit(OpCodes.Ldc_I4_5); il.Emit(OpCodes.Conv_I8); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, localTStates);
+                    il.Emit(OpCodes.Br, tgtLbl);
+                    il.MarkLabel(notTaken);
+                    continue;
+                }
+                if (pendingCount == 0 && !hasSideExit && off > 0 && (target - pc) <= 64 &&
+                    CanTraceForwardSkipToLoop(target, entryPc, pageIndex, maxPageIndex, pages, emitInstrPcs[..scanIdx], emitInOpenForward[..scanIdx], MaxBlockInstructions - totalBudgetUsed - 1))
+                {
+                    cycles += 7;
+                    il.Emit(OpCodes.Ldloc, localTStates); il.Emit(OpCodes.Ldc_I4, cycles); il.Emit(OpCodes.Conv_I8); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, localTStates);
+                    il.Emit(OpCodes.Ldloc, localInstrs); il.Emit(OpCodes.Ldc_I4, instrCount); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, localInstrs);
+                    accumulatedMaxCycles += cycles + 5;
+                    cycles = 5; instrCount = 0;
+                    hasSideExit = true;
+                    sideExitPc = pc;
+                    EmitBranchCondition(il, cc ^ 1, localF!, sideExitLabel);
+                    pc = target;
                     continue;
                 }
                 branchTargetPc = target;
@@ -859,47 +1831,39 @@ public sealed class TurboCompiler
                 var cc = (opcode >> 3) & 7;
                 var target = pages.ReadWord(pc);
                 pc = unchecked((ushort)(pc + 2));
-                if (target > pc && (target - pc) <= 24 && CanInlineSkipBody(pc, target, pageIndex, maxPageIndex, pages, MaxBlockInstructions - scanIdx))
+                var canForward = false;
+                if (pendingCount > 0 && target > pc && target <= maxPendingTarget && pendingCount < 16)
+                {
+                    canForward = true;
+                }
+                else if (pendingCount == 0 && CanInlineForwardTo(pc, target, entryPc, pageIndex, maxPageIndex, pages, MaxBlockInstructions - totalBudgetUsed - 1, out var maxGoal))
+                {
+                    maxPendingTarget = maxGoal;
+                    canForward = true;
+                }
+                if (canForward)
                 {
                     cycles += 10;
-                    var skipLabel = il.DefineLabel();
-                    var joinLabel = il.DefineLabel();
-                    EmitBranchCondition(il, cc, localF!, skipLabel);
-
-                    var bodyCycles = 0;
-                    var bodyInstrs = 0;
-                    var bodyDummyTerm = false;
-                    while (pc < target)
-                    {
-                        var bop = pages.Read(pc++);
-                        if (bop == 0xCB)
-                        {
-                            var cbOp = pages.Read(pc++);
-                            bodyCycles += CompileCb(il, cbOp, localA!, localB!, localC!, localD!, localE!, localH!, localL!, localF!, localPages!);
-                        }
-                        else if (bop == 0xED)
-                        {
-                            var edOp = pages.Read(pc++);
-                            bodyCycles += CompileSkipEd(il, edOp, localA!, localB!, localC!, localD!, localE!, localH!, localL!, localSP!, localF!);
-                        }
-                        else
-                        {
-                            bodyCycles += CompileBaseOpcode(il, bop, ref pc, pages, localA!, localB!, localC!, localD!, localE!, localH!, localL!, localSP!, localF!, localPages!, AllDocFlags, pageIndex, maxPageIndex, ref bodyDummyTerm, out _);
-                        }
-                        bodyInstrs++; scanIdx++; totalInstrsEmitted++;
-                    }
-                    il.Emit(OpCodes.Ldloc, localTStates); il.Emit(OpCodes.Ldc_I4, cycles + bodyCycles); il.Emit(OpCodes.Conv_I8); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, localTStates);
-                    il.Emit(OpCodes.Ldloc, localInstrs); il.Emit(OpCodes.Ldc_I4, instrCount + bodyInstrs); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, localInstrs);
-                    il.Emit(OpCodes.Br, joinLabel);
-
-                    il.MarkLabel(skipLabel);
                     il.Emit(OpCodes.Ldloc, localTStates); il.Emit(OpCodes.Ldc_I4, cycles); il.Emit(OpCodes.Conv_I8); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, localTStates);
                     il.Emit(OpCodes.Ldloc, localInstrs); il.Emit(OpCodes.Ldc_I4, instrCount); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, localInstrs);
-
-                    il.MarkLabel(joinLabel);
-                    accumulatedMaxCycles += cycles + bodyCycles;
-                    cycles = 0;
-                    instrCount = 0;
+                    accumulatedMaxCycles += cycles;
+                    cycles = 0; instrCount = 0;
+                    var tgtLbl = GetOrAddPendingLabel(pendingTargets, pendingLabels, ref pendingCount, target);
+                    EmitBranchCondition(il, cc, localF!, tgtLbl);
+                    continue;
+                }
+                if (pendingCount == 0 && !hasSideExit && target > pc && (target - pc) <= 64 &&
+                    CanTraceForwardSkipToLoop(target, entryPc, pageIndex, maxPageIndex, pages, emitInstrPcs[..scanIdx], emitInOpenForward[..scanIdx], MaxBlockInstructions - totalBudgetUsed - 1))
+                {
+                    cycles += 10;
+                    il.Emit(OpCodes.Ldloc, localTStates); il.Emit(OpCodes.Ldc_I4, cycles); il.Emit(OpCodes.Conv_I8); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, localTStates);
+                    il.Emit(OpCodes.Ldloc, localInstrs); il.Emit(OpCodes.Ldc_I4, instrCount); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, localInstrs);
+                    accumulatedMaxCycles += cycles;
+                    cycles = 0; instrCount = 0;
+                    hasSideExit = true;
+                    sideExitPc = pc;
+                    EmitBranchCondition(il, cc ^ 1, localF!, sideExitLabel);
+                    pc = target;
                     continue;
                 }
                 branchTargetPc = target;
@@ -925,7 +1889,144 @@ public sealed class TurboCompiler
                 var target = pages.ReadWord(pc);
                 pc = unchecked((ushort)(pc + 2));
                 cycles += 17;
-                EmitPushWord(il, localSP!, pc, localPages!);
+                EmitPushWord(il, localSP!, pc, mem);
+                if (leafCalls is not null && leafCallIdx < leafCalls.Count && leafCalls[leafCallIdx].CallPc == instrPc)
+                {
+                    var site = leafCalls[leafCallIdx++];
+                    if (site.TrampolineInstrs > 0)
+                    {
+                        cycles += site.TrampolineCycles;
+                        instrCount += site.TrampolineInstrs;
+                        totalInstrsEmitted += site.TrampolineInstrs;
+                    }
+                    var bpc = site.BodyStartPc;
+                    var dummyTerm = false;
+                    var dummyDyn = false;
+                    ushort dummyFall = 0;
+                    for (var bi = 0; bi < site.BodyInstrs; bi++)
+                    {
+                        var binstrPc = bpc;
+                        var bop = pages.Read(bpc);
+                        if (bop == 0xCB)
+                        {
+                            var cbOp = pages.Read(unchecked((ushort)(bpc + 1)));
+                            bpc = unchecked((ushort)(bpc + 2));
+                            instrCount++; totalInstrsEmitted++;
+                            cycles += CompileCb(il, cbOp, localA!, localB!, localC!, localD!, localE!, localH!, localL!, localF!, mem);
+                        }
+                        else if (bop == 0xED)
+                        {
+                            var edOp = pages.Read(unchecked((ushort)(bpc + 1)));
+                            bpc = unchecked((ushort)(bpc + 2));
+                            instrCount++; totalInstrsEmitted++;
+                            cycles += CompileEd(il, edOp, binstrPc, cycles, instrCount, localTStates, localInstrs, localExitPc, portDeniedLabel, ref hasPortDenied, ref bpc, pages, localA!, localB!, localC!, localD!, localE!, localH!, localL!, localSP!, localF!, mem, localPorts!, localMath, AllDocFlags, pageIndex, maxPageIndex, hasExtraPages, extraPage0, extraPage1, ref dummyTerm, ref dummyFall, ref dummyDyn, dynamicPcLocal);
+                        }
+                        else if (bop is 0xDD or 0xFD)
+                        {
+                            var isIx = bop == 0xDD;
+                            var op2 = pages.Read(unchecked((ushort)(bpc + 1)));
+                            bpc = unchecked((ushort)(bpc + 2));
+                            instrCount++; totalInstrsEmitted++;
+                            cycles += CompileIndex(il, isIx, op2, ref bpc, pages, localA!, localB!, localC!, localD!, localE!, localH!, localL!, localSP!, (isIx ? localIX : localIY)!, localF!, mem, pageIndex, maxPageIndex, hasExtraPages, extraPage0, extraPage1, ref dummyTerm, ref dummyFall, ref dummyDyn, dynamicPcLocal, AllDocFlags);
+                        }
+                        else
+                        {
+                            bpc = unchecked((ushort)(bpc + 1));
+                            instrCount++; totalInstrsEmitted++;
+                            cycles += CompileBaseOpcode(il, bop, ref bpc, pages, localA!, localB!, localC!, localD!, localE!, localH!, localL!, localSP!, localF!, mem, AllDocFlags, pageIndex, maxPageIndex, hasExtraPages, extraPage0, extraPage1, ref dummyTerm, out _);
+                        }
+                    }
+
+                    if (site.HasSplitBranch)
+                    {
+                        var brCyc = site.SplitBranchIsJr ? 7 : 10;
+                        cycles += brCyc;
+                        instrCount++;
+                        totalInstrsEmitted++;
+                        il.Emit(OpCodes.Ldloc, localTStates); il.Emit(OpCodes.Ldc_I4, cycles); il.Emit(OpCodes.Conv_I8); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, localTStates);
+                        il.Emit(OpCodes.Ldloc, localInstrs); il.Emit(OpCodes.Ldc_I4, instrCount); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, localInstrs);
+                        var altLbl = il.DefineLabel();
+                        var joinSplitLbl = il.DefineLabel();
+                        EmitBranchCondition(il, site.SplitBranchCc, localF!, altLbl);
+
+                        // Main arm (not taken)
+                        var mpc = unchecked((ushort)(bpc + (site.SplitBranchIsJr ? 2 : 3)));
+                        var mCyc = 10; // RET
+                        for (var mi = 0; mi < site.SplitMainInstrs; mi++)
+                        {
+                            var minstrPc = mpc;
+                            var mop = pages.Read(mpc);
+                            if (mop == 0xCB) { var cbOp = pages.Read(unchecked((ushort)(mpc + 1))); mpc = unchecked((ushort)(mpc + 2)); mCyc += CompileCb(il, cbOp, localA!, localB!, localC!, localD!, localE!, localH!, localL!, localF!, mem); }
+                            else if (mop == 0xED) { var edOp = pages.Read(unchecked((ushort)(mpc + 1))); mpc = unchecked((ushort)(mpc + 2)); mCyc += CompileEd(il, edOp, minstrPc, mCyc - 10, mi + 1, localTStates, localInstrs, localExitPc, portDeniedLabel, ref hasPortDenied, ref mpc, pages, localA!, localB!, localC!, localD!, localE!, localH!, localL!, localSP!, localF!, mem, localPorts!, localMath, AllDocFlags, pageIndex, maxPageIndex, hasExtraPages, extraPage0, extraPage1, ref dummyTerm, ref dummyFall, ref dummyDyn, dynamicPcLocal); }
+                            else if (mop is 0xDD or 0xFD) { var isIx = mop == 0xDD; var op2 = pages.Read(unchecked((ushort)(mpc + 1))); mpc = unchecked((ushort)(mpc + 2)); mCyc += CompileIndex(il, isIx, op2, ref mpc, pages, localA!, localB!, localC!, localD!, localE!, localH!, localL!, localSP!, (isIx ? localIX : localIY)!, localF!, mem, pageIndex, maxPageIndex, hasExtraPages, extraPage0, extraPage1, ref dummyTerm, ref dummyFall, ref dummyDyn, dynamicPcLocal, AllDocFlags); }
+                            else { mpc = unchecked((ushort)(mpc + 1)); mCyc += CompileBaseOpcode(il, mop, ref mpc, pages, localA!, localB!, localC!, localD!, localE!, localH!, localL!, localSP!, localF!, mem, AllDocFlags, pageIndex, maxPageIndex, hasExtraPages, extraPage0, extraPage1, ref dummyTerm, out _); }
+                        }
+                        il.Emit(OpCodes.Ldloc, localTStates); il.Emit(OpCodes.Ldc_I4, mCyc); il.Emit(OpCodes.Conv_I8); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, localTStates);
+                        il.Emit(OpCodes.Ldloc, localInstrs); il.Emit(OpCodes.Ldc_I4, site.SplitMainInstrs + 1); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, localInstrs);
+                        il.Emit(OpCodes.Br, joinSplitLbl);
+
+                        // Alt arm (taken)
+                        il.MarkLabel(altLbl);
+                        var apc = site.SplitAltPc;
+                        var aCyc = 10 + (site.SplitBranchIsJr ? 5 : 0); // RET + JR taken extra
+                        for (var ai = 0; ai < site.SplitAltInstrs; ai++)
+                        {
+                            var ainstrPc = apc;
+                            var aop = pages.Read(apc);
+                            if (aop == 0xCB) { var cbOp = pages.Read(unchecked((ushort)(apc + 1))); apc = unchecked((ushort)(apc + 2)); aCyc += CompileCb(il, cbOp, localA!, localB!, localC!, localD!, localE!, localH!, localL!, localF!, mem); }
+                            else if (aop == 0xED) { var edOp = pages.Read(unchecked((ushort)(apc + 1))); apc = unchecked((ushort)(apc + 2)); aCyc += CompileEd(il, edOp, ainstrPc, aCyc - 10, ai + 1, localTStates, localInstrs, localExitPc, portDeniedLabel, ref hasPortDenied, ref apc, pages, localA!, localB!, localC!, localD!, localE!, localH!, localL!, localSP!, localF!, mem, localPorts!, localMath, AllDocFlags, pageIndex, maxPageIndex, hasExtraPages, extraPage0, extraPage1, ref dummyTerm, ref dummyFall, ref dummyDyn, dynamicPcLocal); }
+                            else if (aop is 0xDD or 0xFD) { var isIx = aop == 0xDD; var op2 = pages.Read(unchecked((ushort)(apc + 1))); apc = unchecked((ushort)(apc + 2)); aCyc += CompileIndex(il, isIx, op2, ref apc, pages, localA!, localB!, localC!, localD!, localE!, localH!, localL!, localSP!, (isIx ? localIX : localIY)!, localF!, mem, pageIndex, maxPageIndex, hasExtraPages, extraPage0, extraPage1, ref dummyTerm, ref dummyFall, ref dummyDyn, dynamicPcLocal, AllDocFlags); }
+                            else { apc = unchecked((ushort)(apc + 1)); aCyc += CompileBaseOpcode(il, aop, ref apc, pages, localA!, localB!, localC!, localD!, localE!, localH!, localL!, localSP!, localF!, mem, AllDocFlags, pageIndex, maxPageIndex, hasExtraPages, extraPage0, extraPage1, ref dummyTerm, out _); }
+                        }
+                        il.Emit(OpCodes.Ldloc, localTStates); il.Emit(OpCodes.Ldc_I4, aCyc); il.Emit(OpCodes.Conv_I8); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, localTStates);
+                        il.Emit(OpCodes.Ldloc, localInstrs); il.Emit(OpCodes.Ldc_I4, site.SplitAltInstrs + 1); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, localInstrs);
+
+                        il.MarkLabel(joinSplitLbl);
+                        accumulatedMaxCycles += cycles + Math.Max(mCyc, aCyc);
+                        cycles = 0;
+                        instrCount = 0;
+                        totalInstrsEmitted += Math.Max(site.SplitMainInstrs, site.SplitAltInstrs) + 1;
+                    }
+                    else if (!site.HasCondRetEpilogue)
+                    {
+                        cycles += 10;
+                        instrCount++;
+                        totalInstrsEmitted++;
+                    }
+                    else
+                    {
+                        var takenRetLbl = il.DefineLabel();
+                        var joinRetLbl = il.DefineLabel();
+                        EmitBranchCondition(il, site.CondRetCc, localF!, takenRetLbl);
+                        // Not-taken path: RET cc (5) + epilogueOp (4) + RET (10)
+                        var epDummyPc = bpc;
+                        var epCycles = CompileBaseOpcode(il, site.EpilogueOp, ref epDummyPc, pages, localA!, localB!, localC!, localD!, localE!, localH!, localL!, localSP!, localF!, mem, AllDocFlags, pageIndex, maxPageIndex, hasExtraPages, extraPage0, extraPage1, ref dummyTerm, out _);
+                        il.Emit(OpCodes.Ldloc, localTStates); il.Emit(OpCodes.Ldc_I4, cycles + 5 + epCycles + 10); il.Emit(OpCodes.Conv_I8); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, localTStates);
+                        il.Emit(OpCodes.Ldloc, localInstrs); il.Emit(OpCodes.Ldc_I4, instrCount + 3); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, localInstrs);
+                        il.Emit(OpCodes.Br, joinRetLbl);
+
+                        il.MarkLabel(takenRetLbl);
+                        il.Emit(OpCodes.Ldloc, localTStates); il.Emit(OpCodes.Ldc_I4, cycles + 11); il.Emit(OpCodes.Conv_I8); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, localTStates);
+                        il.Emit(OpCodes.Ldloc, localInstrs); il.Emit(OpCodes.Ldc_I4, instrCount + 1); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, localInstrs);
+
+                        il.MarkLabel(joinRetLbl);
+                        accumulatedMaxCycles += cycles + 5 + epCycles + 10;
+                        cycles = 0;
+                        instrCount = 0;
+                        totalInstrsEmitted += 3;
+                    }
+
+                    EmitPopWord(il, localSP!, mem);
+                    il.Emit(OpCodes.Stloc, dynamicPcLocal);
+                    var retMismatchLbl = il.DefineLabel();
+                    il.Emit(OpCodes.Ldloc, dynamicPcLocal);
+                    il.Emit(OpCodes.Ldc_I4, (int)site.RetPc);
+                    il.Emit(OpCodes.Bne_Un, retMismatchLbl);
+                    (retMismatchExits ??= []).Add((retMismatchLbl, cycles, instrCount));
+                    totalBudgetUsed += site.TrampolineInstrs + site.BodyInstrs +
+                        (site.HasSplitBranch ? 2 + site.SplitMainInstrs + site.SplitAltInstrs : (site.HasCondRetEpilogue ? 3 : 1));
+                    continue;
+                }
                 fallthroughPc = target; terminal = true; break;
             }
             if ((opcode & 0xC7) == 0xC4)
@@ -941,7 +2042,7 @@ public sealed class TurboCompiler
             if (opcode == 0xC9)
             {
                 cycles += 10;
-                EmitPopWord(il, localSP!, localPages!);
+                EmitPopWord(il, localSP!, mem);
                 il.Emit(OpCodes.Stloc, dynamicPcLocal);
                 isDynamicPc = true; terminal = true; break;
             }
@@ -957,11 +2058,11 @@ public sealed class TurboCompiler
             {
                 var target = (ushort)(opcode & 0x38);
                 cycles += 11;
-                EmitPushWord(il, localSP!, pc, localPages!);
+                EmitPushWord(il, localSP!, pc, mem);
                 fallthroughPc = target; terminal = true; break;
             }
 
-            var baseCycles = CompileBaseOpcode(il, opcode, ref pc, pages, localA!, localB!, localC!, localD!, localE!, localH!, localL!, localSP!, localF!, localPages!, liveFlags, pageIndex, maxPageIndex, ref terminal, out var smcCheckReg);
+            var baseCycles = CompileBaseOpcode(il, opcode, ref pc, pages, localA!, localB!, localC!, localD!, localE!, localH!, localL!, localSP!, localF!, mem, liveFlags, pageIndex, maxPageIndex, hasExtraPages, extraPage0, extraPage1, ref terminal, out var smcCheckReg);
             cycles += baseCycles;
             if (terminal) { fallthroughPc = pc; samePageSmcStop = true; }
             if (smcCheckReg is not null)
@@ -976,12 +2077,43 @@ public sealed class TurboCompiler
                     il.Emit(OpCodes.Ldc_I4, (int)endPageIndex);
                     il.Emit(OpCodes.Beq, smcLbl);
                 }
+                if (hasExtraPages)
+                {
+                    il.Emit(OpCodes.Ldloc, smcCheckReg);
+                    il.Emit(OpCodes.Ldc_I4, (int)extraPage0);
+                    il.Emit(OpCodes.Beq, smcLbl);
+                    if (extraPage1 != extraPage0)
+                    {
+                        il.Emit(OpCodes.Ldloc, smcCheckReg);
+                        il.Emit(OpCodes.Ldc_I4, (int)extraPage1);
+                        il.Emit(OpCodes.Beq, smcLbl);
+                    }
+                }
                 (smcExits ??= []).Add((smcLbl, cycles, instrCount, pc));
             }
         }
 
         if (!terminal) fallthroughPc = pc;
-        var maxBlockCycles = hasRepeatLoop ? 21 : accumulatedMaxCycles + cycles + (hasBranch && branchExtra > 0 ? branchExtra : 0);
+        for (var pi = 0; pi < pendingCount; pi++)
+        {
+            if (pendingTargets[pi] == pc)
+            {
+                if (cycles != 0)
+                {
+                    il.Emit(OpCodes.Ldloc, localTStates); il.Emit(OpCodes.Ldc_I4, cycles); il.Emit(OpCodes.Conv_I8); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, localTStates);
+                    accumulatedMaxCycles += cycles;
+                    cycles = 0;
+                }
+                if (instrCount != 0)
+                {
+                    il.Emit(OpCodes.Ldloc, localInstrs); il.Emit(OpCodes.Ldc_I4, instrCount); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, localInstrs);
+                    instrCount = 0;
+                }
+                il.MarkLabel(pendingLabels[pi]);
+            }
+        }
+        var loopMaxCycles = hasRepeatLoop ? 21 : accumulatedMaxCycles + cycles + (hasBranch && branchExtra > 0 ? branchExtra : 0);
+        var maxBlockCycles = preLoopMaxCycles + loopMaxCycles;
 
         // Fallthrough epilogue
         if (cycles != 0)
@@ -993,15 +2125,15 @@ public sealed class TurboCompiler
             il.Emit(OpCodes.Ldloc, localInstrs); il.Emit(OpCodes.Ldc_I4, instrCount); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, localInstrs);
         }
 
-        if (!isDynamicPc && !hasRepeatLoop && !hasPortDenied && !samePageSmcStop && fallthroughPc == entryPc && totalInstrsEmitted > 0)
+        if (!isDynamicPc && !hasRepeatLoop && !samePageSmcStop && loopHeaderMarked && fallthroughPc == loopHeaderPc && totalInstrsEmitted > 0)
         {
             var selfExit = il.DefineLabel();
             il.Emit(OpCodes.Ldloc, localInstrs);
             il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldfld, CtxMaxInstructionsField);
             il.Emit(OpCodes.Bge, selfExit);
-            il.Emit(OpCodes.Ldloc, localTStates); il.Emit(OpCodes.Ldc_I4, maxBlockCycles); il.Emit(OpCodes.Conv_I8); il.Emit(OpCodes.Add);
+            il.Emit(OpCodes.Ldloc, localTStates); il.Emit(OpCodes.Ldc_I4, loopMaxCycles); il.Emit(OpCodes.Conv_I8); il.Emit(OpCodes.Add);
             il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldfld, CtxTStatesLimitField);
-            il.Emit(OpCodes.Blt, loopTopLabel);
+            il.Emit(OpCodes.Blt, loopHeaderLabel);
 
             il.MarkLabel(selfExit);
             il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldloc, localTStates); il.Emit(OpCodes.Stfld, CtxTStatesField);
@@ -1021,9 +2153,16 @@ public sealed class TurboCompiler
             else { il.Emit(OpCodes.Ldc_I4, (int)fallthroughPc); }
             il.Emit(OpCodes.Stfld, CtxPcField);
 
-            if (isDynamicPc || samePageSmcStop)
+            if (samePageSmcStop)
             {
                 il.Emit(OpCodes.Ldnull);
+                il.Emit(OpCodes.Ret);
+            }
+            else if (isDynamicPc)
+            {
+                il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldfld, CtxBlocksField);
+                il.Emit(OpCodes.Ldloc, dynamicPcLocal);
+                il.Emit(OpCodes.Ldelem_Ref);
                 il.Emit(OpCodes.Ret);
             }
             else
@@ -1036,21 +2175,21 @@ public sealed class TurboCompiler
         if (hasBranch)
         {
             il.MarkLabel(branchTakenLabel);
-            if (isCallBranch) EmitPushWord(il, localSP!, (int)fallthroughPc, localPages!);
-            else if (isRetBranch) { EmitPopWord(il, localSP!, localPages!); il.Emit(OpCodes.Stloc, dynamicPcLocal); }
+            if (isCallBranch) EmitPushWord(il, localSP!, (int)fallthroughPc, mem);
+            else if (isRetBranch) { EmitPopWord(il, localSP!, mem); il.Emit(OpCodes.Stloc, dynamicPcLocal); }
 
             il.Emit(OpCodes.Ldloc, localTStates); il.Emit(OpCodes.Ldc_I4, cycles + branchExtra); il.Emit(OpCodes.Conv_I8); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, localTStates);
             il.Emit(OpCodes.Ldloc, localInstrs); il.Emit(OpCodes.Ldc_I4, instrCount); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, localInstrs);
 
-            if (!isCallBranch && !isRetBranch && !hasPortDenied && branchTargetPc == entryPc && totalInstrsEmitted > 0)
+            if (!isCallBranch && !isRetBranch && loopHeaderMarked && branchTargetPc == loopHeaderPc && totalInstrsEmitted > 0)
             {
                 var bSelfExit = il.DefineLabel();
                 il.Emit(OpCodes.Ldloc, localInstrs);
                 il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldfld, CtxMaxInstructionsField);
                 il.Emit(OpCodes.Bge, bSelfExit);
-                il.Emit(OpCodes.Ldloc, localTStates); il.Emit(OpCodes.Ldc_I4, maxBlockCycles); il.Emit(OpCodes.Conv_I8); il.Emit(OpCodes.Add);
+                il.Emit(OpCodes.Ldloc, localTStates); il.Emit(OpCodes.Ldc_I4, loopMaxCycles); il.Emit(OpCodes.Conv_I8); il.Emit(OpCodes.Add);
                 il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldfld, CtxTStatesLimitField);
-                il.Emit(OpCodes.Blt, loopTopLabel);
+                il.Emit(OpCodes.Blt, loopHeaderLabel);
 
                 il.MarkLabel(bSelfExit);
                 il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldloc, localTStates); il.Emit(OpCodes.Stfld, CtxTStatesField);
@@ -1072,7 +2211,9 @@ public sealed class TurboCompiler
 
                 if (isRetBranch)
                 {
-                    il.Emit(OpCodes.Ldnull);
+                    il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldfld, CtxBlocksField);
+                    il.Emit(OpCodes.Ldloc, dynamicPcLocal);
+                    il.Emit(OpCodes.Ldelem_Ref);
                     il.Emit(OpCodes.Ret);
                 }
                 else
@@ -1081,6 +2222,19 @@ public sealed class TurboCompiler
                     il.Emit(OpCodes.Ret);
                 }
             }
+        }
+
+        if (hasSideExit)
+        {
+            il.MarkLabel(sideExitLabel);
+            il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldloc, localTStates); il.Emit(OpCodes.Stfld, CtxTStatesField);
+            il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldloc, localInstrs); il.Emit(OpCodes.Stfld, CtxInstructionsRanField);
+            EmitSaveMaskedLocals(il, writeMask, localA, localB, localC, localD, localE, localH, localL, localSP, localIX, localIY, localF);
+            il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldc_I4, (int)sideExitPc); il.Emit(OpCodes.Stfld, CtxPcField);
+            il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldfld, CtxBlocksField);
+            il.Emit(OpCodes.Ldc_I4, (int)sideExitPc);
+            il.Emit(OpCodes.Ldelem_Ref);
+            il.Emit(OpCodes.Ret);
         }
 
         if (hasPortDenied)
@@ -1119,10 +2273,38 @@ public sealed class TurboCompiler
             il.Emit(OpCodes.Ret);
         }
 
+        if (retMismatchExits is not null)
+        {
+            var retCommitLabel = il.DefineLabel();
+            foreach (var (lbl, cyc, ins) in retMismatchExits)
+            {
+                il.MarkLabel(lbl);
+                if (cyc != 0)
+                {
+                    il.Emit(OpCodes.Ldloc, localTStates); il.Emit(OpCodes.Ldc_I4, cyc); il.Emit(OpCodes.Conv_I8); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, localTStates);
+                }
+                if (ins != 0)
+                {
+                    il.Emit(OpCodes.Ldloc, localInstrs); il.Emit(OpCodes.Ldc_I4, ins); il.Emit(OpCodes.Add); il.Emit(OpCodes.Stloc, localInstrs);
+                }
+                il.Emit(OpCodes.Br, retCommitLabel);
+            }
+            il.MarkLabel(retCommitLabel);
+            il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldloc, localTStates); il.Emit(OpCodes.Stfld, CtxTStatesField);
+            il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldloc, localInstrs); il.Emit(OpCodes.Stfld, CtxInstructionsRanField);
+            il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldloc, dynamicPcLocal); il.Emit(OpCodes.Conv_U2); il.Emit(OpCodes.Stfld, CtxPcField);
+            EmitSaveMaskedLocals(il, writeMask, localA, localB, localC, localD, localE, localH, localL, localSP, localIX, localIY, localF);
+            il.Emit(OpCodes.Ldnull);
+            il.Emit(OpCodes.Ret);
+        }
+
         return new CompiledTemplate
         {
             EntryPC = entryPc,
             EndPageIndex = endPageIndex,
+            HasExtraPages = hasExtraPages,
+            ExtraPage0 = extraPage0,
+            ExtraPage1 = extraPage1,
             CodeBytes = codeBuf.ToArray(),
             Runner = (TurboBlockRunner)dm.CreateDelegate(typeof(TurboBlockRunner)),
             MaxCycles = maxBlockCycles,
@@ -1239,7 +2421,92 @@ public sealed class TurboCompiler
         il.Emit(OpCodes.Stloc, low);
     }
 
-    private static void EmitPushWord(ILGenerator il, LocalBuilder sp, int val, LocalBuilder pages)
+    private static bool IsAnyCodePage(int page, byte pageIndex, byte maxPageIndex, bool hasExtraPages, byte extraPage0, byte extraPage1) =>
+        page == pageIndex || page == maxPageIndex || (hasExtraPages && (page == extraPage0 || page == extraPage1));
+
+    private static void EmitReadByteConst(ILGenerator il, MemLocals mem, ushort addr)
+    {
+        il.Emit(OpCodes.Ldloc, mem.Pages);
+        il.Emit(OpCodes.Ldc_I4, addr >> 14);
+        il.Emit(OpCodes.Ldc_I4, addr & 0x3fff);
+        il.Emit(OpCodes.Call, PagesReadConst);
+    }
+
+    private static void EmitReadByteDynamic(ILGenerator il, MemLocals mem)
+    {
+        var addr = il.DeclareLocal(typeof(ushort));
+        il.Emit(OpCodes.Conv_U2);
+        il.Emit(OpCodes.Stloc, addr);
+        il.Emit(OpCodes.Ldloc, mem.Pages);
+        il.Emit(OpCodes.Ldloc, addr);
+        il.Emit(OpCodes.Call, PagesRead);
+    }
+
+    private static void EmitReadWordConst(ILGenerator il, MemLocals mem, ushort addr)
+    {
+        var intra = addr & 0x3fff;
+        if (BitConverter.IsLittleEndian && intra < 0x3fff)
+        {
+            il.Emit(OpCodes.Ldloc, mem.Pages);
+            il.Emit(OpCodes.Ldc_I4, addr >> 14);
+            il.Emit(OpCodes.Ldc_I4, intra);
+            il.Emit(OpCodes.Call, PagesReadWordConst);
+            return;
+        }
+        il.Emit(OpCodes.Ldloc, mem.Pages);
+        il.Emit(OpCodes.Ldc_I4, (int)addr);
+        il.Emit(OpCodes.Conv_U2);
+        il.Emit(OpCodes.Call, PagesReadWord);
+    }
+
+    private static void EmitWriteByteConst(ILGenerator il, MemLocals mem, ushort addr, Action emitVal)
+    {
+        il.Emit(OpCodes.Ldloc, mem.Pages);
+        il.Emit(OpCodes.Ldc_I4, addr >> 14);
+        il.Emit(OpCodes.Ldc_I4, addr & 0x3fff);
+        il.Emit(OpCodes.Ldc_I4, (int)addr);
+        il.Emit(OpCodes.Conv_U2);
+        emitVal();
+        il.Emit(OpCodes.Conv_U1);
+        il.Emit(OpCodes.Call, PagesWriteConst);
+    }
+
+    private static void EmitWriteByteDynamic(ILGenerator il, MemLocals mem, Action emitVal)
+    {
+        var addr = il.DeclareLocal(typeof(ushort));
+        il.Emit(OpCodes.Conv_U2);
+        il.Emit(OpCodes.Stloc, addr);
+        il.Emit(OpCodes.Ldloc, mem.Pages);
+        il.Emit(OpCodes.Ldloc, addr);
+        emitVal();
+        il.Emit(OpCodes.Conv_U1);
+        il.Emit(OpCodes.Call, PagesWrite);
+    }
+
+    private static void EmitWriteWordConst(ILGenerator il, MemLocals mem, ushort addr, Action emitVal)
+    {
+        var intra = addr & 0x3fff;
+        if (BitConverter.IsLittleEndian && intra < 0x3fff && (addr & 0xff) != 0xff)
+        {
+            il.Emit(OpCodes.Ldloc, mem.Pages);
+            il.Emit(OpCodes.Ldc_I4, addr >> 14);
+            il.Emit(OpCodes.Ldc_I4, intra);
+            il.Emit(OpCodes.Ldc_I4, (int)addr);
+            il.Emit(OpCodes.Conv_U2);
+            emitVal();
+            il.Emit(OpCodes.Conv_U2);
+            il.Emit(OpCodes.Call, PagesWriteWordConst);
+            return;
+        }
+        il.Emit(OpCodes.Ldloc, mem.Pages);
+        il.Emit(OpCodes.Ldc_I4, (int)addr);
+        il.Emit(OpCodes.Conv_U2);
+        emitVal();
+        il.Emit(OpCodes.Conv_U2);
+        il.Emit(OpCodes.Call, PagesWriteWord);
+    }
+
+    private static void EmitPushWord(ILGenerator il, LocalBuilder sp, int val, MemLocals mem)
     {
         // sp = (sp - 2) & 0xffff
         il.Emit(OpCodes.Ldloc, sp);
@@ -1249,7 +2516,7 @@ public sealed class TurboCompiler
         il.Emit(OpCodes.And);
         il.Emit(OpCodes.Stloc, sp);
 
-        il.Emit(OpCodes.Ldloc, pages);
+        il.Emit(OpCodes.Ldloc, mem.Pages);
         il.Emit(OpCodes.Ldloc, sp);
         il.Emit(OpCodes.Conv_U2);
         il.Emit(OpCodes.Ldc_I4, val & 0xffff);
@@ -1257,9 +2524,9 @@ public sealed class TurboCompiler
         il.Emit(OpCodes.Call, PagesWriteWord);
     }
 
-    private static void EmitPopWord(ILGenerator il, LocalBuilder sp, LocalBuilder pages)
+    private static void EmitPopWord(ILGenerator il, LocalBuilder sp, MemLocals mem)
     {
-        il.Emit(OpCodes.Ldloc, pages);
+        il.Emit(OpCodes.Ldloc, mem.Pages);
         il.Emit(OpCodes.Ldloc, sp);
         il.Emit(OpCodes.Conv_U2);
         il.Emit(OpCodes.Call, PagesReadWord);
@@ -1333,8 +2600,9 @@ public sealed class TurboCompiler
 
     private int CompileBaseOpcode(ILGenerator il, byte opcode, ref ushort pc, PagedMemory pages,
         LocalBuilder a, LocalBuilder b, LocalBuilder c, LocalBuilder d, LocalBuilder e, LocalBuilder h, LocalBuilder l,
-        LocalBuilder sp, LocalBuilder f, LocalBuilder localPages, byte liveFlags, byte pageIndex, byte maxPageIndex, ref bool terminal, out LocalBuilder? smcCheckReg)
+        LocalBuilder sp, LocalBuilder f, MemLocals mem, byte liveFlags, byte pageIndex, byte maxPageIndex, bool hasExtraPages, byte extraPage0, byte extraPage1, ref bool terminal, out LocalBuilder? smcCheckReg)
     {
+        var localPages = mem.Pages;
         smcCheckReg = null;
         // NOP
         if (opcode == 0x00) return 4;
@@ -1346,21 +2614,15 @@ public sealed class TurboCompiler
             var dst = (opcode >> 3) & 7;
             if (src == 6) // LD r, (HL)
             {
-                il.Emit(OpCodes.Ldloc, localPages);
                 EmitGetWord(il, h, l);
-                il.Emit(OpCodes.Conv_U2);
-                il.Emit(OpCodes.Call, PagesRead);
+                EmitReadByteDynamic(il, mem);
                 StoreReg(il, dst, a, b, c, d, e, h, l);
                 return 7;
             }
             if (dst == 6) // LD (HL), r
             {
-                il.Emit(OpCodes.Ldloc, localPages);
                 EmitGetWord(il, h, l);
-                il.Emit(OpCodes.Conv_U2);
-                LoadReg(il, src, a, b, c, d, e, h, l);
-                il.Emit(OpCodes.Conv_U1);
-                il.Emit(OpCodes.Call, PagesWrite);
+                EmitWriteByteDynamic(il, mem, () => LoadReg(il, src, a, b, c, d, e, h, l));
                 smcCheckReg = h;
                 return 7;
             }
@@ -1383,12 +2645,8 @@ public sealed class TurboCompiler
         if (opcode == 0x36)
         {
             var imm = pages.Read(pc++);
-            il.Emit(OpCodes.Ldloc, localPages);
             EmitGetWord(il, h, l);
-            il.Emit(OpCodes.Conv_U2);
-            il.Emit(OpCodes.Ldc_I4, (int)imm);
-            il.Emit(OpCodes.Conv_U1);
-            il.Emit(OpCodes.Call, PagesWrite);
+            EmitWriteByteDynamic(il, mem, () => il.Emit(OpCodes.Ldc_I4, (int)imm));
             smcCheckReg = h;
             return 10;
         }
@@ -1420,18 +2678,18 @@ public sealed class TurboCompiler
         }
 
         // LD A, (BC)/(DE) / LD (BC)/(DE), A
-        if (opcode == 0x0A) { il.Emit(OpCodes.Ldloc, localPages); EmitGetWord(il, b, c); il.Emit(OpCodes.Conv_U2); il.Emit(OpCodes.Call, PagesRead); il.Emit(OpCodes.Stloc, a); return 7; }
-        if (opcode == 0x1A) { il.Emit(OpCodes.Ldloc, localPages); EmitGetWord(il, d, e); il.Emit(OpCodes.Conv_U2); il.Emit(OpCodes.Call, PagesRead); il.Emit(OpCodes.Stloc, a); return 7; }
-        if (opcode == 0x02) { il.Emit(OpCodes.Ldloc, localPages); EmitGetWord(il, b, c); il.Emit(OpCodes.Conv_U2); il.Emit(OpCodes.Ldloc, a); il.Emit(OpCodes.Conv_U1); il.Emit(OpCodes.Call, PagesWrite); smcCheckReg = b; return 7; }
-        if (opcode == 0x12) { il.Emit(OpCodes.Ldloc, localPages); EmitGetWord(il, d, e); il.Emit(OpCodes.Conv_U2); il.Emit(OpCodes.Ldloc, a); il.Emit(OpCodes.Conv_U1); il.Emit(OpCodes.Call, PagesWrite); smcCheckReg = d; return 7; }
+        if (opcode == 0x0A) { EmitGetWord(il, b, c); EmitReadByteDynamic(il, mem); il.Emit(OpCodes.Stloc, a); return 7; }
+        if (opcode == 0x1A) { EmitGetWord(il, d, e); EmitReadByteDynamic(il, mem); il.Emit(OpCodes.Stloc, a); return 7; }
+        if (opcode == 0x02) { EmitGetWord(il, b, c); EmitWriteByteDynamic(il, mem, () => il.Emit(OpCodes.Ldloc, a)); smcCheckReg = b; return 7; }
+        if (opcode == 0x12) { EmitGetWord(il, d, e); EmitWriteByteDynamic(il, mem, () => il.Emit(OpCodes.Ldloc, a)); smcCheckReg = d; return 7; }
 
         // LD A, (nn) / LD (nn), A
-        if (opcode == 0x3A) { var nn = pages.ReadWord(pc); pc = unchecked((ushort)(pc + 2)); il.Emit(OpCodes.Ldloc, localPages); il.Emit(OpCodes.Ldc_I4, (int)nn); il.Emit(OpCodes.Conv_U2); il.Emit(OpCodes.Call, PagesRead); il.Emit(OpCodes.Stloc, a); return 13; }
+        if (opcode == 0x3A) { var nn = pages.ReadWord(pc); pc = unchecked((ushort)(pc + 2)); EmitReadByteConst(il, mem, nn); il.Emit(OpCodes.Stloc, a); return 13; }
         if (opcode == 0x32)
         {
             var nn = pages.ReadWord(pc); pc = unchecked((ushort)(pc + 2));
-            il.Emit(OpCodes.Ldloc, localPages); il.Emit(OpCodes.Ldc_I4, (int)nn); il.Emit(OpCodes.Conv_U2); il.Emit(OpCodes.Ldloc, a); il.Emit(OpCodes.Conv_U1); il.Emit(OpCodes.Call, PagesWrite);
-            if (IsInCodePages(nn >> 8, pageIndex, maxPageIndex)) terminal = true;
+            EmitWriteByteConst(il, mem, nn, () => il.Emit(OpCodes.Ldloc, a));
+            if (IsAnyCodePage(nn >> 8, pageIndex, maxPageIndex, hasExtraPages, extraPage0, extraPage1)) terminal = true;
             return 13;
         }
 
@@ -1439,15 +2697,15 @@ public sealed class TurboCompiler
         if (opcode == 0x2A)
         {
             var nn = pages.ReadWord(pc); pc = unchecked((ushort)(pc + 2));
-            il.Emit(OpCodes.Ldloc, localPages); il.Emit(OpCodes.Ldc_I4, (int)nn); il.Emit(OpCodes.Conv_U2); il.Emit(OpCodes.Call, PagesReadWord);
+            EmitReadWordConst(il, mem, nn);
             EmitSetWord(il, h, l);
             return 16;
         }
         if (opcode == 0x22)
         {
             var nn = pages.ReadWord(pc); pc = unchecked((ushort)(pc + 2));
-            il.Emit(OpCodes.Ldloc, localPages); il.Emit(OpCodes.Ldc_I4, (int)nn); il.Emit(OpCodes.Conv_U2); EmitGetWord(il, h, l); il.Emit(OpCodes.Conv_U2); il.Emit(OpCodes.Call, PagesWriteWord);
-            if (IsInCodePages(nn >> 8, pageIndex, maxPageIndex) || IsInCodePages(unchecked((ushort)(nn + 1)) >> 8, pageIndex, maxPageIndex)) terminal = true;
+            EmitWriteWordConst(il, mem, nn, () => EmitGetWord(il, h, l));
+            if (IsAnyCodePage(nn >> 8, pageIndex, maxPageIndex, hasExtraPages, extraPage0, extraPage1) || IsAnyCodePage(unchecked((ushort)(nn + 1)) >> 8, pageIndex, maxPageIndex, hasExtraPages, extraPage0, extraPage1)) terminal = true;
             return 16;
         }
 
@@ -1585,10 +2843,8 @@ public sealed class TurboCompiler
             var src = opcode & 7;
             if (src == 6)
             {
-                il.Emit(OpCodes.Ldloc, localPages);
                 EmitGetWord(il, h, l);
-                il.Emit(OpCodes.Conv_U2);
-                il.Emit(OpCodes.Call, PagesRead);
+                EmitReadByteDynamic(il, mem);
                 EmitAlu(il, op, a, f, liveFlags);
                 return 7;
             }
@@ -1638,12 +2894,12 @@ public sealed class TurboCompiler
                 case 0xE5: EmitGetWord(il, h, l); break;
                 case 0xF5: EmitGetWord(il, a, f); break;
             }
-            EmitPushWordDynamic(il, sp, localPages);
+            EmitPushWordDynamic(il, sp, mem);
             return 11;
         }
         if (opcode is 0xC1 or 0xD1 or 0xE1 or 0xF1)
         {
-            EmitPopWord(il, sp, localPages);
+            EmitPopWord(il, sp, mem);
             switch (opcode)
             {
                 case 0xC1: EmitSetWord(il, b, c); break;
@@ -1891,7 +3147,7 @@ public sealed class TurboCompiler
         EmitSetWord(il, h, l);
     }
 
-    private static void EmitPushWordDynamic(ILGenerator il, LocalBuilder sp, LocalBuilder pages)
+    private static void EmitPushWordDynamic(ILGenerator il, LocalBuilder sp, MemLocals mem)
     {
         var val = il.DeclareLocal(typeof(int));
         il.Emit(OpCodes.Stloc, val);
@@ -1902,7 +3158,7 @@ public sealed class TurboCompiler
         il.Emit(OpCodes.And);
         il.Emit(OpCodes.Stloc, sp);
 
-        il.Emit(OpCodes.Ldloc, pages);
+        il.Emit(OpCodes.Ldloc, mem.Pages);
         il.Emit(OpCodes.Ldloc, sp);
         il.Emit(OpCodes.Conv_U2);
         il.Emit(OpCodes.Ldloc, val);
@@ -2128,8 +3384,9 @@ public sealed class TurboCompiler
         }
     }
 
-    private int CompileCb(ILGenerator il, byte opcode, LocalBuilder a, LocalBuilder b, LocalBuilder c, LocalBuilder d, LocalBuilder e, LocalBuilder h, LocalBuilder l, LocalBuilder f, LocalBuilder localPages)
+    private int CompileCb(ILGenerator il, byte opcode, LocalBuilder a, LocalBuilder b, LocalBuilder c, LocalBuilder d, LocalBuilder e, LocalBuilder h, LocalBuilder l, LocalBuilder f, MemLocals mem)
     {
+        var localPages = mem.Pages;
         var x = opcode >> 6;
         var y = (opcode >> 3) & 7;
         var z = opcode & 7;
@@ -2314,9 +3571,10 @@ public sealed class TurboCompiler
     private int CompileEd(ILGenerator il, byte opcode, ushort instrPc, int cycles, int instrCount, LocalBuilder localTStates, LocalBuilder localInstrs, LocalBuilder localExitPc, Label portDeniedLabel, ref bool hasPortDenied,
         ref ushort pc, PagedMemory pages,
         LocalBuilder a, LocalBuilder b, LocalBuilder c, LocalBuilder d, LocalBuilder e, LocalBuilder h, LocalBuilder l,
-        LocalBuilder sp, LocalBuilder f, LocalBuilder localPages, LocalBuilder localPorts, byte liveFlags, byte pageIndex, byte maxPageIndex, ref bool terminal, ref ushort fallthroughPc,
+        LocalBuilder sp, LocalBuilder f, MemLocals mem, LocalBuilder localPorts, LocalBuilder? localMath, byte liveFlags, byte pageIndex, byte maxPageIndex, bool hasExtraPages, byte extraPage0, byte extraPage1, ref bool terminal, ref ushort fallthroughPc,
         ref bool isDynamicPc, LocalBuilder dynamicPcLocal)
     {
+        var localPages = mem.Pages;
         // Port I/O: IN r, (C) / OUT (C), r (0x40 - 0x7F)
         var x = opcode >> 6;
         if (x == 1)
@@ -2330,6 +3588,26 @@ public sealed class TurboCompiler
                 EmitGetWord(il, b, c);
                 il.Emit(OpCodes.Conv_U2);
                 il.Emit(OpCodes.Stloc, port);
+                var inVal = il.DeclareLocal(typeof(byte));
+                var gotInValLabel = il.DefineLabel();
+
+                if (localMath is not null)
+                {
+                    var slowInLabel = il.DefineLabel();
+                    il.Emit(OpCodes.Ldloc, localMath);
+                    il.Emit(OpCodes.Brfalse, slowInLabel);
+                    il.Emit(OpCodes.Ldloc, port);
+                    il.Emit(OpCodes.Ldc_I4, (int)UnitMathState.PortMask);
+                    il.Emit(OpCodes.And);
+                    il.Emit(OpCodes.Ldc_I4, (int)UnitMathState.PortMatch);
+                    il.Emit(OpCodes.Bne_Un, slowInLabel);
+
+                    il.Emit(OpCodes.Ldloc, localMath);
+                    il.Emit(OpCodes.Call, MathReadFastMethod);
+                    il.Emit(OpCodes.Stloc, inVal);
+                    il.Emit(OpCodes.Br, gotInValLabel);
+                    il.MarkLabel(slowInLabel);
+                }
 
                 var allowedLabel = il.DefineLabel();
                 il.Emit(OpCodes.Ldloc, localPorts);
@@ -2371,8 +3649,9 @@ public sealed class TurboCompiler
                 il.Emit(OpCodes.Ldloc, localPorts);
                 il.Emit(OpCodes.Ldloc, port);
                 il.Emit(OpCodes.Callvirt, PortsRead);
-                var inVal = il.DeclareLocal(typeof(byte));
                 il.Emit(OpCodes.Stloc, inVal);
+
+                il.MarkLabel(gotInValLabel);
                 if (y != 6)
                 {
                     il.Emit(OpCodes.Ldloc, inVal);
@@ -2395,6 +3674,30 @@ public sealed class TurboCompiler
                 EmitGetWord(il, b, c);
                 il.Emit(OpCodes.Conv_U2);
                 il.Emit(OpCodes.Stloc, port);
+                var doneOutLabel = il.DefineLabel();
+
+                if (localMath is not null)
+                {
+                    var slowOutLabel = il.DefineLabel();
+                    il.Emit(OpCodes.Ldloc, localMath);
+                    il.Emit(OpCodes.Brfalse, slowOutLabel);
+                    il.Emit(OpCodes.Ldloc, port);
+                    il.Emit(OpCodes.Ldc_I4, (int)UnitMathState.PortMask);
+                    il.Emit(OpCodes.And);
+                    il.Emit(OpCodes.Ldc_I4, (int)UnitMathState.PortMatch);
+                    il.Emit(OpCodes.Bne_Un, slowOutLabel);
+
+                    il.Emit(OpCodes.Ldloc, localMath);
+                    il.Emit(OpCodes.Ldloc, port);
+                    if (y == 6) il.Emit(OpCodes.Ldc_I4_0);
+                    else LoadReg(il, y, a, b, c, d, e, h, l);
+                    il.Emit(OpCodes.Conv_U1);
+                    if (localPages is not null) il.Emit(OpCodes.Ldloc, localPages);
+                    else { il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldfld, CtxPagesField); }
+                    il.Emit(OpCodes.Call, MathWriteFastMethod);
+                    il.Emit(OpCodes.Br, doneOutLabel);
+                    il.MarkLabel(slowOutLabel);
+                }
 
                 var allowedLabel = il.DefineLabel();
                 il.Emit(OpCodes.Ldloc, localPorts);
@@ -2439,6 +3742,8 @@ public sealed class TurboCompiler
                 else LoadReg(il, y, a, b, c, d, e, h, l);
                 il.Emit(OpCodes.Conv_U1);
                 il.Emit(OpCodes.Callvirt, PortsWrite);
+
+                il.MarkLabel(doneOutLabel);
                 return 12;
             }
             if (z == 2) // SBC HL, rr / ADC HL, rr
@@ -2476,7 +3781,7 @@ public sealed class TurboCompiler
                 var nn = pages.ReadWord(pc); pc = unchecked((ushort)(pc + 2));
                 if (isLoad)
                 {
-                    il.Emit(OpCodes.Ldloc, localPages); il.Emit(OpCodes.Ldc_I4, (int)nn); il.Emit(OpCodes.Conv_U2); il.Emit(OpCodes.Call, PagesReadWord);
+                    EmitReadWordConst(il, mem, nn);
                     switch (p)
                     {
                         case 0: EmitSetWord(il, b, c); break;
@@ -2487,17 +3792,17 @@ public sealed class TurboCompiler
                 }
                 else
                 {
-                    il.Emit(OpCodes.Ldloc, localPages); il.Emit(OpCodes.Ldc_I4, (int)nn); il.Emit(OpCodes.Conv_U2);
-                    switch (p)
+                    EmitWriteWordConst(il, mem, nn, () =>
                     {
-                        case 0: EmitGetWord(il, b, c); break;
-                        case 1: EmitGetWord(il, d, e); break;
-                        case 2: EmitGetWord(il, h, l); break;
-                        case 3: il.Emit(OpCodes.Ldloc, sp); break;
-                    }
-                    il.Emit(OpCodes.Conv_U2);
-                    il.Emit(OpCodes.Call, PagesWriteWord);
-                    if (IsInCodePages(nn >> 8, pageIndex, maxPageIndex) || IsInCodePages(unchecked((ushort)(nn + 1)) >> 8, pageIndex, maxPageIndex))
+                        switch (p)
+                        {
+                            case 0: EmitGetWord(il, b, c); break;
+                            case 1: EmitGetWord(il, d, e); break;
+                            case 2: EmitGetWord(il, h, l); break;
+                            case 3: il.Emit(OpCodes.Ldloc, sp); break;
+                        }
+                    });
+                    if (IsAnyCodePage(nn >> 8, pageIndex, maxPageIndex, hasExtraPages, extraPage0, extraPage1) || IsAnyCodePage(unchecked((ushort)(nn + 1)) >> 8, pageIndex, maxPageIndex, hasExtraPages, extraPage0, extraPage1))
                         terminal = true;
                 }
                 return 20;
@@ -2517,7 +3822,7 @@ public sealed class TurboCompiler
             }
             if (z == 5) // RETI / RETN
             {
-                EmitPopWord(il, sp, localPages);
+                EmitPopWord(il, sp, mem);
                 il.Emit(OpCodes.Stloc, dynamicPcLocal);
                 // RETN / RETI copies IFF2 -> IFF1
                 il.Emit(OpCodes.Ldarg_0);
@@ -2729,9 +4034,10 @@ public sealed class TurboCompiler
 
     private int CompileIndex(ILGenerator il, bool isIx, byte op2, ref ushort pc, PagedMemory pages,
         LocalBuilder a, LocalBuilder b, LocalBuilder c, LocalBuilder d, LocalBuilder e, LocalBuilder h, LocalBuilder l,
-        LocalBuilder sp, LocalBuilder idx, LocalBuilder f, LocalBuilder localPages, byte pageIndex, byte maxPageIndex, ref bool terminal, ref ushort fallthroughPc,
+        LocalBuilder sp, LocalBuilder idx, LocalBuilder f, MemLocals mem, byte pageIndex, byte maxPageIndex, bool hasExtraPages, byte extraPage0, byte extraPage1, ref bool terminal, ref ushort fallthroughPc,
         ref bool isDynamicPc, LocalBuilder dynamicPcLocal, byte liveFlags)
     {
+        var localPages = mem.Pages;
         // LD IX/IY, nn
         if (op2 == 0x21)
         {
@@ -2786,8 +4092,8 @@ public sealed class TurboCompiler
         }
 
         // PUSH / POP IX/IY
-        if (op2 == 0xE5) { il.Emit(OpCodes.Ldloc, idx); EmitPushWordDynamic(il, sp, localPages); return 15; }
-        if (op2 == 0xE1) { EmitPopWord(il, sp, localPages); il.Emit(OpCodes.Stloc, idx); return 14; }
+        if (op2 == 0xE5) { il.Emit(OpCodes.Ldloc, idx); EmitPushWordDynamic(il, sp, mem); return 15; }
+        if (op2 == 0xE1) { EmitPopWord(il, sp, mem); il.Emit(OpCodes.Stloc, idx); return 14; }
 
         // JP (IX/IY)
         if (op2 == 0xE9)
@@ -2807,25 +4113,23 @@ public sealed class TurboCompiler
             var dst = (op2 >> 3) & 7;
             if (src == 6) // LD r, (IX+d)
             {
-                il.Emit(OpCodes.Ldloc, localPages);
                 il.Emit(OpCodes.Ldloc, idx);
                 il.Emit(OpCodes.Ldc_I4, (int)offset);
                 il.Emit(OpCodes.Add);
-                il.Emit(OpCodes.Conv_U2);
-                il.Emit(OpCodes.Call, PagesRead);
+                il.Emit(OpCodes.Ldc_I4, 0xffff);
+                il.Emit(OpCodes.And);
+                EmitReadByteDynamic(il, mem);
                 StoreReg(il, dst, a, b, c, d, e, h, l);
                 return 19;
             }
             if (dst == 6) // LD (IX+d), r
             {
-                il.Emit(OpCodes.Ldloc, localPages);
                 il.Emit(OpCodes.Ldloc, idx);
                 il.Emit(OpCodes.Ldc_I4, (int)offset);
                 il.Emit(OpCodes.Add);
-                il.Emit(OpCodes.Conv_U2);
-                LoadReg(il, src, a, b, c, d, e, h, l);
-                il.Emit(OpCodes.Conv_U1);
-                il.Emit(OpCodes.Call, PagesWrite);
+                il.Emit(OpCodes.Ldc_I4, 0xffff);
+                il.Emit(OpCodes.And);
+                EmitWriteByteDynamic(il, mem, () => LoadReg(il, src, a, b, c, d, e, h, l));
                 return 19;
             }
         }
@@ -2834,12 +4138,12 @@ public sealed class TurboCompiler
         {
             var offset = (sbyte)pages.Read(pc++);
             var op = (op2 >> 3) & 7;
-            il.Emit(OpCodes.Ldloc, localPages);
             il.Emit(OpCodes.Ldloc, idx);
             il.Emit(OpCodes.Ldc_I4, (int)offset);
             il.Emit(OpCodes.Add);
-            il.Emit(OpCodes.Conv_U2);
-            il.Emit(OpCodes.Call, PagesRead);
+            il.Emit(OpCodes.Ldc_I4, 0xffff);
+            il.Emit(OpCodes.And);
+            EmitReadByteDynamic(il, mem);
             EmitAlu(il, op, a, f, liveFlags);
             return 19;
         }
@@ -2848,23 +4152,20 @@ public sealed class TurboCompiler
         {
             var offset = (sbyte)pages.Read(pc++);
             var imm = pages.Read(pc++);
-            il.Emit(OpCodes.Ldloc, localPages);
             il.Emit(OpCodes.Ldloc, idx);
             il.Emit(OpCodes.Ldc_I4, (int)offset);
             il.Emit(OpCodes.Add);
-            il.Emit(OpCodes.Conv_U2);
-            il.Emit(OpCodes.Ldc_I4, (int)imm);
-            il.Emit(OpCodes.Conv_U1);
-            il.Emit(OpCodes.Call, PagesWrite);
+            il.Emit(OpCodes.Ldc_I4, 0xffff);
+            il.Emit(OpCodes.And);
+            EmitWriteByteDynamic(il, mem, () => il.Emit(OpCodes.Ldc_I4, (int)imm));
             return 19;
         }
 
         if (op2 == 0x22) // LD (nn), IX/IY
         {
             var nn = pages.ReadWord(pc); pc = unchecked((ushort)(pc + 2));
-            il.Emit(OpCodes.Ldloc, localPages); il.Emit(OpCodes.Ldc_I4, (int)nn); il.Emit(OpCodes.Conv_U2);
-            il.Emit(OpCodes.Ldloc, idx); il.Emit(OpCodes.Conv_U2); il.Emit(OpCodes.Call, PagesWriteWord);
-            if (IsInCodePages(nn >> 8, pageIndex, maxPageIndex) || IsInCodePages(unchecked((ushort)(nn + 1)) >> 8, pageIndex, maxPageIndex))
+            EmitWriteWordConst(il, mem, nn, () => il.Emit(OpCodes.Ldloc, idx));
+            if (IsAnyCodePage(nn >> 8, pageIndex, maxPageIndex, hasExtraPages, extraPage0, extraPage1) || IsAnyCodePage(unchecked((ushort)(nn + 1)) >> 8, pageIndex, maxPageIndex, hasExtraPages, extraPage0, extraPage1))
                 terminal = true;
             return 20;
         }
@@ -2872,7 +4173,7 @@ public sealed class TurboCompiler
         if (op2 == 0x2A) // LD IX/IY, (nn)
         {
             var nn = pages.ReadWord(pc); pc = unchecked((ushort)(pc + 2));
-            il.Emit(OpCodes.Ldloc, localPages); il.Emit(OpCodes.Ldc_I4, (int)nn); il.Emit(OpCodes.Conv_U2); il.Emit(OpCodes.Call, PagesReadWord);
+            EmitReadWordConst(il, mem, nn);
             il.Emit(OpCodes.Stloc, idx);
             return 20;
         }

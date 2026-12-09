@@ -21,6 +21,9 @@ public sealed class PagedMemory
     /// <summary>Decoded-block cache of the turbo core, invalidated per 256-byte page on write.</summary>
     public Turbo.TurboBlockCache? Cache;
 
+    /// <summary>Optional direct math-port state for fast-path inline unit math execution in TurboCore.</summary>
+    public UnitMathState? Math;
+
     /// <summary>Whether writes record first-write undo entries for speculative burst rollback (true by default).
     /// Set to false during fixed-slice and unrestrained execution where rollbacks never occur.</summary>
     public bool LogUndo = true;
@@ -58,6 +61,20 @@ public sealed class PagedMemory
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public byte ReadConst(int slot, int intra)
+    {
+        var baseOffset = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Bases), slot);
+        return Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Ram), baseOffset + intra);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public ushort ReadWordConst(int slot, int intra)
+    {
+        var baseOffset = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Bases), slot);
+        return Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Ram), baseOffset + intra));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ushort ReadWord(ushort address)
     {
         // Fast path when both bytes sit inside the same 16 KiB slot (true for 16383 of 16384 offsets).
@@ -77,18 +94,78 @@ public sealed class PagedMemory
         if (!Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Writable), slot)) return;
         var at = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Bases), slot) + (address & 0x3fff);
         ref var cell = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Ram), at);
-        var old = cell;
-        if (LogUndo)
+        if (!LogUndo)
         {
-            ref var word = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(written), address >> 6);
-            var bit = 1UL << (address & 63);
-            if ((word & bit) == 0) RecordUndoByte(ref word, bit, address, old);
+            var cache = Cache;
+            if (cache is not null)
+            {
+                var page = address >> 8;
+                if ((Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(cache.codePages), page >> 6) & (1UL << (page & 63))) != 0)
+                {
+                    if (cell != value) { cell = value; cache.InvalidatePage(address); }
+                    return;
+                }
+            }
+            cell = value;
+            return;
         }
+        var old = cell;
+        ref var word = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(written), address >> 6);
+        var bit = 1UL << (address & 63);
+        if ((word & bit) == 0) RecordUndoByte(ref word, bit, address, old);
         if (old != value)
         {
             cell = value;
             Cache?.InvalidatePage(address);
         }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void WriteConst(int slot, int intra, ushort address, byte value)
+    {
+        if (!Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Writable), slot)) return;
+        var at = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Bases), slot) + intra;
+        ref var cell = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Ram), at);
+        if (!LogUndo)
+        {
+            var cache = Cache;
+            if (cache is not null)
+            {
+                var page = address >> 8;
+                if ((Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(cache.codePages), page >> 6) & (1UL << (page & 63))) != 0)
+                {
+                    if (cell != value) { cell = value; cache.InvalidatePage(address); }
+                    return;
+                }
+            }
+            cell = value;
+            return;
+        }
+        Write(address, value);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void WriteWordConst(int slot, int intra, ushort address, ushort value)
+    {
+        if (!Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Writable), slot)) return;
+        var at = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Bases), slot) + intra;
+        ref var dst = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Ram), at);
+        if (!LogUndo)
+        {
+            var cache = Cache;
+            if (cache is not null)
+            {
+                var page = address >> 8;
+                if ((Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(cache.codePages), page >> 6) & (1UL << (page & 63))) != 0)
+                {
+                    if (Unsafe.ReadUnaligned<ushort>(ref dst) != value) { Unsafe.WriteUnaligned(ref dst, value); cache.InvalidatePage(address); }
+                    return;
+                }
+            }
+            Unsafe.WriteUnaligned(ref dst, value);
+            return;
+        }
+        WriteWord(address, value);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
